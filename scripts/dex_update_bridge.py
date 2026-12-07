@@ -70,7 +70,7 @@ _PACKAGE_NAME = "dex-pkm"
 # with Dex. These prefixes are Dex-owned product files, not notes or tasks.
 _HISTORIC_CORE_PREFIXES = ("core", ".scripts", "scripts")
 # A closest-release match is only meaningful when enough Dex-owned files still
-# agree with a known tree. Dave's mixed 1.18.1 vault scores ~44% and ~60%.
+# agree with a known tree. A mixed 1.18.1 vault in the field scores ~44% and ~60%.
 _HISTORIC_MIN_MATCHED = 8
 _HISTORIC_MIN_RATIO = 0.25
 _SETTINGS_MERGE_RELATIVES = frozenset(

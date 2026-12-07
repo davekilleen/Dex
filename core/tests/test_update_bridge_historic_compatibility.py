@@ -2227,7 +2227,7 @@ def test_disconnected_unknown_layout_still_refuses(tmp_path: Path) -> None:
     assert notes.read_bytes() == b"leave this note alone\n"
 
 
-def _dave_shaped_v1181_vault(tmp_path: Path, pin: bridge.HistoricReleasePin) -> tuple:
+def _mixed_custom_v1181_vault(tmp_path: Path, pin: bridge.HistoricReleasePin) -> tuple:
     """Unrelated git, custom package.json, edited and missing core files, custom hook."""
 
     vault = _disconnected_v1181_vault(tmp_path, pin)
@@ -2261,7 +2261,7 @@ def test_customised_downloaded_copy_authorizes_closest_release_and_classifies(
     tmp_path: Path,
 ) -> None:
     pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
-    vault, payload, edited, missing, hook = _dave_shaped_v1181_vault(tmp_path, pin)
+    vault, payload, edited, missing, hook = _mixed_custom_v1181_vault(tmp_path, pin)
     impossible_fallback = replace(
         bridge.LEGACY_TOPOLOGY_FOUNDATION,
         tag="v9.9.9",
@@ -2307,7 +2307,7 @@ def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
     tmp_path: Path,
 ) -> None:
     pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
-    vault, payload, edited, missing, hook = _dave_shaped_v1181_vault(tmp_path, pin)
+    vault, payload, edited, missing, hook = _mixed_custom_v1181_vault(tmp_path, pin)
     foundation_planner = subprocess.run(
         [
             "git",
