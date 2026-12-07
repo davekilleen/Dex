@@ -1720,9 +1720,18 @@ def _matches_historic_package_origin(vault_root: Path, pin: HistoricReleasePin) 
 
 
 def _bridge_checkout_root() -> Path | None:
-    """Return the Dex checkout that contains this script, when it is a Git repo."""
+    """Return the Dex checkout that contains this script, when it is a Git repo.
 
-    root = Path(__file__).resolve().parents[1]
+    A downloaded rescue file lives in a temp folder named anything except
+    ``scripts``. Only treat the parent as Dex when this file is the in-repo
+    ``scripts/dex_update_bridge.py``, so a planted ``/tmp/.git`` cannot supply
+    the topology migrator.
+    """
+
+    script = Path(__file__).resolve()
+    if script.name != "dex_update_bridge.py" or script.parent.name != "scripts":
+        return None
+    root = script.parent.parent
     git_directory = root / ".git"
     if git_directory.is_symlink():
         return None

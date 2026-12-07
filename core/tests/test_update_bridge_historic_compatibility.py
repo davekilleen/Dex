@@ -2405,6 +2405,33 @@ def test_rewrite_pinned_migrator_keeps_shortcuts_and_excluded_trees() -> None:
     assert b"does not share Dex Git history" in patched
 
 
+def test_downloaded_bridge_does_not_treat_temp_parent_as_dex_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    download = tmp_path / "dex-update-bridge.abc123"
+    download.mkdir()
+    script = download / "dex-update-bridge.py"
+    script.write_text("# downloaded rescue\n", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    planted = tmp_path / "core" / "migrations" / "v1-to-v2-brain-vault-split.cjs"
+    planted.parent.mkdir(parents=True)
+    planted.write_text(
+        "P2 refused symlinked vault entries\n"
+        "// symlink kept; Dex will not follow or write through it\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bridge, "__file__", str(script))
+    assert bridge._bridge_checkout_root() is None
+    assert bridge._current_migrator_bytes() is None
+
+
+def test_in_repo_bridge_still_finds_the_dex_checkout() -> None:
+    root = bridge._bridge_checkout_root()
+    assert root is not None
+    assert (root / "scripts" / "dex_update_bridge.py").is_file()
+    assert (root / bridge._TOPOLOGY_MIGRATOR_RELATIVE).is_file()
+
+
 def test_rollback_resets_to_the_backup_tag(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
