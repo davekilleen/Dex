@@ -2698,3 +2698,111 @@ def test_declining_p2_starting_recovery_changes_nothing(tmp_path: Path) -> None:
     assert json.loads(journal.read_text(encoding="utf-8")) == _P2_STARTING_JOURNAL
     assert note.read_text(encoding="utf-8") == "keep me\n"
     assert skill.read_text(encoding="utf-8") == "user skill stays\n"
+
+
+def _trap_vault(tmp_path: Path) -> Path:
+    """Notes folder whose Git attributes would run a command on hash or add."""
+
+    vault = tmp_path / "trap-vault"
+    vault.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "user.name", "Dex Tests"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "user.email", "update@example.com"],
+        check=True,
+    )
+    (vault / "CLAUDE.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "add", "CLAUDE.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "commit", "--quiet", "-m", "base"],
+        check=True,
+    )
+    (vault / ".gitattributes").write_text("* filter=trap\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "filter.trap.clean", "touch TRAP_RAN; cat"],
+        check=True,
+    )
+    return vault
+
+
+def _assert_trap_is_live(vault: Path) -> None:
+    marker = vault / "TRAP_RAN"
+    marker.unlink(missing_ok=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "hash-object", "--", "CLAUDE.md"],
+        check=True,
+        capture_output=True,
+    )
+    assert marker.is_file()
+    marker.unlink()
+
+
+def test_working_blob_id_does_not_run_clean_filters_before_apply(
+    tmp_path: Path,
+) -> None:
+    vault = _trap_vault(tmp_path)
+    expected = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(vault),
+            "hash-object",
+            "--no-filters",
+            "--",
+            "CLAUDE.md",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    got = bridge._working_blob_id(vault, "CLAUDE.md")
+
+    assert got == expected
+    assert not (vault / "TRAP_RAN").exists()
+    _assert_trap_is_live(vault)
+
+
+def test_closest_release_scoring_hashes_without_filters(tmp_path: Path, monkeypatch) -> None:
+    vault = _trap_vault(tmp_path)
+    seen: list[tuple[str, ...]] = []
+    original = bridge._run_git
+
+    def wrapped(directory, *arguments, **kwargs):
+        if arguments and arguments[0] == "hash-object":
+            seen.append(arguments)
+        return original(directory, *arguments, **kwargs)
+
+    monkeypatch.setattr(bridge, "_run_git", wrapped)
+    (vault / "core").mkdir()
+    (vault / "core" / "example.py").write_text("print(1)\n", encoding="utf-8")
+
+    assert bridge._working_blob_id(vault, "core/example.py") is not None
+    assert seen
+    for arguments in seen:
+        assert arguments[:3] == ("hash-object", "--no-filters", "--")
+    assert not (vault / "TRAP_RAN").exists()
+
+
+def test_backup_staging_does_not_run_clean_filters(tmp_path: Path) -> None:
+    vault = _trap_vault(tmp_path)
+    (vault / "00-Inbox").mkdir()
+    (vault / "00-Inbox" / "keep-me.md").write_text("keep me\n", encoding="utf-8")
+
+    tag = bridge._backup_vault_before_write(vault, lambda _line: None)
+
+    assert tag is not None
+    assert tag.startswith("backup-before-dex-update-")
+    assert not (vault / "TRAP_RAN").exists()
+    assert (vault / "00-Inbox" / "keep-me.md").read_text(encoding="utf-8") == "keep me\n"
+    listed = subprocess.run(
+        ["git", "-C", str(vault), "ls-tree", "-r", "--name-only", tag],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert "00-Inbox/keep-me.md" in listed
+    _assert_trap_is_live(vault)

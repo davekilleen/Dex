@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1529,7 +1530,12 @@ def _bridge_environment() -> dict[str, str]:
     }
 
 
-def _run_git(directory: Path, *arguments: str, timeout_seconds: float = 90.0) -> str:
+def _run_git(
+    directory: Path,
+    *arguments: str,
+    timeout_seconds: float = 90.0,
+    input_bytes: bytes | None = None,
+) -> str:
     """Run a non-interactive Git operation with hooks and non-HTTPS blocked."""
     completed = subprocess.run(
         [
@@ -1540,6 +1546,10 @@ def _run_git(directory: Path, *arguments: str, timeout_seconds: float = 90.0) ->
             "-c",
             "credential.helper=",
             "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            "core.excludesFile=/dev/null",
+            "-c",
             "fetch.fsckObjects=true",
             "-c",
             "transfer.fsckObjects=true",
@@ -1549,6 +1559,7 @@ def _run_git(directory: Path, *arguments: str, timeout_seconds: float = 90.0) ->
         ],
         check=False,
         capture_output=True,
+        input=input_bytes,
         env=_bridge_environment(),
         timeout=timeout_seconds,
     )
@@ -1572,6 +1583,10 @@ def _git_blob_bytes(object_root: Path, object_id: str) -> bytes:
             "core.hooksPath=/dev/null",
             "-c",
             "credential.helper=",
+            "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            "core.excludesFile=/dev/null",
             "-C",
             str(object_root),
             "cat-file",
@@ -1894,11 +1909,25 @@ def _historic_core_blobs(object_root: Path, pin: HistoricReleasePin) -> tuple[tu
 
 
 def _working_blob_id(vault_root: Path, relative: str) -> str | None:
+    """Hash one notes-folder file as it sits on disk. Never run a clean filter.
+
+    Closest-release scoring runs this before APPLY. Git would otherwise honour
+    this folder's ``.gitattributes`` and ``filter.*.clean`` rules, which is the
+    same command-execution surface Dex's checkup already closes with
+    ``hash-object --no-filters``.
+    """
+
     path = Path(vault_root) / relative
     if path.is_symlink() or not path.is_file():
         return None
     try:
-        return _run_git(Path(vault_root), "hash-object", "--", str(path))
+        return _run_git(
+            Path(vault_root),
+            "hash-object",
+            "--no-filters",
+            "--",
+            relative,
+        )
     except BridgeError:
         return None
 
@@ -4643,6 +4672,86 @@ def _rollback_incomplete_update(
     return {"rolled_back_to": tag}
 
 
+def _nul_paths(raw: str) -> tuple[str, ...]:
+    return tuple(path for path in raw.split("\0") if path)
+
+
+def _git_index_mode(path: Path) -> str | None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        return "120000"
+    if stat.S_ISREG(info.st_mode):
+        return "100755" if info.st_mode & 0o111 else "100644"
+    return None
+
+
+def _hash_worktree_path_without_filters(root: Path, relative: str, mode: str) -> str:
+    if mode == "120000":
+        target = os.fsencode(os.readlink(Path(root) / relative))
+        return _run_git(
+            root,
+            "hash-object",
+            "--no-filters",
+            "-w",
+            "--stdin",
+            input_bytes=target,
+        )
+    return _run_git(
+        root,
+        "hash-object",
+        "--no-filters",
+        "-w",
+        "--",
+        relative,
+    )
+
+
+def _stage_all_without_clean_filters(root: Path) -> None:
+    """Stage every path as it sits on disk. Never run a worktree clean filter.
+
+    Do not ask Git whether a path is dirty. ``status`` and ``ls-files
+    --modified`` both convert worktree bytes through ``filter.*.clean``,
+    including on racily-clean tracked files, before APPLY's backup tag exists.
+    """
+
+    tracked = _nul_paths(_run_git(root, "ls-files", "-z"))
+    others = _nul_paths(
+        _run_git(root, "ls-files", "-z", "--others", "--exclude-standard")
+    )
+    deleted: list[str] = []
+    records: list[str] = []
+    seen: set[str] = set()
+    for relative in tracked:
+        mode = _git_index_mode(Path(root) / relative)
+        if mode is None:
+            deleted.append(relative)
+            continue
+        blob = _hash_worktree_path_without_filters(root, relative, mode)
+        records.append(f"{mode} {blob}\t{relative}")
+        seen.add(relative)
+    if deleted:
+        _run_git(root, "update-index", "--force-remove", "--", *deleted)
+    for relative in others:
+        if relative in seen:
+            continue
+        mode = _git_index_mode(Path(root) / relative)
+        if mode is None:
+            continue
+        blob = _hash_worktree_path_without_filters(root, relative, mode)
+        records.append(f"{mode} {blob}\t{relative}")
+    if records:
+        _run_git(
+            root,
+            "update-index",
+            "--add",
+            "--index-info",
+            input_bytes=("\n".join(records) + "\n").encode("utf-8"),
+        )
+
+
 def _backup_vault_before_write(
     vault_root: Path, output_fn: Callable[[str], None]
 ) -> str | None:
@@ -4651,30 +4760,36 @@ def _backup_vault_before_write(
     root = Path(vault_root)
     tag = "backup-before-dex-update-" + time.strftime("%Y%m%d-%H%M%S")
     try:
-        status = _run_git(root, "status", "--porcelain")
-    except BridgeError:
-        output_fn(
-            "Could not make a Git backup tag; the update's own snapshot is still the undo path."
-        )
-        return None
-    if status.strip():
-        try:
-            _run_git(root, "add", "-A")
-            _run_git(
+        _stage_all_without_clean_filters(root)
+        cached = _nul_paths(_run_git(root, "diff", "--cached", "--name-only", "-z"))
+        if cached:
+            tree = _run_git(root, "write-tree")
+            parent = _run_git(root, "rev-parse", "--verify", "HEAD")
+            commit = _run_git(
                 root,
                 "-c",
                 "user.name=Dex",
                 "-c",
                 "user.email=dex-bridge@local",
-                "commit",
-                "--quiet",
+                "commit-tree",
+                tree,
+                "-p",
+                parent,
                 "-m",
                 "Auto-save before Dex update",
             )
-        except BridgeError:
-            output_fn(
-                "Could not save uncommitted notes as a Git commit; tagging the current history instead."
+            _run_git(
+                root,
+                "update-ref",
+                "-m",
+                "Auto-save before Dex update",
+                "HEAD",
+                commit,
             )
+    except BridgeError:
+        output_fn(
+            "Could not save uncommitted notes as a Git commit; tagging the current history instead."
+        )
     try:
         _run_git(root, "tag", tag)
     except BridgeError:

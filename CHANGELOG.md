@@ -50,6 +50,10 @@ is the normal shape of a real notes folder.
   backup tag is still there, the rescue shows a preview and waits for APPLY.
   That returns the notes folder to the backup and then shows the usual split
   preview. Notes, skills, hooks, and shortcuts are not changed by the undo.
+* **Checking which Dex copy you have cannot run commands from the notes
+  folder.** The rescue hashes files as they sit on disk, the same way a
+  checkup does, before you type APPLY. The backup after APPLY saves files
+  the same way.
 
 ### Claude can't copy, download or write into your private or system folders
 
