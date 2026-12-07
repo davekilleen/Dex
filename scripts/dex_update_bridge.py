@@ -26,7 +26,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Iterator, Mapping, Protocol
@@ -69,6 +69,58 @@ _PACKAGE_NAME = "dex-pkm"
 # Working-tree identity for a downloaded copy that does not share Git history
 # with Dex. These prefixes are Dex-owned product files, not notes or tasks.
 _HISTORIC_CORE_PREFIXES = ("core", ".scripts", "scripts")
+# A closest-release match is only meaningful when enough Dex-owned files still
+# agree with a known tree. Dave's mixed 1.18.1 vault scores ~44% and ~60%.
+_HISTORIC_MIN_MATCHED = 8
+_HISTORIC_MIN_RATIO = 0.25
+_SETTINGS_MERGE_RELATIVES = frozenset(
+    {
+        "package.json",
+        ".mcp.json",
+        ".claude/settings.json",
+    }
+)
+_APPLY_UPDATE_RELATIVE = "core/update/apply_update.py"
+_FOUNDATION_PREVIOUS_NEEDLE = (
+    "    previous_entries = _tree_entries(root, release.brain_git, installed)\n"
+    "    _verify_manifest(root, release.brain_git, previous_entries)\n"
+    "    target_brain: set[str] = set()\n"
+)
+_FOUNDATION_PREVIOUS_PATCH = (
+    "    previous_entries = _tree_entries(root, release.brain_git, installed)\n"
+    "    _verify_manifest(root, release.brain_git, previous_entries)\n"
+    "    previous_by_path = {item.path: item for item in previous_entries}\n"
+    "    target_brain: set[str] = set()\n"
+)
+_FOUNDATION_KEEP_NEEDLE = (
+    "        if _matches_entry(root, entry, content):\n"
+    "            untouched.append(entry.path)\n"
+    "            continue\n"
+    "        planned.append(PlanEntry(entry.path, content, entry.mode))\n"
+)
+_FOUNDATION_KEEP_PATCH = (
+    "        if _matches_entry(root, entry, content):\n"
+    "            untouched.append(entry.path)\n"
+    "            continue\n"
+    "        previous_entry = previous_by_path.get(entry.path)\n"
+    "        if previous_entry is not None and verdict.ownership == \"brain\":\n"
+    "            previous_bytes = _blob(root, release.brain_git, previous_entry.object_id)\n"
+    "            if not target.exists():\n"
+    "                kept.append(entry.path)\n"
+    "                kept_reasons.append(\n"
+    "                    (entry.path, \"missing from the live install; not recreated\")\n"
+    "                )\n"
+    "                continue\n"
+    "            if composer is None and not _matches_entry(\n"
+    "                root, previous_entry, previous_bytes\n"
+    "            ):\n"
+    "                kept.append(entry.path)\n"
+    "                kept_reasons.append(\n"
+    "                    (entry.path, \"customised relative to the installed release\")\n"
+    "                )\n"
+    "                continue\n"
+    "        planned.append(PlanEntry(entry.path, content, entry.mode))\n"
+)
 _historic_fetch_store: Path | None = None
 _MANIFESTLESS_OMISSION_IDENTITIES = frozenset(
     {
@@ -609,6 +661,42 @@ class MissingMigratorPin:
 
 
 @dataclass(frozen=True)
+class HistoricMatchScore:
+    """How closely a working tree matches one closed historic Dex product tree."""
+
+    pin_commit: str
+    pin_tag: str
+    pin_version: str
+    checked: int
+    matched: int
+    different: int
+    missing: int
+
+    @property
+    def ratio(self) -> float:
+        return 0.0 if self.checked == 0 else self.matched / self.checked
+
+    def is_strong(self) -> bool:
+        return self.matched >= _HISTORIC_MIN_MATCHED and self.ratio >= _HISTORIC_MIN_RATIO
+
+    def format(self) -> str:
+        percent = int(round(self.ratio * 100))
+        return (
+            f"{self.matched} of {self.checked} Dex-owned files match Dex "
+            f"{self.pin_version} ({self.pin_tag}; {percent}%; "
+            f"{self.different} customised, {self.missing} missing)"
+        )
+
+
+@dataclass(frozen=True)
+class HistoricFileClass:
+    """One Dex-owned file's relationship to the closest known historic release."""
+
+    relative: str
+    status: str
+
+
+@dataclass(frozen=True)
 class LegacyTopologyAuthorization:
     """Exact release and input class proven before borrowing the migrator."""
 
@@ -619,6 +707,7 @@ class LegacyTopologyAuthorization:
     # Exact historic package.json digest, or None when the file still names
     # this Dex version but has local additions the update must preserve.
     package_digest: str | None = None
+    match_score: HistoricMatchScore | None = None
 
 
 def _historic_pin(
@@ -1739,32 +1828,136 @@ def _historic_core_blobs(object_root: Path, pin: HistoricReleasePin) -> tuple[tu
     return tuple(entries)
 
 
-def _matches_historic_core_files(vault_root: Path, pin: HistoricReleasePin) -> bool:
-    """Prove a downloaded copy by Dex-owned core files, not Git ancestry."""
+def _working_blob_id(vault_root: Path, relative: str) -> str | None:
+    path = Path(vault_root) / relative
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        return _run_git(Path(vault_root), "hash-object", "--", str(path))
+    except BridgeError:
+        return None
+
+
+def _score_historic_core_files(
+    vault_root: Path, pin: HistoricReleasePin
+) -> HistoricMatchScore | None:
+    """Count how many Dex-owned files still match one closed historic tree."""
 
     root = Path(vault_root)
     if _package_identity(root, pin) is None:
-        return False
+        return None
     object_root = _historic_object_root(root, pin)
     if object_root is None:
-        return False
+        return None
     try:
         blobs = _historic_core_blobs(object_root, pin)
     except BridgeError:
-        return False
+        return None
     if not blobs:
-        return False
+        return None
+    matched = 0
+    different = 0
+    missing = 0
     for relative, object_id in blobs:
-        path = root / relative
-        if path.is_symlink() or not path.is_file():
-            return False
+        working = _working_blob_id(root, relative)
+        if working is None:
+            missing += 1
+        elif working == object_id:
+            matched += 1
+        else:
+            different += 1
+    return HistoricMatchScore(
+        pin.commit,
+        pin.tag,
+        pin.version,
+        len(blobs),
+        matched,
+        different,
+        missing,
+    )
+
+
+def _matches_historic_core_files(vault_root: Path, pin: HistoricReleasePin) -> bool:
+    """Prove a downloaded copy by Dex-owned core files, not Git ancestry."""
+
+    score = _score_historic_core_files(vault_root, pin)
+    return (
+        score is not None
+        and score.missing == 0
+        and score.different == 0
+        and score.matched == score.checked
+    )
+
+
+def _historic_path_blob_id(
+    object_root: Path, pin: HistoricReleasePin, relative: str
+) -> str | None:
+    try:
+        raw = _run_git(
+            object_root,
+            "ls-tree",
+            "-r",
+            "--full-tree",
+            pin.commit,
+            "--",
+            relative,
+        )
+    except BridgeError:
+        return None
+    for line in raw.splitlines():
         try:
-            working = _run_git(root, "hash-object", "--", str(path))
-        except BridgeError:
-            return False
-        if working != object_id:
-            return False
-    return True
+            metadata, path = line.split("\t", 1)
+            _raw_mode, object_type, object_id = metadata.split(" ")
+        except ValueError:
+            continue
+        if path == relative and object_type == "blob":
+            return object_id
+    return None
+
+
+def _classify_historic_files(
+    vault_root: Path, pin: HistoricReleasePin
+) -> tuple[HistoricFileClass, ...]:
+    """Group Dex-owned files as untouched, customised, missing, or merge."""
+
+    root = Path(vault_root)
+    object_root = _historic_object_root(root, pin)
+    if object_root is None:
+        return ()
+    try:
+        blobs = _historic_core_blobs(object_root, pin)
+    except BridgeError:
+        return ()
+    classes: list[HistoricFileClass] = []
+    seen: set[str] = set()
+    for relative, object_id in blobs:
+        seen.add(relative)
+        working = _working_blob_id(root, relative)
+        if working is None:
+            classes.append(HistoricFileClass(relative, "missing"))
+        elif working == object_id:
+            classes.append(HistoricFileClass(relative, "untouched"))
+        elif relative in _SETTINGS_MERGE_RELATIVES:
+            classes.append(HistoricFileClass(relative, "merge"))
+        else:
+            classes.append(HistoricFileClass(relative, "customised"))
+    for relative in sorted(_SETTINGS_MERGE_RELATIVES):
+        if relative in seen:
+            continue
+        path = root / relative
+        historic_id = _historic_path_blob_id(object_root, pin, relative)
+        if path.is_symlink():
+            continue
+        if not path.is_file():
+            if historic_id is not None:
+                classes.append(HistoricFileClass(relative, "missing"))
+            continue
+        working = _working_blob_id(root, relative)
+        if historic_id is not None and working == historic_id:
+            classes.append(HistoricFileClass(relative, "untouched"))
+        else:
+            classes.append(HistoricFileClass(relative, "merge"))
+    return tuple(classes)
 
 
 def _merge_json_value(historic: object, user: object, foundation: object) -> object:
@@ -1800,22 +1993,32 @@ def _merge_json_objects(
     return merged
 
 
-def _merge_package_json(foundation: bytes, user: bytes, historic: bytes) -> bytes:
-    """Foundation package.json plus keys the user added to the historic file."""
+def _merge_json_document(
+    foundation: bytes, user: bytes, historic: bytes, *, label: str
+) -> bytes:
+    """Foundation JSON object plus keys the user added to the historic file."""
 
     try:
         foundation_payload = json.loads(foundation.decode("utf-8"))
         user_payload = json.loads(user.decode("utf-8"))
         historic_payload = json.loads(historic.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError("package.json is not JSON") from error
+        raise ValueError(f"{label} is not JSON") from error
     if not all(
         isinstance(payload, dict)
         for payload in (foundation_payload, user_payload, historic_payload)
     ):
-        raise ValueError("package.json is not an object")
+        raise ValueError(f"{label} is not an object")
     merged = _merge_json_objects(historic_payload, user_payload, foundation_payload)
     return (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _merge_package_json(foundation: bytes, user: bytes, historic: bytes) -> bytes:
+    """Foundation package.json plus keys the user added to the historic file."""
+
+    return _merge_json_document(
+        foundation, user, historic, label="package.json"
+    )
 
 
 def _historic_package_bytes(vault_root: Path, pin: HistoricReleasePin) -> bytes | None:
@@ -1850,6 +2053,111 @@ def _package_json_diff(vault_root: Path, pin: HistoricReleasePin) -> str | None:
     )
 
 
+def _historic_bytes_for_relative(
+    vault_root: Path, pin: HistoricReleasePin, relative: str
+) -> bytes | None:
+    object_root = _historic_object_root(Path(vault_root), pin)
+    if object_root is None:
+        return None
+    blob_id = pin.package_blob if relative == _PACKAGE_RELATIVE.as_posix() else _historic_path_blob_id(
+        object_root, pin, relative
+    )
+    if blob_id is None:
+        return None
+    try:
+        return _git_blob_bytes(object_root, blob_id)
+    except BridgeError:
+        return None
+
+
+def _emit_file_group(
+    title: str,
+    relatives: tuple[str, ...],
+    output_fn: Callable[[str], None],
+) -> None:
+    output_fn(title)
+    if not relatives:
+        output_fn("  none")
+        return
+    for relative in relatives:
+        output_fn(f"  {relative}")
+
+
+def _emit_customisation_register(
+    vault_root: Path,
+    authorization: LegacyTopologyAuthorization | None,
+    output_fn: Callable[[str], None],
+    *,
+    write_paths: tuple[str, ...] | None = None,
+) -> None:
+    """Show the closest-release score and what happens to each Dex-owned file."""
+
+    if authorization is None or not isinstance(authorization.release, HistoricReleasePin):
+        return
+    pin = authorization.release
+    score = authorization.match_score or _score_historic_core_files(vault_root, pin)
+    if score is not None:
+        output_fn("Closest known Dex: " + score.format() + ".")
+    classes = _classify_historic_files(vault_root, pin)
+    by_status: dict[str, list[str]] = {
+        "untouched": [],
+        "customised": [],
+        "merge": [],
+        "missing": [],
+    }
+    for item in classes:
+        by_status.setdefault(item.status, []).append(item.relative)
+    historic_paths = {item.relative for item in classes}
+    new_paths = ()
+    if write_paths is not None:
+        new_paths = tuple(
+            relative
+            for relative in write_paths
+            if relative not in historic_paths
+            and relative not in by_status["customised"]
+            and relative not in by_status["merge"]
+            and relative not in by_status["missing"]
+        )
+    _emit_file_group(
+        "Files that will update to the new Dex (unchanged from the closest known copy):",
+        tuple(by_status["untouched"]),
+        output_fn,
+    )
+    _emit_file_group(
+        "Files you customised — Dex will keep your version and will not overwrite them:",
+        tuple(by_status["customised"]),
+        output_fn,
+    )
+    _emit_file_group(
+        "Settings files Dex will merge so your additions survive:",
+        tuple(by_status["merge"]),
+        output_fn,
+    )
+    _emit_file_group(
+        "Dex files that are missing here — they will not be recreated:",
+        tuple(by_status["missing"]),
+        output_fn,
+    )
+    if write_paths is not None:
+        _emit_file_group(
+            "New Dex files this update adds:",
+            new_paths,
+            output_fn,
+        )
+    if authorization.package_digest is None:
+        diff = _package_json_diff(vault_root, pin)
+        if diff:
+            output_fn(
+                "Your package.json still names Dex "
+                + pin.version
+                + " but has local additions. Those additions stay. "
+                "The difference from the Dex "
+                + pin.version
+                + " file is:"
+            )
+            output_fn(diff)
+
+
 def _emit_package_customization(
     vault_root: Path,
     authorization: LegacyTopologyAuthorization | None,
@@ -1857,26 +2165,14 @@ def _emit_package_customization(
 ) -> None:
     """Show a customised package.json in the preview without changing it yet."""
 
-    if authorization is None or not isinstance(authorization.release, HistoricReleasePin):
-        return
-    if authorization.package_digest is not None:
-        return
-    diff = _package_json_diff(vault_root, authorization.release)
-    output_fn(
-        "Your package.json still names Dex "
-        + authorization.release.version
-        + " but has local additions. Those additions stay; Dex will not "
-        "overwrite them. The difference from the Dex "
-        + authorization.release.version
-        + " file is:"
-    )
-    output_fn(diff or "(the version file could not be compared as text)")
+    _emit_customisation_register(vault_root, authorization, output_fn)
 
 
 def _authorization_for_release(
     release: HistoricReleasePin,
     *,
     identity: str,
+    match_score: HistoricMatchScore | None = None,
 ) -> LegacyTopologyAuthorization:
     return LegacyTopologyAuthorization(
         "absent-inputs",
@@ -1884,6 +2180,99 @@ def _authorization_for_release(
         None,
         "present",
         release.package_sha256 if identity == "exact" else None,
+        match_score,
+    )
+
+
+def _patch_foundation_apply_update(content: bytes) -> bytes:
+    """Teach the pinned 1.81.16 planner to keep customised and missing files."""
+
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise BridgeError("foundation update planner is not UTF-8") from error
+    if _FOUNDATION_PREVIOUS_NEEDLE not in text or _FOUNDATION_KEEP_NEEDLE not in text:
+        raise BridgeError(
+            "foundation update planner no longer has the keep insertion point"
+        )
+    if text.count(_FOUNDATION_PREVIOUS_NEEDLE) != 1 or text.count(_FOUNDATION_KEEP_NEEDLE) != 1:
+        raise BridgeError("foundation update planner keep insertion point is ambiguous")
+    patched = text.replace(_FOUNDATION_PREVIOUS_NEEDLE, _FOUNDATION_PREVIOUS_PATCH, 1)
+    patched = patched.replace(_FOUNDATION_KEEP_NEEDLE, _FOUNDATION_KEEP_PATCH, 1)
+    return patched.encode("utf-8")
+
+
+def _compose_settings_json(
+    foundation: bytes,
+    vault_root: Path,
+    pin: HistoricReleasePin,
+    relative: str,
+    composition_error: type[Exception],
+) -> bytes:
+    user_path = Path(vault_root) / relative
+    if user_path.is_symlink():
+        raise composition_error(f"customised {relative} could not be compared")
+    if not user_path.is_file():
+        return foundation
+    historic = _historic_bytes_for_relative(vault_root, pin, relative) or b"{}\n"
+    try:
+        return _merge_json_document(
+            foundation, user_path.read_bytes(), historic, label=relative
+        )
+    except (OSError, ValueError) as error:
+        raise composition_error(f"customised {relative} could not be merged") from error
+
+
+def _filter_customised_delivery_plan(
+    plan: Any,
+    vault_root: Path,
+    pin: HistoricReleasePin,
+    update_plan_type: type,
+) -> Any:
+    """Keep customised files, skip missing files, and patch the next planner."""
+
+    classes = _classify_historic_files(vault_root, pin)
+    keep = {item.relative for item in classes if item.status == "customised"}
+    skip_missing = {item.relative for item in classes if item.status == "missing"}
+    planned: list[Any] = []
+    kept = list(getattr(plan, "kept", ()))
+    kept_reasons = list(getattr(plan, "kept_reasons", ()))
+    replaced = [
+        relative for relative in getattr(plan, "replaced", ()) if relative not in keep and relative not in skip_missing
+    ]
+    seeded = [
+        relative for relative in getattr(plan, "seeded", ()) if relative not in keep and relative not in skip_missing
+    ]
+    regenerated = [
+        relative
+        for relative in getattr(plan, "regenerated", ())
+        if relative not in keep and relative not in skip_missing
+    ]
+    for entry in plan.entries:
+        relative = entry.relative
+        if relative in skip_missing and entry.content is not None:
+            kept.append(relative)
+            kept_reasons.append((relative, "missing from the live install; not recreated"))
+            continue
+        if relative in keep:
+            kept.append(relative)
+            kept_reasons.append((relative, "customised relative to the closest known Dex"))
+            continue
+        if relative == _APPLY_UPDATE_RELATIVE and entry.content is not None:
+            planned.append(
+                replace(entry, content=_patch_foundation_apply_update(entry.content))
+            )
+            continue
+        planned.append(entry)
+    return update_plan_type(
+        tuple(planned),
+        tuple(replaced),
+        tuple(seeded),
+        tuple(regenerated),
+        plan.pruned,
+        tuple(kept),
+        tuple(kept_reasons),
+        plan.untouched,
     )
 
 
@@ -2012,20 +2401,40 @@ def _legacy_topology_authorization(
                 not (root / relative).exists() and not (root / relative).is_symlink()
                 for relative in absent_inputs
             ):
-                return _authorization_for_release(release, identity="exact")
+                return _authorization_for_release(
+                    release,
+                    identity="exact",
+                    match_score=_score_historic_core_files(root, release),
+                )
         # Newest-first so a later product tree is not mistaken for an earlier
-        # one whose Dex-owned files are a subset of it.
+        # one whose Dex-owned files are a subset of it. Exact still wins;
+        # otherwise the strongest meaningful closest match is enough.
+        best_score: HistoricMatchScore | None = None
         for release in reversed(PRE_V1201_MANIFESTLESS_RELEASES):
             identity = _package_identity(root, release)
-            if (
-                identity is not None
-                and _matches_historic_core_files(root, release)
-                and all(
-                    not (root / relative).exists() and not (root / relative).is_symlink()
-                    for relative in absent_inputs
-                )
+            if identity is None or not all(
+                not (root / relative).exists() and not (root / relative).is_symlink()
+                for relative in absent_inputs
             ):
-                return _authorization_for_release(release, identity=identity)
+                continue
+            score = _score_historic_core_files(root, release)
+            if score is None:
+                continue
+            if score.missing == 0 and score.different == 0 and score.matched == score.checked:
+                return _authorization_for_release(
+                    release, identity=identity, match_score=score
+                )
+            if score.is_strong() and (
+                best_score is None
+                or (score.matched, score.ratio, score.checked)
+                > (best_score.matched, best_score.ratio, best_score.checked)
+            ):
+                best_score = score
+        if best_score is not None:
+            winner = _PRE_V1201_MANIFESTLESS_BY_COMMIT[best_score.pin_commit]
+            return _authorization_for_release(
+                winner, identity="best-match", match_score=best_score
+            )
         for release in MANIFESTLESS_SEMANTIC_RELEASES:
             if _matches_historic_release(root, release) and all(
                 not (root / relative).exists() and not (root / relative).is_symlink() for relative in absent_inputs
@@ -2597,6 +3006,7 @@ class _FoundationLifecycleService:
         original_tree_entries = self._apply_update._tree_entries
         original_verify_manifest = self._apply_update._verify_manifest
         original_composers = getattr(self._apply_update, "COMPOSERS", None)
+        original_build_plan = getattr(self._apply_update, "build_update_plan", None)
         composition_error = getattr(self._apply_update, "CompositionError", RuntimeError)
         authorized_legacy_signatures: dict[tuple[tuple[str, int, str], ...], tuple[str, str]] = {}
         manifestless_by_commit = {
@@ -2929,17 +3339,58 @@ class _FoundationLifecycleService:
             except (OSError, ValueError) as error:
                 raise composition_error("customised package.json could not be merged") from error
 
+        def compose_settings(relative: str) -> Callable[[bytes, Path], bytes]:
+            def composer(foundation: bytes, vault_root: Path) -> bytes:
+                authorization = _legacy_topology_authorization(vault_root)
+                if (
+                    authorization is None
+                    or not isinstance(authorization.release, HistoricReleasePin)
+                    or authorization.release.commit not in _PRE_V1201_MANIFESTLESS_BY_COMMIT
+                ):
+                    return foundation
+                return _compose_settings_json(
+                    foundation,
+                    vault_root,
+                    authorization.release,
+                    relative,
+                    composition_error,
+                )
+
+            return composer
+
+        def wrapped_build_plan(vault_root: Path, release: Any) -> Any:
+            plan = original_build_plan(vault_root, release)
+            authorization = _legacy_topology_authorization(vault_root)
+            if (
+                authorization is None
+                or not isinstance(authorization.release, HistoricReleasePin)
+                or authorization.release.commit not in _PRE_V1201_MANIFESTLESS_BY_COMMIT
+            ):
+                return plan
+            return _filter_customised_delivery_plan(
+                plan,
+                Path(vault_root),
+                authorization.release,
+                type(plan),
+            )
+
         self._apply_update._tree_entries = legacy_tree_entries
         self._apply_update._verify_manifest = verify_manifest
+        if callable(original_build_plan):
+            self._apply_update.build_update_plan = wrapped_build_plan
         if isinstance(original_composers, dict):
             composers = dict(original_composers)
             composers[_PACKAGE_RELATIVE.as_posix()] = compose_package
+            composers[".claude/settings.json"] = compose_settings(".claude/settings.json")
+            composers[".mcp.json"] = compose_settings(".mcp.json")
             self._apply_update.COMPOSERS = composers
         try:
             yield
         finally:
             self._apply_update._tree_entries = original_tree_entries
             self._apply_update._verify_manifest = original_verify_manifest
+            if callable(original_build_plan):
+                self._apply_update.build_update_plan = original_build_plan
             if isinstance(original_composers, dict):
                 self._apply_update.COMPOSERS = original_composers
 
@@ -3438,11 +3889,27 @@ def _topology_refusal_detail(vault_root: Path, state: str) -> str:
             "folder rather than an install Dex can update in place"
         )
     if state == "invalid-combined":
-        return (
+        detail = (
             "this folder has a .git directory but no separation tool at "
             f"{_TOPOLOGY_MIGRATOR_RELATIVE.as_posix()}, and its Dex release is "
             "not one of the historic layouts this bridge knows how to start from"
         )
+        closest: HistoricMatchScore | None = None
+        for release in reversed(PRE_V1201_MANIFESTLESS_RELEASES):
+            score = _score_historic_core_files(root, release)
+            if score is None:
+                continue
+            if closest is None or (score.matched, score.ratio, score.checked) > (
+                closest.matched,
+                closest.ratio,
+                closest.checked,
+            ):
+                closest = score
+        if closest is not None:
+            detail += ". Closest known Dex scored " + closest.format()
+            if not closest.is_strong():
+                detail += ", which is too weak to start from"
+        return detail
     return f"the current layout is {state}"
 
 
@@ -3632,6 +4099,63 @@ def _progress(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
+def _preview_write_paths(preview: Mapping[str, Any]) -> tuple[str, ...]:
+    writes = preview.get("writes")
+    if not isinstance(writes, list):
+        return ()
+    paths: list[str] = []
+    for item in writes:
+        if not isinstance(item, Mapping):
+            continue
+        relative = item.get("path", item.get("relative"))
+        if isinstance(relative, str) and relative:
+            paths.append(relative)
+    return tuple(paths)
+
+
+def _backup_vault_before_write(
+    vault_root: Path, output_fn: Callable[[str], None]
+) -> str | None:
+    """Commit outstanding work and tag a rollback point before the first write."""
+
+    root = Path(vault_root)
+    tag = "backup-before-dex-update-" + time.strftime("%Y%m%d-%H%M%S")
+    try:
+        status = _run_git(root, "status", "--porcelain")
+    except BridgeError:
+        output_fn(
+            "Could not make a Git backup tag; the update's own snapshot is still the undo path."
+        )
+        return None
+    if status.strip():
+        try:
+            _run_git(root, "add", "-A")
+            _run_git(
+                root,
+                "-c",
+                "user.name=Dex",
+                "-c",
+                "user.email=dex-bridge@local",
+                "commit",
+                "--quiet",
+                "-m",
+                "Auto-save before Dex update",
+            )
+        except BridgeError:
+            output_fn(
+                "Could not save uncommitted notes as a Git commit; tagging the current history instead."
+            )
+    try:
+        _run_git(root, "tag", tag)
+    except BridgeError:
+        output_fn(
+            f"Could not create Git tag {tag}; the update's own snapshot is still the undo path."
+        )
+        return None
+    output_fn(f"Saved a rollback point as Git tag {tag}.")
+    return tag
+
+
 def run_bridge(
     vault_root: Path,
     service: LifecycleService,
@@ -3665,7 +4189,16 @@ def run_bridge(
         )
 
     authorization = _legacy_topology_authorization(root)
-    _emit_package_customization(root, authorization, output_fn)
+    _emit_customisation_register(root, authorization, output_fn)
+    backed_up = False
+
+    def ensure_backup() -> None:
+        nonlocal backed_up
+        if backed_up:
+            return
+        _backup_vault_before_write(root, output_fn)
+        backed_up = True
+
     topology = service.build_and_preview_topology_migration(root)
     preview = topology.get("preview")
     # Foundation v1.80.5 calls a completed conversion ``post-split`` and still
@@ -3684,6 +4217,7 @@ def run_bridge(
             input_fn=input_fn,
             output_fn=output_fn,
         )
+        ensure_backup()
         topology_receipt = service.execute_approved_topology_migration(root, preview, token)
 
     # This fetch touches only Dex's private code store. The following preview is
@@ -3698,6 +4232,12 @@ def run_bridge(
     release_preview = delivery.get("preview")
     if not isinstance(release_preview, Mapping):
         raise BridgeError("foundation could not produce a delivered-release preview")
+    _emit_customisation_register(
+        root,
+        authorization if authorization is not None else _legacy_topology_authorization(root),
+        output_fn,
+        write_paths=_preview_write_paths(release_preview),
+    )
     release_preview, release_token = _approved_preview(
         f"Dex will now install verified foundation v{pin.version}.",
         release_preview,
@@ -3705,6 +4245,7 @@ def run_bridge(
         input_fn=input_fn,
         output_fn=output_fn,
     )
+    ensure_backup()
     delivery_receipt = service.execute_approved_delivered_release(root, release_preview, release_token)
 
     mcp_registration_receipt = _complete_mcp_registration(

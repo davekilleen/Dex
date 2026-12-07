@@ -13,7 +13,8 @@ All notable changes to Dex will be documented in this file.
 
 The rescue that gets a stuck Dex to a version that can then update itself used
 to stop on notes folders still on Dex 1.18, because it only recognised copies
-from 1.20 onward.
+from 1.20 onward. It also stopped when Dex's own files had been edited, which
+is the normal shape of a real notes folder.
 
 **What this fixes for you:**
 
@@ -22,6 +23,11 @@ from 1.20 onward.
   previously knew. The same path also covers notes folders from the 1.13–1.18.0
   era, including ones started from a downloaded copy rather than a clone of
   Dex, and ones whose version file has local additions.
+* **A customised notes folder can still update.** Dex picks the closest known
+  copy and prints the match score. Files you did not touch update as usual.
+  Files you changed are kept. Files you deleted are reported and not put back.
+  Settings files keep your additions. The preview lists each group in plain
+  English before you type APPLY.
 * **Your notes, tasks, and personal instructions stay put.** The rescue still
   refuses to guess on a copy it does not recognise, and it never deletes or
   overwrites files you wrote. Extra lines you added to the version file are

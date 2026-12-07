@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic as _monotonic
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from core import portable_contract
 from core.daily_plans_location import skip_default_daily_plans_seed
@@ -511,10 +511,107 @@ def _compose_obsidian_app_json(template: bytes, vault_root: Path) -> bytes:
     return merge_obsidian_json(existing, template, filename="app.json")
 
 
+def _merge_json_value(historic: object, user: object, foundation: object) -> object:
+    if isinstance(historic, dict) and isinstance(user, dict) and isinstance(foundation, dict):
+        return _merge_json_objects(historic, user, foundation)
+    if isinstance(historic, list) and isinstance(user, list):
+        extras = [item for item in user if item not in historic]
+        base = list(foundation) if isinstance(foundation, list) else list(user)
+        for item in extras:
+            if item not in base:
+                base.append(item)
+        return base
+    return foundation if user == historic else user
+
+
+def _merge_json_objects(
+    historic: Mapping[str, object],
+    user: Mapping[str, object],
+    foundation: Mapping[str, object],
+) -> dict[str, object]:
+    merged = dict(foundation)
+    for key, user_value in user.items():
+        if key == "version":
+            continue
+        if key not in historic:
+            merged[key] = user_value
+            continue
+        if user_value == historic[key]:
+            continue
+        merged[key] = _merge_json_value(historic[key], user_value, foundation.get(key))
+    return merged
+
+
+def _installed_blob(vault_root: Path, relative: str) -> bytes | None:
+    """Return the currently installed release bytes for ``relative``, if any."""
+
+    try:
+        brain_git, _topology_value, _marker = _topology(Path(vault_root).resolve())
+        installed = _brain_text(
+            Path(vault_root).resolve(),
+            brain_git,
+            "rev-parse",
+            "--verify",
+            "refs/dex/installed^{commit}",
+        )
+        return _brain_output(
+            Path(vault_root).resolve(),
+            brain_git,
+            "show",
+            f"{installed}:{relative}",
+        )
+    except (OSError, RuntimeError, UpdateError):
+        return None
+
+
+def _compose_json_settings(template: bytes, vault_root: Path, relative: str) -> bytes:
+    """Keep user additions in a JSON settings file across a Dex update."""
+
+    live = Path(vault_root) / relative
+    if live.is_symlink() or not live.is_file():
+        return template
+    try:
+        foundation_payload = json.loads(template.decode("utf-8"))
+        user_payload = json.loads(live.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise CompositionError(f"{relative} is not JSON") from error
+    historic_bytes = _installed_blob(vault_root, relative)
+    try:
+        historic_payload = (
+            json.loads(historic_bytes.decode("utf-8")) if historic_bytes is not None else {}
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        historic_payload = {}
+    if not all(
+        isinstance(payload, dict)
+        for payload in (foundation_payload, user_payload, historic_payload)
+    ):
+        raise CompositionError(f"{relative} is not an object")
+    merged = _merge_json_objects(historic_payload, user_payload, foundation_payload)
+    if merged == foundation_payload:
+        return template
+    return (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _compose_package_json(template: bytes, vault_root: Path) -> bytes:
+    return _compose_json_settings(template, vault_root, "package.json")
+
+
+def _compose_claude_settings(template: bytes, vault_root: Path) -> bytes:
+    return _compose_json_settings(template, vault_root, ".claude/settings.json")
+
+
+def _compose_mcp_json(template: bytes, vault_root: Path) -> bytes:
+    return _compose_json_settings(template, vault_root, ".mcp.json")
+
+
 COMPOSERS: dict[str, Callable[[bytes, Path], bytes]] = {
     "CLAUDE.md": _compose_claude,
     ".gitignore": _compose_gitignore,
     ".obsidian/app.json": _compose_obsidian_app_json,
+    "package.json": _compose_package_json,
+    ".claude/settings.json": _compose_claude_settings,
+    ".mcp.json": _compose_mcp_json,
 }
 
 
@@ -821,6 +918,7 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
     installed = _brain_text(root, release.brain_git, "rev-parse", "--verify", "refs/dex/installed^{commit}")
     previous_entries = _tree_entries(root, release.brain_git, installed)
     _verify_manifest(root, release.brain_git, previous_entries)
+    previous_by_path = {item.path: item for item in previous_entries}
     target_brain: set[str] = set()
     planned: list[PlanEntry] = []
     replaced: list[str] = []
@@ -857,6 +955,23 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
         if _matches_entry(root, entry, content):
             untouched.append(entry.path)
             continue
+        previous_entry = previous_by_path.get(entry.path)
+        if previous_entry is not None and verdict.ownership == "brain":
+            previous_bytes = _blob(root, release.brain_git, previous_entry.object_id)
+            if not target.exists():
+                kept.append(entry.path)
+                kept_reasons.append(
+                    (entry.path, "missing from the live install; not recreated")
+                )
+                continue
+            if composer is None and not _matches_entry(
+                root, previous_entry, previous_bytes
+            ):
+                kept.append(entry.path)
+                kept_reasons.append(
+                    (entry.path, "customised relative to the installed release")
+                )
+                continue
         if entry.path == ".obsidian/app.json":
             live = target
             if live.is_file():

@@ -2171,7 +2171,12 @@ def test_v1181_downloaded_copy_with_unrelated_git_and_custom_package_json(
     core_file = vault / "core" / "mcp" / "work_server.py"
     original_core = core_file.read_bytes()
     core_file.write_bytes(original_core + b"\n# tampered core file\n")
-    assert bridge._legacy_topology_authorization(vault, impossible_fallback) is None
+    mixed = bridge._legacy_topology_authorization(vault, impossible_fallback)
+    assert mixed is not None
+    assert mixed.release == pin
+    assert mixed.match_score is not None
+    assert mixed.match_score.different >= 1
+    assert mixed.match_score.is_strong()
     core_file.write_bytes(original_core)
     _assert_user_files_unchanged(vault, payload)
 
@@ -2216,8 +2221,163 @@ def test_disconnected_unknown_layout_still_refuses(tmp_path: Path) -> None:
         tree="0" * 40,
     )
     assert bridge._legacy_topology_authorization(vault, impossible_fallback) is None
-    assert (
-        "not one of the historic layouts this bridge knows how to start from"
-        in bridge._topology_refusal_detail(vault, "invalid-combined")
-    )
+    refusal = bridge._topology_refusal_detail(vault, "invalid-combined")
+    assert "not one of the historic layouts this bridge knows how to start from" in refusal
+    assert "too weak to start from" in refusal
     assert notes.read_bytes() == b"leave this note alone\n"
+
+
+def _dave_shaped_v1181_vault(tmp_path: Path, pin: bridge.HistoricReleasePin) -> tuple:
+    """Unrelated git, custom package.json, edited and missing core files, custom hook."""
+
+    vault = _disconnected_v1181_vault(tmp_path, pin)
+    payload = _write_v1181_user_files(vault)
+    core_files = sorted(
+        path
+        for path in vault.rglob("*")
+        if path.is_file()
+        and not path.is_symlink()
+        and path.relative_to(vault).parts[0] in {"core", ".scripts", "scripts"}
+    )
+    edited = core_files[:4]
+    missing = core_files[4:7]
+    for path in edited:
+        path.write_bytes(path.read_bytes() + b"\n# vault-local change\n")
+    for path in missing:
+        path.unlink()
+    hook = vault / ".claude" / "hooks" / "user-keep.cjs"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("module.exports = { keep: true };\n", encoding="utf-8")
+    settings = vault / ".claude" / "settings.json"
+    settings.write_text(
+        json.dumps({"permissions": {"allow": ["Bash(echo custom)"]}, "keep": True})
+        + "\n",
+        encoding="utf-8",
+    )
+    return vault, payload, edited, missing, hook
+
+
+def test_customised_downloaded_copy_authorizes_closest_release_and_classifies(
+    tmp_path: Path,
+) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault, payload, edited, missing, hook = _dave_shaped_v1181_vault(tmp_path, pin)
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+
+    assert bridge._matches_historic_package_origin(vault, pin) is False
+    assert bridge._matches_historic_core_files(vault, pin) is False
+    authorization = bridge._legacy_topology_authorization(vault, impossible_fallback)
+    assert authorization is not None
+    assert authorization.release.commit in {
+        item.commit for item in bridge.PRE_V1201_MANIFESTLESS_RELEASES
+    }
+    assert authorization.match_score is not None
+    assert authorization.match_score.is_strong()
+    assert "of" in authorization.match_score.format()
+    classes = {
+        item.relative: item.status
+        for item in bridge._classify_historic_files(vault, authorization.release)
+    }
+    for path in edited:
+        relative = path.relative_to(vault).as_posix()
+        if relative in classes:
+            assert classes[relative] == "customised"
+    for path in missing:
+        relative = path.relative_to(vault).as_posix()
+        if relative in classes:
+            assert classes[relative] == "missing"
+    assert classes.get("package.json") == "merge"
+    lines: list[str] = []
+    bridge._emit_customisation_register(vault, authorization, lines.append)
+    joined = "\n".join(lines)
+    assert "Closest known Dex:" in joined
+    assert "Files you customised" in joined
+    assert "Settings files Dex will merge" in joined
+    assert "missing here" in joined
+    assert hook.read_text(encoding="utf-8") == "module.exports = { keep: true };\n"
+    _assert_user_files_unchanged(vault, payload)
+
+
+def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
+    tmp_path: Path,
+) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault, payload, edited, missing, hook = _dave_shaped_v1181_vault(tmp_path, pin)
+    foundation_planner = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._APPLY_UPDATE_RELATIVE}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched = bridge._patch_foundation_apply_update(foundation_planner)
+    assert b"customised relative to the installed release" in patched
+    assert b"missing from the live install; not recreated" in patched
+
+    plan = apply_update.UpdatePlan(
+        (
+            apply_update.PlanEntry(edited[0].relative_to(vault).as_posix(), b"new-core\n", 0o644),
+            apply_update.PlanEntry(missing[0].relative_to(vault).as_posix(), b"recreated\n", 0o644),
+            apply_update.PlanEntry("core/brand-new.py", b"NEW = True\n", 0o644),
+            apply_update.PlanEntry(bridge._APPLY_UPDATE_RELATIVE, foundation_planner, 0o644),
+        ),
+        (
+            edited[0].relative_to(vault).as_posix(),
+            missing[0].relative_to(vault).as_posix(),
+            "core/brand-new.py",
+            bridge._APPLY_UPDATE_RELATIVE,
+        ),
+        (),
+        (),
+        (),
+        (),
+        (),
+        (),
+    )
+    filtered = bridge._filter_customised_delivery_plan(
+        plan, vault, pin, apply_update.UpdatePlan
+    )
+    relatives = {entry.relative: entry.content for entry in filtered.entries}
+    assert edited[0].relative_to(vault).as_posix() not in relatives
+    assert missing[0].relative_to(vault).as_posix() not in relatives
+    assert relatives["core/brand-new.py"] == b"NEW = True\n"
+    assert relatives[bridge._APPLY_UPDATE_RELATIVE] == patched
+    assert edited[0].relative_to(vault).as_posix() in filtered.kept
+    assert missing[0].relative_to(vault).as_posix() in filtered.kept
+    assert hook.read_text(encoding="utf-8") == "module.exports = { keep: true };\n"
+    _assert_user_files_unchanged(vault, payload)
+
+
+def test_weak_core_match_still_refuses_and_prints_score(tmp_path: Path) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault = _disconnected_v1181_vault(tmp_path, pin)
+    core_files = [
+        path
+        for path in vault.rglob("*")
+        if path.is_file()
+        and not path.is_symlink()
+        and path.relative_to(vault).parts[0] in {"core", ".scripts", "scripts"}
+    ]
+    for path in core_files[3:]:
+        path.unlink()
+    for path in core_files[:3]:
+        path.write_bytes(b"not dex\n")
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+    assert bridge._legacy_topology_authorization(vault, impossible_fallback) is None
+    refusal = bridge._topology_refusal_detail(vault, "invalid-combined")
+    assert "too weak to start from" in refusal
+    assert " of " in refusal

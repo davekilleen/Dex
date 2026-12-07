@@ -141,22 +141,30 @@ preserved-user-file hashes, Doctor output, and path evidence before it counts as
 accepted recovery.
 
 **Which versions this bridge can start from.** For a combined install (one
-`.git` folder, no `.dex/brain.git`), this bridge recognises these exact historic
+`.git` folder, no `.dex/brain.git`), this bridge recognises these historic
 Dex copies and no others:
 
 - Dex 1.18.1 — including notes folders that still report 1.18.1 after later
   local commits, notes folders started from a downloaded copy (no shared Git
-  history with Dex), and notes folders whose `package.json` has local
-  additions — and the earlier combined copy whose version file still said
-  1.0.0 (the 1.13–1.18.0 era)
+  history with Dex), notes folders whose `package.json` has local additions,
+  and notes folders whose Dex-owned files have been edited or partly deleted
+  — and the earlier combined copy whose version file still said 1.0.0 (the
+  1.13–1.18.0 era)
 - Dex 1.20.0 and 1.20.1, then every later combined copy the bridge already
   recognised, up to the v1.81.16 foundation named on this page
 
+It identifies the closest known Dex by how many Dex-owned files still match,
+and prints that score. It only refuses when the match is too weak to be
+meaningful. Files you did not change update as usual. Files you changed are
+kept. Files you deleted are named and not put back. Settings files keep your
+additions. Notes, tasks, people, meetings, skills, your own hooks, and your
+personal instructions are not part of the write set.
+
 If the first check stops with `not one of the historic layouts this bridge
 knows how to start from`, the install is older than that list, or is a copy the
-bridge does not recognise. Stop and report it. Dex will not guess how to convert
-an unknown layout, and nothing was changed. Do not run Git commands to force an
-update.
+bridge does not recognise. The same line includes the closest match score when
+one was found. Stop and report it. Dex will not guess how to convert an unknown
+layout, and nothing was changed. Do not run Git commands to force an update.
 
 Do not run repository source as a substitute for the released bridge. The
 released artifact and journey contract must name the same immutable foundation

@@ -1864,6 +1864,36 @@ def test_update_plan_skips_release_entries_that_already_match_bytes_and_mode(
     assert "README.md" not in plan.replaced
 
 
+def test_update_plan_keeps_customised_and_missing_brain_files(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    (vault / "README.md").write_bytes(b"user edited this Dex file\n")
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert "README.md" not in relatives
+    assert "README.md" in plan.kept
+
+
+def test_update_plan_does_not_recreate_deleted_brain_files(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    (vault / "README.md").unlink()
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert "README.md" not in relatives
+    assert "README.md" in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "missing from the live install" in reasons["README.md"]
+
+
 def test_apply_update_can_finalize_when_every_release_mutation_already_matches(
     split_release_fixture: dict[str, object],
 ) -> None:
