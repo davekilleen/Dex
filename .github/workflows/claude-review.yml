@@ -19,11 +19,11 @@ jobs:
           fetch-depth: 1
 
       - uses: anthropics/claude-code-action@v1
-        # Cursor cloud-agent PRs are opened by cursor[bot]. The action refuses
+        # Cloud-agent PRs are opened by a GitHub App. The action refuses
         # non-human actors unless allowed_bots is set, which would spend the
         # founder's Claude subscription on agent PRs. Treat that refusal as
         # non-blocking; human PRs still fail closed.
-        continue-on-error: ${{ github.actor == 'cursor[bot]' }}
+        continue-on-error: ${{ github.event.sender.type == 'Bot' }}
         with:
           # Subscription token (from `claude setup-token`), not an API key:
           # reviews draw on the founder's Claude subscription usage.
