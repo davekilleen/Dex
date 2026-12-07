@@ -47,6 +47,10 @@ from core.mcp.analytics_receipts import (
     surface_analytics_attempt,
     unavailable_analytics_delivery,
 )
+from core.task_page_refs import (
+    extract_file_refs_from_task,
+    task_explicitly_references_page,
+)
 from core.utils import text_io
 
 
@@ -1283,49 +1287,7 @@ def generate_clarification_questions(item: str) -> List[str]:
 # RELATED TASKS SYNC FUNCTIONS
 # ============================================================================
 
-# People/ or Active/ paths, including an optional numbered PARA prefix
-# (05-Areas/People/...). The lookbehind refuses a match in the middle of
-# another path, so People/... is not pulled out of 05-Areas/People/... .
-_TASK_PATH_REF_RE = re.compile(
-    r'(?<![\w./-])'
-    r'(?:\d{2}-[A-Za-z][\w-]*/)?'
-    r'(?:People|Active)/[A-Za-z0-9_./-]+(?:\.md)?'
-)
-# Vault-relative .md paths. Same lookbehind so a shorter People/... .md
-# path is not extracted from a longer PARA-prefixed path.
-_TASK_MD_REF_RE = re.compile(
-    r'(?<![\w./\[-])'
-    r'([A-Za-z0-9_][A-Za-z0-9_/-]*\.md)'
-    r'(?!\])'
-)
 _TITLE_SOURCE_SPLIT_RE = re.compile(r'\s*\|\s+')
-_WINDOWS_DRIVE_REF_RE = re.compile(r'^[A-Za-z]:/')
-
-
-def extract_file_refs_from_task(task_line: str) -> List[str]:
-    """Extract vault-relative file path references from a task line.
-
-    Detects People/ and Active/ paths (with or without numbered PARA
-    prefixes such as 05-Areas/People/...), plus other vault-relative
-    .md paths. Matches are anchored so a shorter People/... fragment is
-    not returned alongside the full 05-Areas/People/... path.
-    """
-    if not task_line:
-        return []
-
-    normalized = str(task_line).replace('\\', '/')
-    refs = _TASK_PATH_REF_RE.findall(normalized)
-    refs.extend(_TASK_MD_REF_RE.findall(normalized))
-
-    unique: List[str] = []
-    for ref in refs:
-        if _WINDOWS_DRIVE_REF_RE.match(ref) or ref.startswith('/'):
-            continue
-        if any(other != ref and other.endswith('/' + ref) for other in refs):
-            continue
-        if ref not in unique:
-            unique.append(ref)
-    return unique
 
 
 def split_task_title_and_source_paths(title: str) -> tuple[str, List[str]]:
@@ -1344,17 +1306,14 @@ def split_task_title_and_source_paths(title: str) -> tuple[str, List[str]]:
     refs = extract_file_refs_from_task(raw)
     return raw, refs
 
+
 def find_tasks_for_page(page_path: str) -> List[Dict[str, Any]]:
-    """Find all tasks in 03-Tasks/Tasks.md that reference a given page"""
+    """Find all tasks that explicitly reference a page."""
     if not get_tasks_file().exists():
         return []
     
     content = read_vault_text(get_tasks_file())
     lines = content.split('\n')
-    
-    # Normalize page path for matching
-    page_name = Path(page_path).stem.lower()
-    page_path_lower = page_path.lower()
     
     matching_tasks = []
     current_section = None
@@ -1374,24 +1333,12 @@ def find_tasks_for_page(page_path: str) -> List[Dict[str, Any]]:
         # Check if this is a task line
         if re.match(r'^-\s*\[[ bBsSxX/]\]', line.strip()):
             completed = bool(re.match(r'^-\s*\[[xX]\]', line.strip()))
-            
-            # Check if this task references the page
-            file_refs = extract_file_refs_from_task(line)
-            task_mentions_page = any(
-                page_name in ref.lower() or page_path_lower in ref.lower()
-                for ref in file_refs
-            )
-            
-            # Also check if page name appears in task text
-            if not task_mentions_page:
-                task_mentions_page = page_name in line.lower()
-            
-            if task_mentions_page:
-                # Extract title
-                title = _task_title_from_line(line)
-                clean_title, _ = split_task_title_and_source_paths(title)
-                
-                metadata = _parse_task_metadata(_task_child_lines(lines, i), clean_title)
+            title = _task_title_from_line(line)
+            clean_title, _ = split_task_title_and_source_paths(title)
+            metadata = _parse_task_metadata(_task_child_lines(lines, i), clean_title)
+            if task_explicitly_references_page(
+                line, page_path, source=metadata.get("source")
+            ):
                 priority = (
                     metadata['priority']
                     or current_section_priority

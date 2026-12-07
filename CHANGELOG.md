@@ -39,6 +39,15 @@ Dex was writing those links with a space in the name, but person pages use an un
 * **A relationship to Jane Doe opens Jane's real page.** The link now matches the person page file, so you land on the note Dex already keeps for them.
 * **Existing broken links are repaired.** The next meeting sync, or a maintenance pass, rewrites Dex-owned relationship links. Notes you wrote yourself are left alone.
 
+### Related tasks on a meeting note are only the ones that actually link to that note
+
+A meeting named something short, like a first name, was listing unrelated tasks just because the same word showed up in the task.
+
+**What this fixes for you:**
+
+* **A meeting named Alex does not inherit every task that says Alex.** The Related tasks table only lists work that links to that note, not every task that happens to use the same word.
+* **Real links still show up.** A link to the note, a file path, or a Source line pointing at it still puts the task on the list.
+
 ---
 ## [1.97.37] — Calendar and Reminders can ask on your Mac even when you are in VS Code (2026-11-23)
 
