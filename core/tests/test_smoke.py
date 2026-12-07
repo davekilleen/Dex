@@ -1085,6 +1085,18 @@ def test_runner_fallback_is_import_complete_for_the_runner_entry(
     assert imported.returncode == 0, imported.stderr or imported.stdout
 
 
+def test_git_tree_listing_timeout_is_treated_as_unavailable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def boom(*_args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="git ls-tree", timeout=kwargs.get("timeout", 3))
+
+    monkeypatch.setattr(smoke, "_trusted_git", lambda: "/usr/bin/git")
+    monkeypatch.setattr(subprocess, "run", boom)
+
+    assert smoke._git_tree_paths(tmp_path, "HEAD") is None
+
+
 def test_runner_materializes_only_exact_content_verified_sensitive_dependencies(tmp_path: Path) -> None:
     runner = smoke._materialize_runner(tmp_path / "runner-sensitive")
     required = {

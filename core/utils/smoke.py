@@ -55,6 +55,9 @@ HANDSHAKE_TIMEOUT_SECONDS = _mcp_handshake_timeout_seconds()
 MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS = 40.0
 MCP_STARTUP_JOURNEY_TIMEOUT_SECONDS = 45.0
 GLOBAL_TIMEOUT_SECONDS = 60.0
+# Hang protection for Git listing, not a performance budget. A loaded CI
+# runner can take longer than a few seconds for `git ls-tree` of core.
+GIT_COMMAND_TIMEOUT_SECONDS = 15.0
 VERDICTS = frozenset({"OK", "OFF", "BROKEN", "UNKNOWN"})
 VERDICT_PRIORITY = {"OFF": 0, "OK": 1, "UNKNOWN": 2, "BROKEN": 3}
 NOT_SET_UP_DETAIL = "not set up yet — complete onboarding first"
@@ -2155,13 +2158,16 @@ def _git_tree_paths(repo_root: Path, treeish: str) -> set[str] | None:
     )
     if command is None:
         return None
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        env=_git_environment(repo_root),
-        timeout=3,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            env=_git_environment(repo_root),
+            timeout=GIT_COMMAND_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if result.returncode != 0:
         return None
     try:
