@@ -266,7 +266,7 @@ def test_render_relationships_has_stable_golden_bytes() -> None:
     expected = (
         "### works_at\n"
         "- [[Acme]] (suggested)\n"
-        "- [[Beta Co]]\n"
+        "- [[Beta_Co]]\n"
         "\n"
         "### related_to\n"
         "- [[Zoe]] (suggested)"
@@ -386,7 +386,7 @@ def test_hand_deleted_relationship_becomes_a_tombstone(tmp_path: Path) -> None:
 def test_engine_retarget_does_not_tombstone_old_key(tmp_path: Path) -> None:
     page = tmp_path / "Retargeted.md"
     old = _relationship("[[Acme]]")
-    new = _relationship("[[Acme Holdings]]", source_id="acme-holdings.test")
+    new = _relationship("[[Acme_Holdings]]", source_id="acme-holdings.test")
     _write_relationship_page(page, current=[old], last_written=[old])
 
     updated = entity_contract.merge_frontmatter_text(

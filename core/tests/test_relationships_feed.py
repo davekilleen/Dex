@@ -108,7 +108,7 @@ def test_feed_contains_only_suggested_relationships_with_schema_shape(
         "generated_at": NOW.isoformat(),
         "suggestions": [
             {
-                "src_ref": "[[Jane Example]]",
+                "src_ref": "[[Jane_Example]]",
                 "src_path": person.relative_to(tmp_path).as_posix(),
                 "type": "works_at",
                 "target_ref": "[[Acme]]",

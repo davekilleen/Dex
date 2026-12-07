@@ -9,6 +9,7 @@ const {
   parseEntityPage,
   renderCompanyPage,
   renderPersonPage,
+  repairRelationshipWikilinks,
 } = require('../../lib/entity-pages.cjs');
 const { identityForEntity, resolveEntityPath } = require('../../lib/entity-identity.cjs');
 const {
@@ -536,7 +537,7 @@ function buildRelationshipOperations(
     grouped.get(filePath).relationships.push({
       type,
       target_id: relativeVaultPath(targetPath, paths.VAULT_ROOT),
-      target_ref: `[[${String(target.name).normalize('NFC')}]]`,
+      target_ref: `[[${path.basename(targetPath, path.extname(targetPath))}]]`,
       source,
       confidence: 'suggested',
     });
@@ -825,6 +826,16 @@ function processEntityCreation(
       error: writeMessage,
     });
     logger(writeMessage);
+  }
+  try {
+    repairRelationshipWikilinks(paths.VAULT_ROOT);
+  } catch (error) {
+    errors.push({
+      entity_write: true,
+      scope: 'relationship-wikilinks',
+      error: error.message,
+    });
+    logger(`Could not repair relationship links: ${error.message}`);
   }
   entityWrite.dead_lettered_ops = [
     ...(entityWrite.dead_lettered_ops || []),
