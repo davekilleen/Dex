@@ -322,7 +322,22 @@ def _require_tracked(release_root: Path, relative: str, *, context: str) -> None
     if not (root / ".git").exists():
         return
     try:
-        result = git_result(
+        result = _tracked_ls_files(root, relative)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        raise SkillSourceError(f"cannot prove {context} is tracked: {error}") from error
+    if result.returncode != 0:
+        raise SkillSourceError(f"{context} is not tracked by the release tree: {relative}")
+
+
+def _tracked_ls_files(root: Path, relative: str):
+    """Prove a path is git-tracked. Retry once if the 3s hang bound times out.
+
+    Under pytest-xdist shards, a single `git ls-files --error-unmatch` can
+    exceed 3s on a loaded runner even though the file is tracked. That is not
+    a missing-file result; retry once before treating it as a source error.
+    """
+    try:
+        return git_result(
             root,
             "ls-files",
             "--error-unmatch",
@@ -330,10 +345,15 @@ def _require_tracked(release_root: Path, relative: str, *, context: str) -> None
             profile="read-only",
             timeout=3,
         )
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-        raise SkillSourceError(f"cannot prove {context} is tracked: {error}") from error
-    if result.returncode != 0:
-        raise SkillSourceError(f"{context} is not tracked by the release tree: {relative}")
+    except subprocess.TimeoutExpired:
+        return git_result(
+            root,
+            "ls-files",
+            "--error-unmatch",
+            relative,
+            profile="read-only",
+            timeout=3,
+        )
 
 
 def require_release_file(release_root: Path, relative: str, *, context: str) -> Path:

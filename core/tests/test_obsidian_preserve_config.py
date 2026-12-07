@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 from core.obsidian import generate_obsidian_config
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CONFIG_SCRIPT = REPO_ROOT / "core/obsidian/generate_obsidian_config.py"
+SETUP_SKILL = REPO_ROOT / ".claude/skills/dex-obsidian-setup/SKILL.md"
 from core.obsidian.preserve_config import (
     OBSIDIAN_SETTING_FILES,
     backup_relative,
@@ -124,3 +132,50 @@ def test_backup_relative_uses_the_utc_timestamp() -> None:
     assert backup_relative("app.json", WHEN) == (
         ".obsidian/app.json.bak-20261116-130000"
     )
+
+
+def test_setup_skill_documents_the_module_form_not_the_broken_file_form() -> None:
+    skill = SETUP_SKILL.read_text(encoding="utf-8")
+    assert "python3 -m core.obsidian.generate_obsidian_config" in skill
+    assert "python3 -m core.obsidian.migrate_to_wikilinks" in skill
+    assert "python core/obsidian/generate_obsidian_config.py" not in skill
+    assert "python core/obsidian/migrate_to_wikilinks.py" not in skill
+
+
+def _assert_config_written(vault: Path) -> None:
+    app = json.loads((vault / ".obsidian" / "app.json").read_text(encoding="utf-8"))
+    assert app["alwaysUpdateLinks"] is True
+    assert app["useMarkdownLinks"] is False
+
+
+def test_generate_config_module_form_works_from_a_vault_root(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "core.obsidian.generate_obsidian_config"],
+        cwd=REPO_ROOT,
+        env={**os.environ, "VAULT_PATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Obsidian config generated" in result.stdout
+    _assert_config_written(tmp_path)
+
+
+def test_generate_config_file_form_works_from_a_fresh_vault_root(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    shutil.copytree(REPO_ROOT / "core" / "obsidian", vault / "core" / "obsidian")
+    (vault / "core" / "__init__.py").write_text("", encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "core/obsidian/generate_obsidian_config.py"],
+        cwd=vault,
+        env={**os.environ, "VAULT_PATH": str(vault)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ModuleNotFoundError" not in result.stderr
+    assert "Obsidian config generated" in result.stdout
+    _assert_config_written(vault)
