@@ -110,7 +110,13 @@ _FOUNDATION_KEEP_PATCH = (
     "            continue\n"
     "        previous_entry = previous_by_path.get(entry.path)\n"
     "        if verdict.ownership == \"brain\" and composer is None:\n"
-    "            if previous_entry is None and target.exists():\n"
+    "            if (\n"
+    "                previous_entry is None\n"
+    "                and target.exists()\n"
+    "                and entry.path.startswith(\n"
+    "                    (\".claude/skills/\", \".claude/hooks/\", \".claude/worktrees/\")\n"
+    "                )\n"
+    "            ):\n"
     "                kept.append(entry.path)\n"
     "                kept_reasons.append(\n"
     "                    (\n"
@@ -3201,19 +3207,18 @@ class _FoundationLifecycleService:
         """Point the pinned migrator at Dex-owned and customised path lists."""
 
         authorization = _legacy_topology_authorization(vault_root)
-        payload_dir = self._preload.parent
-        release_paths: list[str] = []
-        customised: list[str] = []
-        if authorization is not None and isinstance(
+        if authorization is None or not isinstance(
             authorization.release, HistoricReleasePin
         ):
-            pin = authorization.release
-            release_paths = list(_historic_release_paths(vault_root, pin))
-            customised = [
-                item.relative
-                for item in _classify_historic_files(vault_root, pin)
-                if item.status == "customised"
-            ]
+            return
+        pin = authorization.release
+        payload_dir = self._preload.parent
+        release_paths = list(_historic_release_paths(vault_root, pin))
+        customised = [
+            item.relative
+            for item in _classify_historic_files(vault_root, pin)
+            if item.status == "customised"
+        ]
         release_file = payload_dir / "release-paths.json"
         custom_file = payload_dir / "customised-paths.json"
         release_file.write_text(json.dumps(release_paths) + "\n", encoding="utf-8")

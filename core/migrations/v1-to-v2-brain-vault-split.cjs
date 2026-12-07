@@ -1152,7 +1152,7 @@ function loadPathListFromEnv(name) {
 
 function releaseOwnedPathSet(root, releaseRef = null) {
   const fromEnv = loadPathListFromEnv('DEX_RELEASE_PATHS_FILE');
-  if (fromEnv) return new Set(fromEnv);
+  if (fromEnv !== null) return new Set(fromEnv);
   const gitDirectory = path.join(root, '.git');
   const refs = [];
   if (releaseRef) refs.push(releaseRef);

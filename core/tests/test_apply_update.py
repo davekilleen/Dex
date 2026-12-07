@@ -1878,20 +1878,26 @@ def test_update_plan_keeps_customised_and_missing_brain_files(
     assert "README.md" in plan.kept
 
 
-def test_update_plan_keeps_user_file_occupying_a_new_dex_path(
+def test_update_plan_keeps_user_hook_occupying_a_new_dex_path(
     split_release_fixture: dict[str, object],
 ) -> None:
     vault = split_release_fixture["vault"]
-    _write(vault, "core/new.py", b"my own helper\n")
+    relative = ".claude/hooks/user-keep.cjs"
+    _write(vault, relative, b"module.exports = { keep: true };\n")
+    _retarget_release(
+        split_release_fixture,
+        relative,
+        b"module.exports = { dex: true };\n",
+    )
     release = _verified(split_release_fixture)
 
     plan = apply_update.build_update_plan(vault, release)
 
     relatives = {entry.relative for entry in plan.entries}
-    assert "core/new.py" not in relatives
-    assert "core/new.py" in plan.kept
+    assert relative not in relatives
+    assert relative in plan.kept
     reasons = dict(plan.kept_reasons)
-    assert "not in the installed Dex release" in reasons["core/new.py"]
+    assert "not in the installed Dex release" in reasons[relative]
 
 
 def test_update_plan_does_not_replace_or_delete_user_skill_outside_the_release(

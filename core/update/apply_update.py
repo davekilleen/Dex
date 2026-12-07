@@ -45,6 +45,11 @@ RELEASE_TAG = re.compile(
     r"^dist/release/v(?P<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\."
     r"(?:0|[1-9][0-9]*))-(?P<short>[0-9a-f]{7,64})$"
 )
+USER_EXTENSION_BRAIN_PREFIXES = (
+    ".claude/skills/",
+    ".claude/hooks/",
+    ".claude/worktrees/",
+)
 FINAL_FETCH_ATTEMPT_BUDGET_SECONDS = 5.0
 FINAL_FETCH_RETRY_BACKOFF_SECONDS = 0.1
 PRE_DELIVERY_PROOF_RETRY_BACKOFF_SECONDS = 0.1
@@ -963,7 +968,11 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
             continue
         previous_entry = previous_by_path.get(entry.path)
         if verdict.ownership == "brain" and composer is None:
-            if previous_entry is None and target.exists():
+            if (
+                previous_entry is None
+                and target.exists()
+                and entry.path.startswith(USER_EXTENSION_BRAIN_PREFIXES)
+            ):
                 kept.append(entry.path)
                 kept_reasons.append(
                     (
