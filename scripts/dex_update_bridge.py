@@ -386,8 +386,8 @@ _SHIPPED_SYMLINK_COMMITS = frozenset(
         LEGACY_TOPOLOGY_FOUNDATION.commit,
     }
 )
-# tau-mirror is absent before v1.20.0, so those trees have an empty omission set.
-_PRE_TAU_MIRROR_COMMITS = frozenset(
+# The later closed two-file omission pair is absent before v1.20.0.
+_EMPTY_OMISSION_COMMITS = frozenset(
     {
         PRE_V1201_MANIFESTLESS_RELEASES[0].commit,
         PRE_V1201_MANIFESTLESS_RELEASES[1].commit,
@@ -401,7 +401,7 @@ def _all_manifestless_semantic_releases() -> tuple[HistoricReleasePin, ...]:
 
 
 def _manifestless_omission_set(pin: HistoricReleasePin) -> frozenset[str]:
-    if pin.commit in _PRE_TAU_MIRROR_COMMITS:
+    if pin.commit in _EMPTY_OMISSION_COMMITS:
         return frozenset()
     return _MANIFESTLESS_OMISSION_IDENTITIES
 
