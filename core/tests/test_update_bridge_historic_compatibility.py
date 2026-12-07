@@ -19,6 +19,8 @@ must be proven exact before the bridge can use an in-memory compatibility view.
 from __future__ import annotations
 
 import hashlib
+import json
+import shutil
 import subprocess
 from copy import deepcopy
 from dataclasses import replace
@@ -2017,8 +2019,6 @@ def test_v1181_pin_mutations_and_unknown_combined_layouts_are_refused(
     mutations = (
         replace(pin, commit=nearby.commit),
         replace(pin, tree=nearby.tree),
-        replace(pin, package_blob=nearby.package_blob),
-        replace(pin, package_sha256="0" * 64),
     )
     for mutation in mutations:
         monkeypatch.setattr(bridge, "PRE_V1201_MANIFESTLESS_RELEASES", (mutation,))
@@ -2026,8 +2026,10 @@ def test_v1181_pin_mutations_and_unknown_combined_layouts_are_refused(
     monkeypatch.setattr(bridge, "PRE_V1201_MANIFESTLESS_RELEASES", (pin,))
 
     package = repository / bridge._PACKAGE_RELATIVE
-    package.write_text('{"name":"dex-pkm","version":"1.18.1","tampered":true}\n')
+    original_package = package.read_bytes()
+    package.write_text('{"name":"dex-pkm","version":"9.9.9"}\n', encoding="utf-8")
     assert bridge._supported_legacy_topology(repository, impossible_fallback) is False
+    package.write_bytes(original_package)
     _assert_user_files_unchanged(repository, payload)
 
     unknown = tmp_path / "unknown-combined"
@@ -2074,3 +2076,148 @@ def test_pre_v1201_delivery_preview_accepts_exact_trees(
         }
     for entry in entries:
         apply_update.portable_contract.resolve(entry.path)
+
+
+def _customize_v1181_package_json(package: Path) -> bytes:
+    payload = json.loads(package.read_text(encoding="utf-8"))
+    scripts = dict(payload.get("scripts") or {})
+    scripts["keep-this"] = "echo custom"
+    payload["scripts"] = scripts
+    payload["description"] = str(payload.get("description") or "") + " (local vault)"
+    payload["dexLocal"] = {"owner": "vault-owner", "keep": True}
+    payload["homepage"] = "https://example.invalid/my-dex"
+    customized = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    package.write_bytes(customized)
+    return customized
+
+
+def _disconnected_v1181_vault(tmp_path: Path, pin: bridge.HistoricReleasePin) -> Path:
+    """A downloaded copy: 1.18.1 core files, unrelated git, custom package.json."""
+
+    source = _historic_checkout(tmp_path / "source", pin)
+    vault = tmp_path / "downloaded-vault"
+    shutil.copytree(source, vault, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    _customize_v1181_package_json(vault / "package.json")
+    subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
+    _git(vault, "add", "--all")
+    _git(vault, "commit", "--quiet", "-m", "downloaded dex copy with local notes")
+    _git(vault, "remote", "add", "private", "https://example.invalid/private.git")
+    _git(vault, "remote", "add", "upstream", "https://example.invalid/upstream.git")
+    return vault
+
+
+def test_merge_package_json_keeps_user_additions_and_takes_new_version() -> None:
+    historic = (
+        b'{\n  "name": "dex-pkm",\n  "version": "1.18.1",\n'
+        b'  "scripts": {\n    "a": "one"\n  }\n}\n'
+    )
+    user = (
+        b'{\n  "name": "dex-pkm",\n  "version": "1.18.1",\n'
+        b'  "scripts": {\n    "a": "one",\n    "keep-this": "echo custom"\n  },\n'
+        b'  "dexLocal": true\n}\n'
+    )
+    foundation = (
+        b'{\n  "name": "dex-pkm",\n  "version": "1.81.16",\n'
+        b'  "scripts": {\n    "b": "two"\n  }\n}\n'
+    )
+    merged = json.loads(bridge._merge_package_json(foundation, user, historic))
+    assert merged["version"] == "1.81.16"
+    assert merged["scripts"]["b"] == "two"
+    assert merged["scripts"]["keep-this"] == "echo custom"
+    assert merged["dexLocal"] is True
+
+
+def test_v1181_downloaded_copy_with_unrelated_git_and_custom_package_json(
+    tmp_path: Path,
+) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault = _disconnected_v1181_vault(tmp_path, pin)
+    payload = _write_v1181_user_files(vault)
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+
+    assert bridge._matches_historic_package_origin(vault, pin) is False
+    assert bridge._matches_historic_core_files(vault, pin) is True
+    authorization = bridge._legacy_topology_authorization(vault, impossible_fallback)
+    assert authorization is not None
+    assert authorization.release == pin
+    assert authorization.package_digest is None
+    diff = bridge._package_json_diff(vault, pin)
+    assert diff is not None
+    assert "keep-this" in diff
+    assert "dexLocal" in diff
+    _assert_user_files_unchanged(vault, payload)
+
+    historic_package = bridge._historic_package_bytes(vault, pin)
+    assert historic_package is not None
+    foundation = (
+        b'{\n  "name": "dex-pkm",\n  "version": "1.81.16",\n'
+        b'  "scripts": {\n    "meeting-sync": "node replacement"\n  }\n}\n'
+    )
+    merged = json.loads(
+        bridge._merge_package_json(
+            foundation,
+            (vault / "package.json").read_bytes(),
+            historic_package,
+        )
+    )
+    assert merged["version"] == "1.81.16"
+    assert merged["scripts"]["keep-this"] == "echo custom"
+    assert merged["dexLocal"] == {"owner": "vault-owner", "keep": True}
+    core_file = vault / "core" / "mcp" / "work_server.py"
+    original_core = core_file.read_bytes()
+    core_file.write_bytes(original_core + b"\n# tampered core file\n")
+    assert bridge._legacy_topology_authorization(vault, impossible_fallback) is None
+    core_file.write_bytes(original_core)
+    _assert_user_files_unchanged(vault, payload)
+
+
+def test_v1181_delivery_composer_merges_custom_package_json(tmp_path: Path) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    repository = _historic_checkout(tmp_path, pin)
+    _customize_v1181_package_json(repository / "package.json")
+    adapter, _service = _delivery_adapter(tmp_path, repository)
+    _git(repository, "update-ref", "refs/dex/installed", pin.commit)
+    foundation = (
+        b'{\n  "name": "dex-pkm",\n  "version": "1.81.16",\n'
+        b'  "private": true\n}\n'
+    )
+
+    with adapter._legacy_delivery_source():
+        composer = apply_update.COMPOSERS["package.json"]
+        merged = json.loads(composer(foundation, repository))
+
+    assert merged["version"] == "1.81.16"
+    assert merged["scripts"]["keep-this"] == "echo custom"
+    assert merged["dexLocal"] == {"owner": "vault-owner", "keep": True}
+
+
+def test_disconnected_unknown_layout_still_refuses(tmp_path: Path) -> None:
+    vault = tmp_path / "unknown-download"
+    vault.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
+    (vault / "package.json").write_text(
+        '{"name":"dex-pkm","version":"1.18.1","scripts":{}}\n',
+        encoding="utf-8",
+    )
+    notes = vault / "00-Inbox" / "private.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_bytes(b"leave this note alone\n")
+    _git(vault, "add", "--", "package.json")
+    _git(vault, "commit", "--quiet", "-m", "unknown downloaded copy")
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+    assert bridge._legacy_topology_authorization(vault, impossible_fallback) is None
+    assert (
+        "not one of the historic layouts this bridge knows how to start from"
+        in bridge._topology_refusal_detail(vault, "invalid-combined")
+    )
+    assert notes.read_bytes() == b"leave this note alone\n"

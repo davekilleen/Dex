@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import difflib
 import hashlib
 import hmac
 import importlib
@@ -64,6 +65,11 @@ _LEGACY_SHIPPED_SYMLINK_RELATIVE = Path(".pi/agent/extensions/dex")
 _LEGACY_SHIPPED_SYMLINK_TARGET = "../../../pi-extensions/dex"
 _LEGACY_SHIPPED_SYMLINK_BLOB = "f1c88c92cea996705f982e902bafb758156aef52"
 _PACKAGE_RELATIVE = Path("package.json")
+_PACKAGE_NAME = "dex-pkm"
+# Working-tree identity for a downloaded copy that does not share Git history
+# with Dex. These prefixes are Dex-owned product files, not notes or tasks.
+_HISTORIC_CORE_PREFIXES = ("core", ".scripts", "scripts")
+_historic_fetch_store: Path | None = None
 _MANIFESTLESS_OMISSION_IDENTITIES = frozenset(
     {
         "af78f3d480b78b5bb558d873b98638c91d532de98f84f8f50e73448a1404b37d",
@@ -318,13 +324,16 @@ MANIFESTLESS_SEMANTIC_RELEASES = (
 )
 
 # Combined-layout trees from before the annotated v1.20.1 tag. Their public
-# semantic tags were later deleted, so matching is the closed commit, tree,
-# package blob, working package digest, and ancestry — never a guessed range.
-# v1.0.0 is the package.json identity used from the first commit through the
-# changelog 1.13–1.18.0 era. v1.18.1 has two package.json identities: the
-# original tree, then a later tree that added the Pi extension shortcut while
-# still reporting 1.18.1. v1.20.0 is the same combined layout as v1.20.1 with
-# that release's package bytes.
+# semantic tags were later deleted. A vault cloned from Dex still matches by
+# the closed commit, tree, package blob, working package digest, and ancestry.
+# A vault started from a downloaded copy shares no Git history with Dex and
+# often has a customised package.json; that shape matches by Dex-owned core
+# files plus a package.json that still names this version — never a guessed
+# range. v1.0.0 is the package.json identity used from the first commit through
+# the changelog 1.13–1.18.0 era. v1.18.1 has two product trees: the original,
+# then a later tree that added the Pi extension shortcut while still reporting
+# 1.18.1. v1.20.0 is the same combined layout as v1.20.1 with that release's
+# package bytes.
 PRE_V1201_MANIFESTLESS_RELEASES = (
     HistoricReleasePin(
         "v1.0.0",
@@ -607,6 +616,9 @@ class LegacyTopologyAuthorization:
     release: HistoricReleasePin | LegacyTopologyPin
     inputs: ExistingInputTuple | None
     package_state: str
+    # Exact historic package.json digest, or None when the file still names
+    # this Dex version but has local additions the update must preserve.
+    package_digest: str | None = None
 
 
 def _historic_pin(
@@ -1077,7 +1089,7 @@ def _legacy_preload_bytes(
         )
         if isinstance(authorization.release, HistoricReleasePin):
             expected_package_version = authorization.release.version
-            expected_package_sha256 = authorization.release.package_sha256
+            expected_package_sha256 = authorization.package_digest
         else:
             expected_package_version = "1.20.1"
             expected_package_sha256 = (
@@ -1425,6 +1437,33 @@ def _run_git(directory: Path, *arguments: str, timeout_seconds: float = 90.0) ->
         raise BridgeError("Git returned non-text release metadata") from error
 
 
+def _git_blob_bytes(object_root: Path, object_id: str) -> bytes:
+    """Return one Git blob without stripping; package.json diffs need the newline."""
+
+    completed = subprocess.run(
+        [
+            str(_trusted_git_binary()),
+            "--no-replace-objects",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "credential.helper=",
+            "-C",
+            str(object_root),
+            "cat-file",
+            "blob",
+            object_id,
+        ],
+        check=False,
+        capture_output=True,
+        env=_bridge_environment(),
+        timeout=90.0,
+    )
+    if completed.returncode:
+        raise BridgeError("Git could not read a historic Dex product file")
+    return completed.stdout
+
+
 def _fetch_public_foundation_tag(repository: Path, pin: ReleasePin) -> None:
     """Fetch one immutable tag with one bounded retry for closed network failures."""
 
@@ -1569,6 +1608,285 @@ def _matches_historic_package_origin(vault_root: Path, pin: HistoricReleasePin) 
     return True
 
 
+def _bridge_checkout_root() -> Path | None:
+    """Return the Dex checkout that contains this script, when it is a Git repo."""
+
+    root = Path(__file__).resolve().parents[1]
+    git_directory = root / ".git"
+    if git_directory.is_symlink():
+        return None
+    if git_directory.is_dir() or git_directory.is_file():
+        return root
+    return None
+
+
+def _git_dir_has_pin(object_root: Path, pin: HistoricReleasePin) -> bool:
+    try:
+        if _run_git(object_root, "cat-file", "-t", pin.commit) != "commit":
+            return False
+        return _run_git(object_root, "rev-parse", "--verify", f"{pin.commit}^{{tree}}") == pin.tree
+    except BridgeError:
+        return False
+
+
+def _historic_fetch_git_dir() -> Path:
+    """Return the process-local store used to prove downloaded-copy trees."""
+
+    global _historic_fetch_store
+    if _historic_fetch_store is None:
+        parent = Path(tempfile.mkdtemp(prefix="dex-bridge-historic-"))
+        store = parent / "objects.git"
+        _run_git(parent, "init", "--bare", "--quiet", str(store))
+        _historic_fetch_store = store
+    return _historic_fetch_store
+
+
+def _fetch_historic_pin(pin: HistoricReleasePin) -> Path:
+    """Fetch one closed historic commit into the isolated object store."""
+
+    store = _historic_fetch_git_dir()
+    if _git_dir_has_pin(store, pin):
+        return store
+    _run_git(
+        store,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+        OFFICIAL_REMOTE,
+        f"{pin.commit}:refs/dex/historic/{pin.commit}",
+    )
+    if not _git_dir_has_pin(store, pin):
+        raise BridgeError("historic Dex product tree could not be proved after fetch")
+    return store
+
+
+def _historic_object_root(vault_root: Path, pin: HistoricReleasePin) -> Path | None:
+    """Return a Git directory that contains this pin's closed tree.
+
+    Prefers the vault, then the checkout that shipped this script (tests and
+    developer machines). A downloaded notes folder has neither, so the closed
+    commit is fetched from Dex's public history into an isolated store.
+    """
+
+    saw_commit = False
+    for candidate in (Path(vault_root), _bridge_checkout_root()):
+        if candidate is None:
+            continue
+        if _git_dir_has_pin(candidate, pin):
+            return candidate
+        try:
+            if _run_git(candidate, "cat-file", "-t", pin.commit) == "commit":
+                saw_commit = True
+        except BridgeError:
+            continue
+    # The commit exists locally with a different tree: that is a different
+    # identity, not a downloaded copy that still needs fetching.
+    if saw_commit:
+        return None
+    try:
+        return _fetch_historic_pin(pin)
+    except BridgeError:
+        return None
+
+
+def _package_identity(vault_root: Path, pin: HistoricReleasePin) -> str | None:
+    """Classify package.json as exact, customised, or not this Dex version."""
+
+    path = Path(vault_root) / _PACKAGE_RELATIVE
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict) or payload.get("name") != _PACKAGE_NAME:
+        return None
+    if payload.get("version") != pin.version:
+        return None
+    digest = _regular_sha256(path)
+    if digest == pin.package_sha256:
+        return "exact"
+    return "customized"
+
+
+def _historic_core_blobs(object_root: Path, pin: HistoricReleasePin) -> tuple[tuple[str, str], ...]:
+    raw = _run_git(
+        object_root,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        pin.commit,
+        "--",
+        *_HISTORIC_CORE_PREFIXES,
+    )
+    entries: list[tuple[str, str]] = []
+    for record in raw.split("\0"):
+        if not record:
+            continue
+        try:
+            metadata, relative = record.split("\t", 1)
+            raw_mode, object_type, object_id = metadata.split(" ")
+        except ValueError:
+            raise BridgeError("historic product tree contains a malformed entry")
+        if object_type != "blob" or raw_mode not in {"100644", "100755"}:
+            continue
+        if relative == _PACKAGE_RELATIVE.as_posix():
+            continue
+        entries.append((relative, object_id))
+    return tuple(entries)
+
+
+def _matches_historic_core_files(vault_root: Path, pin: HistoricReleasePin) -> bool:
+    """Prove a downloaded copy by Dex-owned core files, not Git ancestry."""
+
+    root = Path(vault_root)
+    if _package_identity(root, pin) is None:
+        return False
+    object_root = _historic_object_root(root, pin)
+    if object_root is None:
+        return False
+    try:
+        blobs = _historic_core_blobs(object_root, pin)
+    except BridgeError:
+        return False
+    if not blobs:
+        return False
+    for relative, object_id in blobs:
+        path = root / relative
+        if path.is_symlink() or not path.is_file():
+            return False
+        try:
+            working = _run_git(root, "hash-object", "--", str(path))
+        except BridgeError:
+            return False
+        if working != object_id:
+            return False
+    return True
+
+
+def _merge_json_value(historic: object, user: object, foundation: object) -> object:
+    """Keep user additions on top of the new Dex product value."""
+
+    if isinstance(historic, dict) and isinstance(user, dict) and isinstance(foundation, dict):
+        return _merge_json_objects(historic, user, foundation)
+    if isinstance(historic, list) and isinstance(user, list):
+        extras = [item for item in user if item not in historic]
+        base = list(foundation) if isinstance(foundation, list) else list(user)
+        for item in extras:
+            if item not in base:
+                base.append(item)
+        return base
+    return foundation if user == historic else user
+
+
+def _merge_json_objects(
+    historic: Mapping[str, object],
+    user: Mapping[str, object],
+    foundation: Mapping[str, object],
+) -> dict[str, object]:
+    merged = dict(foundation)
+    for key, user_value in user.items():
+        if key == "version":
+            continue
+        if key not in historic:
+            merged[key] = user_value
+            continue
+        if user_value == historic[key]:
+            continue
+        merged[key] = _merge_json_value(historic[key], user_value, foundation.get(key))
+    return merged
+
+
+def _merge_package_json(foundation: bytes, user: bytes, historic: bytes) -> bytes:
+    """Foundation package.json plus keys the user added to the historic file."""
+
+    try:
+        foundation_payload = json.loads(foundation.decode("utf-8"))
+        user_payload = json.loads(user.decode("utf-8"))
+        historic_payload = json.loads(historic.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("package.json is not JSON") from error
+    if not all(
+        isinstance(payload, dict)
+        for payload in (foundation_payload, user_payload, historic_payload)
+    ):
+        raise ValueError("package.json is not an object")
+    merged = _merge_json_objects(historic_payload, user_payload, foundation_payload)
+    return (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _historic_package_bytes(vault_root: Path, pin: HistoricReleasePin) -> bytes | None:
+    object_root = _historic_object_root(Path(vault_root), pin)
+    if object_root is None:
+        return None
+    try:
+        return _git_blob_bytes(object_root, pin.package_blob)
+    except BridgeError:
+        return None
+
+
+def _package_json_diff(vault_root: Path, pin: HistoricReleasePin) -> str | None:
+    historic = _historic_package_bytes(vault_root, pin)
+    path = Path(vault_root) / _PACKAGE_RELATIVE
+    if historic is None or path.is_symlink() or not path.is_file():
+        return None
+    try:
+        current = path.read_text(encoding="utf-8")
+        historic_text = historic.decode("utf-8")
+    except (OSError, UnicodeError):
+        return None
+    if current == historic_text:
+        return None
+    return "".join(
+        difflib.unified_diff(
+            historic_text.splitlines(keepends=True),
+            current.splitlines(keepends=True),
+            fromfile="Dex " + pin.version + " package.json",
+            tofile="your package.json",
+        )
+    )
+
+
+def _emit_package_customization(
+    vault_root: Path,
+    authorization: LegacyTopologyAuthorization | None,
+    output_fn: Callable[[str], None],
+) -> None:
+    """Show a customised package.json in the preview without changing it yet."""
+
+    if authorization is None or not isinstance(authorization.release, HistoricReleasePin):
+        return
+    if authorization.package_digest is not None:
+        return
+    diff = _package_json_diff(vault_root, authorization.release)
+    output_fn(
+        "Your package.json still names Dex "
+        + authorization.release.version
+        + " but has local additions. Those additions stay; Dex will not "
+        "overwrite them. The difference from the Dex "
+        + authorization.release.version
+        + " file is:"
+    )
+    output_fn(diff or "(the version file could not be compared as text)")
+
+
+def _authorization_for_release(
+    release: HistoricReleasePin,
+    *,
+    identity: str,
+) -> LegacyTopologyAuthorization:
+    return LegacyTopologyAuthorization(
+        "absent-inputs",
+        release,
+        None,
+        "present",
+        release.package_sha256 if identity == "exact" else None,
+    )
+
+
 def _matches_existing_inputs(vault_root: Path, pin: MissingMigratorPin) -> bool:
     root = Path(vault_root)
     try:
@@ -1694,12 +2012,20 @@ def _legacy_topology_authorization(
                 not (root / relative).exists() and not (root / relative).is_symlink()
                 for relative in absent_inputs
             ):
-                return LegacyTopologyAuthorization(
-                    "absent-inputs",
-                    release,
-                    None,
-                    "present",
+                return _authorization_for_release(release, identity="exact")
+        # Newest-first so a later product tree is not mistaken for an earlier
+        # one whose Dex-owned files are a subset of it.
+        for release in reversed(PRE_V1201_MANIFESTLESS_RELEASES):
+            identity = _package_identity(root, release)
+            if (
+                identity is not None
+                and _matches_historic_core_files(root, release)
+                and all(
+                    not (root / relative).exists() and not (root / relative).is_symlink()
+                    for relative in absent_inputs
                 )
+            ):
+                return _authorization_for_release(release, identity=identity)
         for release in MANIFESTLESS_SEMANTIC_RELEASES:
             if _matches_historic_release(root, release) and all(
                 not (root / relative).exists() and not (root / relative).is_symlink() for relative in absent_inputs
@@ -1709,6 +2035,7 @@ def _legacy_topology_authorization(
                     release,
                     None,
                     "present",
+                    release.package_sha256,
                 )
         for retired_manifest, _blob, _sha256, _path_count, _omissions in _v161_retired_manifest_releases():
             if _matches_historic_release(root, retired_manifest) and all(
@@ -1720,6 +2047,7 @@ def _legacy_topology_authorization(
                     retired_manifest,
                     None,
                     "present",
+                    retired_manifest.package_sha256,
                 )
         for compatibility in MISSING_MIGRATOR_RELEASES:
             if _matches_historic_release(root, compatibility.release) and _matches_existing_inputs(root, compatibility):
@@ -1728,6 +2056,7 @@ def _legacy_topology_authorization(
                     compatibility.release,
                     compatibility.inputs,
                     "present",
+                    compatibility.release.package_sha256,
                 )
     try:
         tag_object = _run_git(
@@ -2267,6 +2596,8 @@ class _FoundationLifecycleService:
 
         original_tree_entries = self._apply_update._tree_entries
         original_verify_manifest = self._apply_update._verify_manifest
+        original_composers = getattr(self._apply_update, "COMPOSERS", None)
+        composition_error = getattr(self._apply_update, "CompositionError", RuntimeError)
         authorized_legacy_signatures: dict[tuple[tuple[str, int, str], ...], tuple[str, str]] = {}
         manifestless_by_commit = {
             pin.commit: pin for pin in _all_manifestless_semantic_releases()
@@ -2579,13 +2910,38 @@ class _FoundationLifecycleService:
                 }:
                     raise
 
+        def compose_package(foundation: bytes, vault_root: Path) -> bytes:
+            authorization = _legacy_topology_authorization(vault_root)
+            if (
+                authorization is None
+                or not isinstance(authorization.release, HistoricReleasePin)
+                or authorization.release.commit not in _PRE_V1201_MANIFESTLESS_BY_COMMIT
+            ):
+                return foundation
+            if authorization.package_digest is not None:
+                return foundation
+            historic = _historic_package_bytes(vault_root, authorization.release)
+            user_path = Path(vault_root) / _PACKAGE_RELATIVE
+            if historic is None or user_path.is_symlink() or not user_path.is_file():
+                raise composition_error("customised package.json could not be compared")
+            try:
+                return _merge_package_json(foundation, user_path.read_bytes(), historic)
+            except (OSError, ValueError) as error:
+                raise composition_error("customised package.json could not be merged") from error
+
         self._apply_update._tree_entries = legacy_tree_entries
         self._apply_update._verify_manifest = verify_manifest
+        if isinstance(original_composers, dict):
+            composers = dict(original_composers)
+            composers[_PACKAGE_RELATIVE.as_posix()] = compose_package
+            self._apply_update.COMPOSERS = composers
         try:
             yield
         finally:
             self._apply_update._tree_entries = original_tree_entries
             self._apply_update._verify_manifest = original_verify_manifest
+            if isinstance(original_composers, dict):
+                self._apply_update.COMPOSERS = original_composers
 
     def build_and_preview_topology_migration(
         self,
@@ -3308,6 +3664,8 @@ def run_bridge(
             ),
         )
 
+    authorization = _legacy_topology_authorization(root)
+    _emit_package_customization(root, authorization, output_fn)
     topology = service.build_and_preview_topology_migration(root)
     preview = topology.get("preview")
     # Foundation v1.80.5 calls a completed conversion ``post-split`` and still

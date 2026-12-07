@@ -145,7 +145,9 @@ accepted recovery.
 Dex copies and no others:
 
 - Dex 1.18.1 — including notes folders that still report 1.18.1 after later
-  local commits — and the earlier combined copy whose version file still said
+  local commits, notes folders started from a downloaded copy (no shared Git
+  history with Dex), and notes folders whose `package.json` has local
+  additions — and the earlier combined copy whose version file still said
   1.0.0 (the 1.13–1.18.0 era)
 - Dex 1.20.0 and 1.20.1, then every later combined copy the bridge already
   recognised, up to the v1.81.16 foundation named on this page

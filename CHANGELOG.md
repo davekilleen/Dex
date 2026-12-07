@@ -20,10 +20,12 @@ from 1.20 onward.
 * **A notes folder on Dex 1.18 can take the rescue path.** The first check no
   longer stops just because that copy is older than the ones the rescue
   previously knew. The same path also covers notes folders from the 1.13–1.18.0
-  era.
+  era, including ones started from a downloaded copy rather than a clone of
+  Dex, and ones whose version file has local additions.
 * **Your notes, tasks, and personal instructions stay put.** The rescue still
   refuses to guess on a copy it does not recognise, and it never deletes or
-  overwrites files you wrote.
+  overwrites files you wrote. Extra lines you added to the version file are
+  shown in the preview and kept.
 
 ### Claude can't copy, download or write into your private or system folders
 
