@@ -105,6 +105,29 @@ function fold(value) {
   return String(value).normalize('NFC').toLowerCase();
 }
 
+function canonicalRelationshipTarget(value) {
+  const text = String(value || '').trim();
+  const match = /^\[\[([\s\S]+)\]\]$/.exec(text);
+  if (!match) return text;
+  let inner = match[1].split('|', 1)[0].trim().replace(/\\/g, '/');
+  let stem = inner.split('/').pop() || '';
+  if (stem.toLowerCase().endsWith('.md')) stem = stem.slice(0, -3);
+  stem = stem.replace(/\s+/g, '_').replace(/^_+|_+$/g, '');
+  return stem ? `[[${stem}]]` : text;
+}
+
+function wikilinkFromEntityPath(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  let name = path.basename(value.replace(/\\/g, '/'));
+  if (name.toLowerCase().endsWith('.md')) name = name.slice(0, -3);
+  name = name.trim();
+  return name ? `[[${name}]]` : null;
+}
+
+function relationshipTargetFromIntent(targetRef, targetId) {
+  return wikilinkFromEntityPath(targetId) || canonicalRelationshipTarget(targetRef);
+}
+
 function localIsoDate() {
   const today = new Date();
   const year = today.getFullYear();
@@ -114,7 +137,7 @@ function localIsoDate() {
 }
 
 function relationshipEdgeKey(relationship) {
-  return `${relationship.type}::${fold(relationship.target)}`;
+  return `${relationship.type}::${fold(canonicalRelationshipTarget(relationship.target))}`;
 }
 
 function normaliseDismissedRelationships(value, strict = false) {
@@ -150,7 +173,7 @@ function normaliseDismissedRelationships(value, strict = false) {
       invalid('dismissed relationship date must be YYYY-MM-DD');
       continue;
     }
-    const key = `${type}::${fold(target)}`;
+    const key = `${type}::${fold(canonicalRelationshipTarget(target))}`;
     if (!seen.has(key)) {
       seen.add(key);
       result.push({ key, date });
@@ -194,7 +217,7 @@ function normaliseRelationships(value, strict = false) {
       invalid(`unknown relationship type: ${type || '<missing>'}`);
       continue;
     }
-    const target = normaliseScalar(entry.target);
+    const target = canonicalRelationshipTarget(normaliseScalar(entry.target));
     if (!target) {
       invalid('relationship target must be a non-empty string');
       continue;
@@ -824,17 +847,120 @@ function replaceMachineRegionInFile(filePath, slug, newContent) {
   return true;
 }
 
+function walkMarkdownFiles(rootDirectory, files = []) {
+  if (!rootDirectory || !fs.existsSync(rootDirectory)) return files;
+  let entries;
+  try {
+    entries = fs.readdirSync(rootDirectory, { withFileTypes: true });
+  } catch (_) {
+    return files;
+  }
+  entries.sort((left, right) => left.name.localeCompare(right.name));
+  for (const entry of entries) {
+    const entryPath = path.join(rootDirectory, entry.name);
+    if (entry.isDirectory()) {
+      walkMarkdownFiles(entryPath, files);
+    } else if (
+      entry.isFile()
+      && path.extname(entry.name).toLowerCase() === '.md'
+      && entry.name.toLowerCase() !== 'readme.md'
+    ) {
+      files.push(entryPath);
+    }
+  }
+  return files;
+}
+
+function regionContent(text, slug) {
+  const start = `<!-- dex:auto:${slug} -->`;
+  const end = '<!-- /dex:auto -->';
+  const startIndex = text.indexOf(start);
+  if (startIndex < 0) return '';
+  const contentStart = startIndex + start.length;
+  const endIndex = text.indexOf(end, contentStart);
+  if (endIndex < 0) return '';
+  return text.slice(contentStart, endIndex).replace(/^[\r\n]+|[\r\n]+$/g, '');
+}
+
+function rewriteWikilinks(text) {
+  return String(text || '').replace(/\[\[[^\]]+\]\]/g, canonicalRelationshipTarget);
+}
+
+function repairRelationshipWikilinksInPage(filePath) {
+  let original;
+  try {
+    original = fs.readFileSync(filePath, 'utf8');
+  } catch (_) {
+    return false;
+  }
+  const split = splitFrontmatter(original);
+  if (split.quarantined) return false;
+  const current = normaliseRelationships(split.frontmatter?.relationships);
+  const dismissed = normaliseDismissedRelationships(
+    split.frontmatter?.dex_dismissed_relationships,
+  );
+  if ((!current || current.length === 0) && (!dismissed || dismissed.length === 0)) {
+    return false;
+  }
+  const fields = {};
+  if (current && current.length) fields.relationships = current;
+  if (dismissed && dismissed.length) fields.dex_dismissed_relationships = dismissed;
+  let updated = mergeFrontmatterText(filePath, original, fields);
+  if (updated == null) return false;
+  if (current && current.length) {
+    try {
+      updated = replaceMachineRegion(
+        updated,
+        'relationships',
+        renderRelationships(current),
+      );
+    } catch (_) {
+      /* page has no machine region yet */
+    }
+  }
+  try {
+    const log = regionContent(updated, 'update-log');
+    const rewritten = rewriteWikilinks(log);
+    if (log && rewritten !== log) {
+      updated = replaceMachineRegion(updated, 'update-log', rewritten);
+    }
+  } catch (_) {
+    /* update log region missing or malformed */
+  }
+  if (updated === original) return false;
+  atomicWrite(filePath, updated);
+  return true;
+}
+
+function repairRelationshipWikilinks(vaultRoot) {
+  const roots = [
+    path.join(vaultRoot, '05-Areas', 'People'),
+    path.join(vaultRoot, '05-Areas', 'Companies'),
+  ];
+  let updated = 0;
+  for (const root of roots) {
+    for (const filePath of walkMarkdownFiles(root)) {
+      if (repairRelationshipWikilinksInPage(filePath)) updated += 1;
+    }
+  }
+  return { updated };
+}
+
 module.exports = {
   RELATIONSHIP_TYPES,
   atomicWrite,
+  canonicalRelationshipTarget,
   fold,
   mergeFrontmatterText, parseEntityPage, readFrontmatterField, renderUpdateLog,
   relationshipEdgeKey,
+  relationshipTargetFromIntent,
   renderRelationships,
+  repairRelationshipWikilinks,
   rewriteRelativeMeetingLinks,
   hasBrokenRelativeMeetingLink,
   skippedPersonPageWarning,
   unreadablePersonPageWarning,
   upsertFrontmatter, renderPersonPage, renderCompanyPage,
   replaceMachineRegion, replaceMachineRegionInFile,
+  wikilinkFromEntityPath,
 };

@@ -25,11 +25,14 @@ from .contract import (
     _normalise_dismissed_relationships,
     _normalise_relationships,
     _split_frontmatter,
+    canonical_relationship_target,
     ensure_region,
     fold,
     merge_frontmatter_text,
     ordered_region_slugs,
+    relationship_edge_identity,
     relationship_edge_key,
+    relationship_target_from_intent,
     render_relationships,
     render_update_log,
     replace_machine_region,
@@ -280,7 +283,10 @@ def _persisted_relationships(
         persisted.append(
             {
                 "type": candidate.get("type"),
-                "target": candidate.get("target_ref"),
+                "target": relationship_target_from_intent(
+                    candidate.get("target_ref"),
+                    candidate.get("target_id"),
+                ),
                 "status": "suggested",
                 "source": {
                     "kind": source.get("kind"),
@@ -328,7 +334,7 @@ def _normalise_edge_key(value: Any) -> str:
     relation_type, target = value.split("::", 1)
     if relation_type not in RELATIONSHIP_TYPES or not target:
         raise ValueError("relationship edge_key must be a stable edge key")
-    return f"{relation_type}::{fold(target)}"
+    return relationship_edge_identity(relation_type, target)
 
 
 def _relationship_sort_key(
@@ -474,6 +480,101 @@ def mutate_relationships(
             "update-log": "\n".join(update_lines),
         },
     )
+
+
+_WIKILINK_FIND_RE = re.compile(r"\[\[[^\]]+\]\]")
+
+
+def _rewrite_wikilinks(text: str) -> str:
+    return _WIKILINK_FIND_RE.sub(
+        lambda match: canonical_relationship_target(match.group(0)),
+        text,
+    )
+
+
+def repair_relationship_wikilinks(*, dry_run: bool = False) -> dict[str, int]:
+    """Rewrite Dex-owned relationship wikilinks to the page filename form.
+
+    Only frontmatter relationship targets, dismissed keys, and the machine-owned
+    Relationships / Update Log regions are touched. User-written notes are left
+    alone. Safe to run more than once.
+    """
+    counts = {
+        "scanned": 0,
+        "updated": 0,
+        "unchanged": 0,
+        "quarantined": 0,
+        "skipped": 0,
+    }
+    for directory in (PEOPLE_DIR, COMPANIES_DIR):
+        if not directory.exists():
+            continue
+        for page in sorted(directory.rglob("*.md")):
+            if page.name.casefold() == "readme.md":
+                counts["skipped"] += 1
+                continue
+            if not page.is_file():
+                counts["skipped"] += 1
+                continue
+            try:
+                original_bytes = page.read_bytes()
+            except OSError:
+                counts["skipped"] += 1
+                continue
+            text, _had_bom = _decode_page(original_bytes)
+            _frontmatter, _body, _had_frontmatter, quarantined = _split_frontmatter(
+                text
+            )
+            if quarantined:
+                counts["quarantined"] += 1
+                continue
+            counts["scanned"] += 1
+            relationships = _relationships_from_text(text)
+            dismissed = _dismissed_relationships_from_text(text)
+            if not relationships and not dismissed:
+                counts["unchanged"] += 1
+                continue
+            field_changes: dict[str, Any] = {}
+            if relationships:
+                field_changes["relationships"] = relationships
+            if dismissed:
+                field_changes["dex_dismissed_relationships"] = dismissed
+            projections: dict[str, str] = {}
+            ensure_regions: list[str] = []
+            if relationships:
+                ensure_regions.append("relationships")
+                projections["relationships"] = render_relationships(relationships)
+            log_region = _region_content(text, "update-log")
+            if log_region:
+                rewritten_log = _rewrite_wikilinks(log_region)
+                if rewritten_log != log_region:
+                    ensure_regions.append("update-log")
+                    projections["update-log"] = rewritten_log
+            updated_bytes, quarantined_build = _build_mutation(
+                page,
+                original_bytes,
+                replacement_content=None,
+                field_changes=field_changes,
+                ensure_regions=ensure_regions or None,
+                region_projections=projections or None,
+            )
+            if quarantined_build:
+                counts["quarantined"] += 1
+                continue
+            if updated_bytes is None or updated_bytes == original_bytes:
+                counts["unchanged"] += 1
+                continue
+            counts["updated"] += 1
+            if dry_run:
+                continue
+            mutate_page(
+                page,
+                _fingerprint(original_bytes),
+                field_changes=field_changes,
+                ensure_regions=ensure_regions or None,
+                region_projections=projections or None,
+            )
+    return counts
 
 
 def create_page_if_absent(

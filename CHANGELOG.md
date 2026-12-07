@@ -21,6 +21,15 @@ Claude could already be stopped from making folders in places like your SSH keys
 * **Folder names with spaces work in Google Drive.** Claude can make a folder such as `My Drive/New Folder` in your Google Drive when the name is quoted.
 * **Commands Dex can't read are stopped, not guessed.** If a command writes somewhere Dex can't work out (a loop, a variable, a wrapped command such as `sudo`, or an installer piped into a shell), Claude is asked to use a plain command instead.
 
+### Person links in your relationship list now open the real person page
+
+Dex was writing those links with a space in the name, but person pages use an underscore, so clicking one in Obsidian opened a new empty note instead of the page Dex already had.
+
+**What this fixes for you:**
+
+* **A relationship to Jane Doe opens Jane's real page.** The link now matches the person page file, so you land on the note Dex already keeps for them.
+* **Existing broken links are repaired.** The next meeting sync, or a maintenance pass, rewrites Dex-owned relationship links. Notes you wrote yourself are left alone.
+
 ---
 ## [1.97.37] — Calendar and Reminders can ask on your Mac even when you are in VS Code (2026-11-23)
 

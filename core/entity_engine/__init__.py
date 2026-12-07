@@ -8,8 +8,10 @@ from .contract import (
     RELATIONSHIP_STATUSES,
     RELATIONSHIP_TYPES,
     V2_FIELDS,
+    canonical_relationship_target,
     ensure_region,
     parse_entity_page,
+    relationship_target_from_intent,
     render_company_page,
     render_person_page,
     render_relationships,
@@ -18,6 +20,7 @@ from .contract import (
     rewrite_relative_meeting_links,
     skipped_person_page_warning,
     unreadable_person_page_warning,
+    wikilink_from_entity_path,
 )
 from .write import (
     Result,
@@ -25,6 +28,7 @@ from .write import (
     fingerprint_page,
     mutate_page,
     mutate_relationships,
+    repair_relationship_wikilinks,
     replace_machine_region_in_file,
     upsert_frontmatter,
 )
@@ -32,6 +36,7 @@ from .write import (
 __all__ = [
     "CANONICAL_FIELD_ORDER",
     "CANONICAL_FIELDS",
+    "canonical_relationship_target",
     "COMPANY_FIELDS",
     "PERSON_FIELDS",
     "RELATIONSHIP_STATUSES",
@@ -44,6 +49,8 @@ __all__ = [
     "mutate_page",
     "mutate_relationships",
     "parse_entity_page",
+    "relationship_target_from_intent",
+    "repair_relationship_wikilinks",
     "render_company_page",
     "render_person_page",
     "render_relationships",
@@ -54,4 +61,5 @@ __all__ = [
     "skipped_person_page_warning",
     "unreadable_person_page_warning",
     "upsert_frontmatter",
+    "wikilink_from_entity_path",
 ]

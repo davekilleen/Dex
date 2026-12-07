@@ -246,9 +246,59 @@ def fold(value: Any) -> str:
     return unicodedata.normalize("NFC", str(value)).casefold()
 
 
+_WIKILINK_WRAP_RE = re.compile(r"^\[\[(.+)\]\]$", re.DOTALL)
+
+
+def canonical_relationship_target(value: Any) -> str:
+    """Return a wikilink that matches Dex person and company filenames.
+
+    Person pages are ``First_Last.md``. A spaced name such as ``[[Jane Doe]]``
+    or an alias such as ``[[Jane_Doe|Jane Doe]]`` becomes ``[[Jane_Doe]]`` so
+    Obsidian opens the real page. Emails and other non-wikilink targets stay
+    as they are.
+    """
+    text = str(value or "").strip()
+    match = _WIKILINK_WRAP_RE.fullmatch(text)
+    if match is None:
+        return text
+    inner = match.group(1).split("|", 1)[0].strip().replace("\\", "/")
+    stem = inner.rsplit("/", 1)[-1]
+    if stem.casefold().endswith(".md"):
+        stem = stem[:-3]
+    stem = re.sub(r"\s+", "_", stem).strip("_")
+    return f"[[{stem}]]" if stem else text
+
+
+def wikilink_from_entity_path(value: Any) -> str | None:
+    """Build ``[[File_Stem]]`` from a vault-relative entity path."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    name = Path(value.replace("\\", "/")).name
+    if name.casefold().endswith(".md"):
+        name = name[:-3]
+    name = name.strip()
+    return f"[[{name}]]" if name else None
+
+
+def relationship_target_from_intent(target_ref: Any, target_id: Any = None) -> str:
+    """Prefer the real page filename when the intent names a vault path."""
+    path_link = wikilink_from_entity_path(target_id)
+    if path_link is not None:
+        return path_link
+    return canonical_relationship_target(target_ref)
+
+
+def relationship_edge_identity(relation_type: str, target: Any) -> str:
+    """Stable edge key: type plus the filename-form wikilink."""
+    return f"{relation_type}::{fold(canonical_relationship_target(target))}"
+
+
 def relationship_edge_key(relationship: Mapping[str, Any]) -> str:
     """Derive the stable identity for one relationship entry."""
-    return f"{relationship['type']}::{fold(relationship['target'])}"
+    return relationship_edge_identity(
+        str(relationship["type"]),
+        relationship["target"],
+    )
 
 
 def _normalise_dismissed_relationships(
@@ -297,7 +347,7 @@ def _normalise_dismissed_relationships(
                 strict=strict,
             )
             continue
-        key = f"{relation_type}::{fold(target)}"
+        key = relationship_edge_identity(relation_type, target)
         if key not in seen:
             seen.add(key)
             result.append({"key": key, "date": dismissed_date})
@@ -330,8 +380,10 @@ def _normalise_relationships(
                 strict=strict,
             )
             continue
-        target = _normalise_scalar(entry.get("target"))
-        if target is None:
+        target = canonical_relationship_target(
+            _normalise_scalar(entry.get("target"))
+        )
+        if not target:
             _relationship_error(
                 "relationship target must be a non-empty string",
                 strict=strict,

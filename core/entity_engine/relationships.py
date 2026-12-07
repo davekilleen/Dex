@@ -62,7 +62,7 @@ def relationships_report(
             source = relationship["source"]
             suggestions.append(
                 {
-                    "src_ref": f"[[{parsed['name']}]]",
+                    "src_ref": f"[[{page.stem}]]",
                     "src_path": page.relative_to(root).as_posix(),
                     "type": relationship["type"],
                     "target_ref": relationship["target"],
