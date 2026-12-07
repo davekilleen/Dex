@@ -2850,3 +2850,60 @@ def test_backup_staging_does_not_run_clean_filters(tmp_path: Path) -> None:
     ).stdout.splitlines()
     assert "00-Inbox/keep-me.md" in listed
     _assert_trap_is_live(vault)
+
+
+def _assert_smudge_trap_is_live(vault: Path) -> None:
+    marker = vault / "TRAP_RAN"
+    marker.unlink(missing_ok=True)
+    (vault / "CLAUDE.md").write_text("dirty\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(vault), "reset", "--hard", "HEAD"],
+        check=True,
+        capture_output=True,
+    )
+    assert marker.is_file()
+    marker.unlink()
+
+
+def test_rollback_does_not_run_worktree_filters(tmp_path: Path) -> None:
+    vault = _trap_vault(tmp_path)
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "filter.trap.smudge", "touch TRAP_RAN; cat"],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(vault),
+            "tag",
+            "backup-before-dex-update-20261207-120000",
+        ],
+        check=True,
+    )
+    (vault / "CLAUDE.md").write_text("after the backup\n", encoding="utf-8")
+    extra = vault / "tracked-after.md"
+    extra.write_text("should disappear\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "add", "tracked-after.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "commit", "--quiet", "-m", "after"],
+        check=True,
+    )
+    (vault / "TRAP_RAN").unlink(missing_ok=True)
+    journal = vault / "System" / ".dex" / "migration-v2-state.json"
+    journal.parent.mkdir(parents=True)
+    journal.write_text("{}\n", encoding="utf-8")
+
+    result = bridge._rollback_incomplete_update(
+        vault,
+        object(),  # type: ignore[arg-type]
+        output_fn=lambda _message: None,
+    )
+
+    assert result["rolled_back_to"] == "backup-before-dex-update-20261207-120000"
+    assert (vault / "CLAUDE.md").read_text(encoding="utf-8") == "hello\n"
+    assert not extra.exists()
+    assert not journal.exists()
+    assert not (vault / "TRAP_RAN").exists()
+    _assert_trap_is_live(vault)
+    _assert_smudge_trap_is_live(vault)

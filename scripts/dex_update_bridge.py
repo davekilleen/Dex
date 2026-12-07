@@ -4647,6 +4647,150 @@ def _latest_backup_tag(vault_root: Path) -> str | None:
     return None
 
 
+def _tree_blob_entries(root: Path, treeish: str) -> tuple[tuple[str, str, str], ...]:
+    """Return ``(mode, blob, relative)`` for every blob in a commit or tree."""
+
+    raw = _run_git(root, "ls-tree", "-r", "-z", "--full-tree", treeish)
+    entries: list[tuple[str, str, str]] = []
+    for record in _nul_paths(raw):
+        try:
+            metadata, relative = record.split("\t", 1)
+            mode, object_type, object_id = metadata.split(" ")
+        except ValueError as error:
+            raise BridgeError("backup tag tree contains a malformed entry") from error
+        if (
+            object_type != "blob"
+            or mode not in {"100644", "100755", "120000"}
+            or not _HEX.fullmatch(object_id)
+            or not relative
+            or relative.startswith("/")
+            or ".." in Path(relative).parts
+            or Path(relative).parts[0] == ".git"
+        ):
+            raise BridgeError("backup tag tree contains an entry Dex will not restore")
+        entries.append((mode, object_id, relative))
+    return tuple(entries)
+
+
+def _unlink_worktree_leaf_unfollowed(path: Path) -> None:
+    """Delete a file or shortcut without following it. Leave real directories."""
+
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+    except OSError as error:
+        raise BridgeError(
+            f"could not clear leftover tracked file {path.as_posix()}"
+        ) from error
+
+
+def _ensure_unfollowed_parents(root: Path, relative: str) -> None:
+    """Create parent folders for a restore path without following shortcuts."""
+
+    current = Path(root)
+    for part in Path(relative).parts[:-1]:
+        current = current / part
+        if current.is_symlink() or current.is_file():
+            try:
+                current.unlink()
+            except OSError as error:
+                raise BridgeError(
+                    f"could not replace shortcut {current.as_posix()} while restoring"
+                ) from error
+        try:
+            current.mkdir(exist_ok=True)
+        except OSError as error:
+            raise BridgeError(
+                f"could not recreate folder {current.as_posix()} while restoring"
+            ) from error
+        if current.is_symlink() or not current.is_dir():
+            raise BridgeError(
+                f"could not recreate folder {current.as_posix()} while restoring"
+            )
+
+
+def _write_worktree_blob_unfollowed(
+    root: Path,
+    relative: str,
+    mode: str,
+    data: bytes,
+) -> None:
+    """Write one restored blob without Git clean or smudge filters."""
+
+    path = Path(root) / relative
+    _ensure_unfollowed_parents(root, relative)
+    _unlink_worktree_leaf_unfollowed(path)
+    if path.exists():
+        raise BridgeError(f"could not restore {path.as_posix()} over an existing folder")
+    if mode == "120000":
+        try:
+            os.symlink(os.fsdecode(data), path)
+        except OSError as error:
+            raise BridgeError(f"could not restore shortcut {path.as_posix()}") from error
+        return
+    permission = 0o755 if mode == "100755" else 0o644
+    temporary = path.parent / f".{path.name}.dex-undo-{os.getpid()}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = None
+    try:
+        descriptor = os.open(temporary, flags, permission)
+        view = memoryview(data)
+        while view:
+            view = view[os.write(descriptor, view) :]
+        os.fsync(descriptor)
+        os.close(descriptor)
+        descriptor = None
+        os.replace(temporary, path)
+        os.chmod(path, permission)
+    except OSError as error:
+        raise BridgeError(f"could not restore {path.as_posix()}") from error
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _reset_worktree_to_commit_without_filters(root: Path, commit: str) -> None:
+    """Make HEAD, the index, and tracked files match a commit without filters.
+
+    ``git reset --hard`` writes the worktree through smudge filters, and
+    ``read-tree --reset`` still runs clean filters against this folder's
+    ``.gitattributes``. Move HEAD, replace the index from the commit tree,
+    then copy blob bytes with ``cat-file``.
+    """
+
+    if not _HEX.fullmatch(commit):
+        raise BridgeError("backup tag does not name a safe commit")
+    old_tracked = set(_nul_paths(_run_git(root, "ls-files", "-z")))
+    entries = _tree_blob_entries(root, commit)
+    new_paths = {relative for _mode, _blob, relative in entries}
+    # A single-tree read-tree replaces the index and does not update the
+    # worktree. Do not pass --reset or -u: both consult worktree filters.
+    _run_git(root, "read-tree", commit)
+    _run_git(root, "update-ref", "-m", "Dex leftover-split undo", "HEAD", commit)
+    for relative in old_tracked - new_paths:
+        _unlink_worktree_leaf_unfollowed(root / relative)
+    for mode, blob, relative in entries:
+        current_mode = _git_index_mode(root / relative)
+        if current_mode == mode:
+            try:
+                if _hash_worktree_path_without_filters(root, relative, mode) == blob:
+                    continue
+            except BridgeError:
+                pass
+        _write_worktree_blob_unfollowed(
+            root,
+            relative,
+            mode,
+            _git_blob_bytes(root, blob),
+        )
+
+
 def _rollback_incomplete_update(
     vault_root: Path,
     service: LifecycleService,
@@ -4669,7 +4813,8 @@ def _rollback_incomplete_update(
     tag = _latest_backup_tag(root)
     if tag is None:
         raise BridgeError("there is no Git backup tag to roll back to")
-    _run_git(root, "reset", "--hard", tag)
+    commit = _run_git(root, "rev-parse", "--verify", f"{tag}^{{commit}}")
+    _reset_worktree_to_commit_without_filters(root, commit)
     _clear_interrupted_split_runtime(root)
     output_fn(f"Restored the notes folder to Git tag {tag}.")
     return {"rolled_back_to": tag}

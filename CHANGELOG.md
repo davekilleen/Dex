@@ -55,7 +55,8 @@ is the normal shape of a real notes folder.
 * **Checking which Dex copy you have cannot run commands from the notes
   folder.** The rescue hashes files as they sit on disk, the same way a
   checkup does, before you type APPLY. The backup after APPLY saves files
-  the same way.
+  the same way. Returning to that backup — leftover-scan undo and
+  `--rollback` — writes files the same way and does not run Git filters.
 
 ### Claude can't copy, download or write into your private or system folders
 
