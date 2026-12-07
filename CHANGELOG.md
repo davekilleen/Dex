@@ -27,7 +27,7 @@ A meeting named something short, like a first name, was listing unrelated tasks 
 
 **What this fixes for you:**
 
-* **A meeting named Dave does not inherit every task that says Dave.** The Related tasks table only lists work that links to that note, not every task that happens to use the same word.
+* **A meeting named Alex does not inherit every task that says Alex.** The Related tasks table only lists work that links to that note, not every task that happens to use the same word.
 * **Real links still show up.** A link to the note, a file path, or a Source line pointing at it still puts the task on the list.
 
 ---

@@ -73,7 +73,7 @@ def page_ref_keys(value: str) -> set[str]:
     """Keys that count as an explicit link to this page.
 
     A wikilink, vault path, or Source field is a real link. A shared word
-    in the title is not. ``Dave.md`` does not match ``Dave_Smith.md``.
+    in the title is not. ``Alex.md`` does not match ``Alex_Smith.md``.
     """
     normalised = normalize_page_ref(value)
     if not normalised:
