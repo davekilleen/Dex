@@ -22,6 +22,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -2482,8 +2483,9 @@ def test_rollback_resets_to_the_backup_tag(tmp_path: Path) -> None:
 
     class _Service:
         def restore_topology_migration(self, root: Path) -> dict[str, object]:
-            (root / "System" / ".dex" / "migration-v2-state.json").unlink()
-            return {"restored": True}
+            raise RuntimeError(
+                "topology migration refused: unsupported migrator mode --restore"
+            )
 
     result = bridge._rollback_incomplete_update(
         vault,
@@ -2502,3 +2504,133 @@ def test_historic_release_paths_are_the_closed_tree(tmp_path: Path) -> None:
     assert "core/mcp/work_server.py" in paths
     assert ".claude/worktrees/snapshot/cloned-core.js" not in paths
     assert ".claude/skills/keep-this-skill/SKILL.md" not in paths
+
+
+_P2_STARTING_JOURNAL = {
+    "schemaVersion": 1,
+    "mode": "auto",
+    "status": "starting",
+    "phase": "P2",
+    "lastCompleted": "P1",
+    "nextPhase": 2,
+}
+
+
+def _real_v18116_lifecycle_service(tmp_path: Path) -> bridge._FoundationLifecycleService:
+    """Load the pinned v1.81.16 lifecycle without replacing this process's core."""
+
+    source = tmp_path / "foundation-v18116"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--no-checkout",
+            str(Path(__file__).resolve().parents[2]),
+            str(source),
+        ],
+        check=True,
+    )
+    _git(source, "checkout", "--quiet", "--detach", bridge.FOUNDATION.commit)
+    saved_modules = {
+        name: module
+        for name, module in sys.modules.items()
+        if name == "core" or name.startswith("core.")
+    }
+    saved_path = list(sys.path)
+    try:
+        return bridge._load_lifecycle_service(source)
+    finally:
+        for name in tuple(sys.modules):
+            if name == "core" or name.startswith("core."):
+                del sys.modules[name]
+        sys.path[:] = saved_path
+        sys.modules.update(saved_modules)
+
+
+def test_leftover_p2_undo_then_real_v18116_split_preview(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Undo leftover starting/P2 with the real v1.81.16 engine, then dry-run.
+
+    The delivered 1.81.16 lifecycle refuses ``--restore``. The bridge must
+    still clear the leftover scan and continue into a fresh split preview
+    by running the pinned migrator itself.
+    """
+
+    if bridge._trusted_executable("node") is None:
+        pytest.skip("trusted system Node.js is required for the foundation topology migrator")
+
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault = _historic_checkout(tmp_path, pin)
+    _git(vault, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(vault, "update-ref", "refs/remotes/origin/release", pin.commit)
+    inbox = vault / "00-Inbox"
+    inbox.mkdir(exist_ok=True)
+    note = inbox / "keep-me.md"
+    note.write_text("keep me\n", encoding="utf-8")
+    skill = vault / ".claude" / "skills" / "user-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text("user skill stays\n", encoding="utf-8")
+    _git(vault, "add", "-A")
+    _git(vault, "commit", "--quiet", "-m", "user notes before the backup tag")
+    _git(vault, "tag", "backup-before-dex-update-20261207-120000")
+
+    journal = vault / "System" / ".dex" / "migration-v2-state.json"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(json.dumps(_P2_STARTING_JOURNAL, indent=2) + "\n", encoding="utf-8")
+    snapshot = vault / "System" / "backups" / "pre-split"
+    snapshot.mkdir(parents=True)
+    (snapshot / "CLAUDE.md").write_text("p1 snapshot\n", encoding="utf-8")
+    late_note = vault / "00-Inbox" / "after-backup.md"
+    late_note.parent.mkdir(parents=True, exist_ok=True)
+    late_note.write_text("written after the backup tag\n", encoding="utf-8")
+
+    service = _real_v18116_lifecycle_service(tmp_path)
+
+    with pytest.raises(RuntimeError, match="unsupported migrator mode --restore"):
+        service._engine._migrator_command(vault, "--restore")
+
+    leftover = json.loads(journal.read_text(encoding="utf-8"))
+    assert leftover["status"] == "starting"
+    assert leftover["phase"] == "P2"
+    assert leftover["lastCompleted"] == "P1"
+
+    for key, value in bridge._bridge_environment().items():
+        monkeypatch.setenv(key, value)
+
+    outputs: list[str] = []
+
+    def answers(prompt: str) -> str:
+        if "returns this notes folder to the backup" in prompt:
+            return bridge._APPROVAL_WORD
+        return "no"
+
+    with pytest.raises(bridge.BridgeError, match="not approved"):
+        bridge.run_bridge(
+            vault,
+            service,
+            fetch_foundation=lambda _vault, _pin: pytest.fail(
+                "release fetch must not happen before the split preview is approved"
+            ),
+            input_fn=answers,
+            output_fn=outputs.append,
+        )
+
+    preview = "\n".join(outputs)
+    assert "recover-interrupted-split" in preview
+    assert "backup-before-dex-update-20261207-120000" in preview
+    assert "brain-vault-topology-migration" in preview
+    assert "unsupported migrator mode --restore" not in preview
+    assert not journal.exists()
+    leftover_snapshot = snapshot / "CLAUDE.md"
+    assert (
+        not leftover_snapshot.exists()
+        or leftover_snapshot.read_text(encoding="utf-8") != "p1 snapshot\n"
+    )
+    assert note.read_text(encoding="utf-8") == "keep me\n"
+    assert skill.read_text(encoding="utf-8") == "user skill stays\n"
+    assert late_note.read_text(encoding="utf-8") == "written after the backup tag\n"
+    assert bridge._interrupted_p2_starting_state(vault) is None

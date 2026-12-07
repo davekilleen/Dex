@@ -3808,16 +3808,18 @@ class _FoundationLifecycleService:
             )
 
     def restore_topology_migration(self, vault_root: str | Path) -> Mapping[str, Any]:
-        """Undo a half-finished conversion using the migrator's own restore."""
+        """The pinned v1.81.16 lifecycle refuses ``--restore``.
 
-        with self._topology_source():
-            result = self._engine._run_topology_migrator(Path(vault_root), "--restore")
-            if result.returncode != 0:
-                detail = getattr(self._engine, "_process_detail", lambda item: item.stderr or item.stdout)
-                raise BridgeError(
-                    f"restore failed with exit {result.returncode}: {detail(result)}"
-                )
-            return {"restored": True}
+        Leftover-scan undo and ``--rollback`` reset to the Git backup tag
+        instead. This method stays so an older caller still gets one plain
+        sentence rather than the foundation's unsupported-mode error.
+        """
+
+        del vault_root
+        raise BridgeError(
+            "the pinned foundation cannot undo a half-finished split; "
+            "Dex rolls back to the Git backup tag instead"
+        )
 
     def deliver_latest_release(
         self,
@@ -4651,18 +4653,19 @@ def _rollback_incomplete_update(
     *,
     output_fn: Callable[[str], None] = print,
 ) -> Mapping[str, Any]:
-    """Return a half-finished conversion to the Git backup tag."""
+    """Return a half-finished conversion to the Git backup tag.
 
+    The pinned v1.81.16 lifecycle refuses ``--restore``, and a leftover scan
+    (status starting, step P2) has no pre-split Git archive — that archive
+    is only created later. This undo is the bridge's: reset to the backup
+    tag, delete leftover Dex scan and snapshot files, and leave notes,
+    skills, hooks, and shortcuts untouched.
+    """
+
+    # v1.81.16 cannot restore. Callers still pass the lifecycle service so
+    # this signature stays stable; the Git backup tag is the undo archive.
+    _ = service
     root = Path(vault_root)
-    journal = root / "System/.dex/migration-v2-state.json"
-    if journal.is_file() and hasattr(service, "restore_topology_migration"):
-        try:
-            service.restore_topology_migration(root)
-            output_fn("The half-finished conversion was undone.")
-        except BridgeError:
-            # A 1.18 notes folder has no in-tree migrator. The bridge clears
-            # the leftover scan files itself after the Git reset below.
-            pass
     tag = _latest_backup_tag(root)
     if tag is None:
         raise BridgeError("there is no Git backup tag to roll back to")

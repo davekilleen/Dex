@@ -1150,6 +1150,25 @@ def test_foundation_service_refuses_migrator_changed_after_verification(
         service.build_and_preview_topology_migration(vault)
 
 
+def test_foundation_restore_does_not_pass_restore_to_the_engine(
+    tmp_path: Path,
+) -> None:
+    service, engine, vault, _migrator = _foundation_topology_adapter(tmp_path)
+    called: list[str] = []
+
+    def capture(_vault_root: Path, mode: str) -> list[str]:
+        called.append(mode)
+        raise AssertionError("engine must not run --restore")
+
+    engine._migrator_command = capture
+    engine._run_topology_migrator = capture
+
+    with pytest.raises(bridge.BridgeError, match="rolls back to the Git backup tag"):
+        service.restore_topology_migration(vault)
+
+    assert called == []
+
+
 def test_legacy_preload_supplies_absent_read_only_inputs_without_vault_writes(
     tmp_path: Path,
 ) -> None:
@@ -2641,7 +2660,9 @@ def test_bridge_rolls_back_p2_starting_state_behind_apply(tmp_path: Path) -> Non
     class RecoveringService(_Service):
         def restore_topology_migration(self, root: Path) -> dict[str, object]:
             self.calls.append("restore")
-            raise bridge.BridgeError("1.18 notes folder has no in-tree migrator")
+            raise RuntimeError(
+                "topology migration refused: unsupported migrator mode --restore"
+            )
 
         def build_and_preview_topology_migration(self, vault_root: Path):
             assert not (Path(vault_root) / "System/.dex/migration-v2-state.json").exists()
@@ -2659,8 +2680,8 @@ def test_bridge_rolls_back_p2_starting_state_behind_apply(tmp_path: Path) -> Non
     )
 
     assert result["foundation"] == bridge.FOUNDATION.identity()
-    assert service.calls[0] == "restore"
-    assert service.calls[1:] == [
+    assert "restore" not in service.calls
+    assert service.calls == [
         "topology-preview",
         "topology-execute:topology-token",
         "release-preview",
@@ -2677,6 +2698,29 @@ def test_bridge_rolls_back_p2_starting_state_behind_apply(tmp_path: Path) -> Non
     assert "backup-before-dex-update-20261207-120000" in preview
     assert "Shortcuts stay in place" in preview
     assert ".claude/worktrees stay on the user side" in preview
+
+
+def test_rollback_does_not_call_unsupported_restore(tmp_path: Path) -> None:
+    vault, note, skill, journal = _p2_starting_vault(tmp_path)
+    snapshot = vault / "System" / "backups" / "pre-split" / "CLAUDE.md"
+
+    class RefusingRestore:
+        def restore_topology_migration(self, root: Path) -> dict[str, object]:
+            raise RuntimeError(
+                "topology migration refused: unsupported migrator mode --restore"
+            )
+
+    result = bridge._rollback_incomplete_update(
+        vault,
+        RefusingRestore(),  # type: ignore[arg-type]
+        output_fn=lambda _message: None,
+    )
+
+    assert result["rolled_back_to"] == "backup-before-dex-update-20261207-120000"
+    assert not journal.exists()
+    assert not snapshot.exists()
+    assert note.read_text(encoding="utf-8") == "keep me\n"
+    assert skill.read_text(encoding="utf-8") == "user skill stays\n"
 
 
 def test_declining_p2_starting_recovery_changes_nothing(tmp_path: Path) -> None:

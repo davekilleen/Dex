@@ -50,6 +50,8 @@ is the normal shape of a real notes folder.
   backup tag is still there, the rescue shows a preview and waits for APPLY.
   That returns the notes folder to the backup and then shows the usual split
   preview. Notes, skills, hooks, and shortcuts are not changed by the undo.
+  The rescue does this itself — it does not ask the old 1.81.16 converter
+  to undo, because that converter cannot.
 * **Checking which Dex copy you have cannot run commands from the notes
   folder.** The rescue hashes files as they sit on disk, the same way a
   checkup does, before you type APPLY. The backup after APPLY saves files
