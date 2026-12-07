@@ -3,6 +3,11 @@
 const fs = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
+const { loadPaths } = require('../../.claude/hooks/paths.cjs');
+
+const _paths = loadPaths();
+const PEOPLE_REL = path.relative(_paths.VAULT_ROOT, _paths.PEOPLE_DIR);
+const COMPANIES_REL = path.relative(_paths.VAULT_ROOT, _paths.COMPANIES_DIR);
 
 const CANONICAL_FIELDS = new Set([
   'type', 'name', 'role', 'company', 'company_page', 'emails', 'aliases',
@@ -934,8 +939,8 @@ function repairRelationshipWikilinksInPage(filePath) {
 
 function repairRelationshipWikilinks(vaultRoot) {
   const roots = [
-    path.join(vaultRoot, '05-Areas', 'People'),
-    path.join(vaultRoot, '05-Areas', 'Companies'),
+    path.join(vaultRoot, PEOPLE_REL),
+    path.join(vaultRoot, COMPANIES_REL),
   ];
   let updated = 0;
   for (const root of roots) {
