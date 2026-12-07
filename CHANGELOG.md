@@ -45,6 +45,11 @@ is the normal shape of a real notes folder.
 * **A conversion that stopped halfway can continue or be undone.** Run the
   rescue again to resume, or run it with `--rollback` to return to the Git
   backup tag it made before the first write.
+* **A leftover scan step is no longer a dead end.** If the last attempt
+  stopped at the scan (status `starting`, step P2, snapshot P1 done) and the
+  backup tag is still there, the rescue shows a preview and waits for APPLY.
+  That returns the notes folder to the backup and then shows the usual split
+  preview. Notes, skills, hooks, and shortcuts are not changed by the undo.
 
 ### Claude can't copy, download or write into your private or system folders
 

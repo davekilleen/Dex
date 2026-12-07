@@ -2405,6 +2405,36 @@ def test_rewrite_pinned_migrator_keeps_shortcuts_and_excluded_trees() -> None:
     assert b"does not share Dex Git history" in patched
 
 
+def test_split_preview_keeps_shortcuts_and_puts_user_extensions_on_the_user_side() -> None:
+    """The split preview must keep the amendment 744 classification rules."""
+
+    assert apply_update.USER_EXTENSION_BRAIN_PREFIXES == (
+        ".claude/skills/",
+        ".claude/hooks/",
+        ".claude/worktrees/",
+    )
+    original = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._TOPOLOGY_MIGRATOR_RELATIVE.as_posix()}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched = bridge._rewrite_pinned_migrator(original)
+    assert b"symlink kept; Dex will not follow or write through it" in patched
+    assert b".claude/worktrees" in patched
+    assert b"does not share Dex Git history" in patched
+    assert b"Customised Dex files are listed in the rescue preview" in patched
+    keep_patch = bridge._FOUNDATION_KEEP_PATCH.encode()
+    assert b".claude/skills/" in keep_patch
+    assert b".claude/hooks/" in keep_patch
+    assert b".claude/worktrees/" in keep_patch
+
+
 def test_downloaded_bridge_does_not_treat_temp_parent_as_dex_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

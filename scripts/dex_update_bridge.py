@@ -57,6 +57,19 @@ _TOPOLOGY_MIGRATOR_RELATIVE = Path("core/migrations/v1-to-v2-brain-vault-split.c
 _UNCONVERTIBLE_TOPOLOGY_STATES = frozenset(
     {"invalid-split", "invalid-combined", "migration-in-progress", "zip-or-manual"}
 )
+_RECOVER_INTERRUPTED_SPLIT_OPERATION = "recover-interrupted-split"
+# Leftovers the scan step (P2) can leave after P1's snapshot. None of these are
+# notes, skills, hooks, or other user content.
+_INTERRUPTED_SPLIT_RUNTIME_RELATIVES = (
+    "System/.dex/migration-v2-state.json",
+    "System/.dex/migration-v2-state.json.previous",
+    "System/.dex/migration-v2-p3-files.json",
+    "System/.dex/held-back-paths.json",
+    "System/backups/pre-split",
+    "System/migration-report-v2.md",
+    ".dex/pre-split-archive.git",
+    ".dex/vault-staging.git",
+)
 _PRE_SPLIT_ARCHIVE_MARKER = "dex-pre-split-v2-archive.json"
 _LEGACY_QMD_RECONCILIATION_PURPOSE = "legacy-qmd-reconciliation"
 _TRACKED_IGNORE_POLICY_RELATIVE = Path("core/migrations/tracked-ignored-policy.yaml")
@@ -4476,6 +4489,115 @@ def _preview_write_paths(preview: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(paths)
 
 
+def _preview_approval_token(preview: Mapping[str, Any]) -> str:
+    """Return the canonical approval token for one bridge-owned preview."""
+
+    return hashlib.sha256(
+        (
+            json.dumps(
+                preview,
+                ensure_ascii=False,
+                allow_nan=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _interrupted_p2_starting_state(vault_root: Path) -> dict[str, Any] | None:
+    """Return the leftover P2-starting journal when it is safe to undo.
+
+    The real 1.18 rescue that typed APPLY, made a backup tag, finished the
+    snapshot (P1), and then stopped at the scan (P2) leaves exactly this
+    shape: status ``starting``, phase ``P2``, lastCompleted ``P1``, with
+    ``backup-before-dex-update-*`` still pointing at HEAD. Anything else is
+    left to the existing closed refusal.
+    """
+
+    root = Path(vault_root)
+    journal = _optional_json(root / "System" / ".dex" / "migration-v2-state.json")
+    if journal is None:
+        return None
+    last_completed = journal.get("lastCompleted")
+    if (
+        journal.get("status") != "starting"
+        or journal.get("phase") != "P2"
+        or last_completed != "P1"
+    ):
+        return None
+    if (root / ".dex" / "brain.git").exists() or (root / ".dex" / "brain.git").is_symlink():
+        return None
+    topology = _optional_json(root / "System" / ".dex" / "topology.json")
+    if topology and topology.get("topology") == "brain-vault-split":
+        return None
+    tag = _latest_backup_tag(root)
+    if tag is None:
+        return None
+    return {
+        "status": "starting",
+        "phase": "P2",
+        "lastCompleted": "P1",
+        "backup_tag": tag,
+    }
+
+
+def _recover_interrupted_split_preview(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Describe the APPLY-gated undo of a leftover P2-starting split."""
+
+    tag = state["backup_tag"]
+    return {
+        "preview_version": 1,
+        "operation": _RECOVER_INTERRUPTED_SPLIT_OPERATION,
+        "status": state["status"],
+        "phase": state["phase"],
+        "lastCompleted": state["lastCompleted"],
+        "backup_tag": tag,
+        "apply_will": (
+            f"Return this notes folder to the Git backup tag {tag}, then "
+            "show the usual split preview and wait for APPLY again. "
+            "Shortcuts stay in place; Dex will not follow them or write "
+            "through them. Skills, hooks, and .claude/worktrees stay on the "
+            "user side. Your notes are not changed by this undo."
+        ),
+    }
+
+
+def _remove_unfollowed_runtime_path(path: Path) -> None:
+    """Delete one Dex leftover path without following a shortcut."""
+
+    try:
+        if path.is_symlink():
+            return
+        if path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+    except OSError as error:
+        raise BridgeError(
+            f"could not clear leftover split file {path.as_posix()}"
+        ) from error
+
+
+def _clear_interrupted_split_runtime(vault_root: Path) -> None:
+    """Remove leftover split-runtime files. Never follows shortcuts."""
+
+    root = Path(vault_root)
+    for relative in _INTERRUPTED_SPLIT_RUNTIME_RELATIVES:
+        _remove_unfollowed_runtime_path(root / relative)
+    state_directory = root / "System" / ".dex"
+    try:
+        if (
+            state_directory.is_dir()
+            and not state_directory.is_symlink()
+            and not any(state_directory.iterdir())
+        ):
+            state_directory.rmdir()
+    except OSError:
+        pass
+
+
 def _latest_backup_tag(vault_root: Path) -> str | None:
     try:
         tags = _run_git(
@@ -4505,12 +4627,18 @@ def _rollback_incomplete_update(
     root = Path(vault_root)
     journal = root / "System/.dex/migration-v2-state.json"
     if journal.is_file() and hasattr(service, "restore_topology_migration"):
-        service.restore_topology_migration(root)
-        output_fn("The half-finished conversion was undone.")
+        try:
+            service.restore_topology_migration(root)
+            output_fn("The half-finished conversion was undone.")
+        except BridgeError:
+            # A 1.18 notes folder has no in-tree migrator. The bridge clears
+            # the leftover scan files itself after the Git reset below.
+            pass
     tag = _latest_backup_tag(root)
     if tag is None:
         raise BridgeError("there is no Git backup tag to roll back to")
     _run_git(root, "reset", "--hard", tag)
+    _clear_interrupted_split_runtime(root)
     output_fn(f"Restored the notes folder to Git tag {tag}.")
     return {"rolled_back_to": tag}
 
@@ -4592,6 +4720,24 @@ def run_bridge(
 
     authorization = _legacy_topology_authorization(root)
     _emit_customisation_register(root, authorization, output_fn)
+    interrupted = _interrupted_p2_starting_state(root)
+    if interrupted is not None:
+        recovery_preview = _recover_interrupted_split_preview(interrupted)
+        _approved_preview(
+            "The last split stopped at the scan step after the snapshot. "
+            "Typing APPLY returns this notes folder to the backup made "
+            "before that attempt, then continues with a fresh split preview.",
+            recovery_preview,
+            _preview_approval_token(recovery_preview),
+            input_fn=input_fn,
+            output_fn=output_fn,
+        )
+        _rollback_incomplete_update(root, service, output_fn=output_fn)
+        if _interrupted_p2_starting_state(root) is not None:
+            raise BridgeError(
+                "the stuck split was not cleared; Dex stopped without "
+                "changing your notes"
+            )
     backed_up = False
 
     def ensure_backup() -> None:

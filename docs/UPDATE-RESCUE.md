@@ -165,10 +165,13 @@ scratch such as `.claude/worktrees` and `.tmp` is skipped. Only files Dex
 itself shipped count as Dex-owned, so later updates cannot replace or delete
 what you added.
 
-If the conversion stops after you have typed APPLY, run the same bridge again
-to continue from the saved step. To undo it instead, run the same command with
-`--rollback` — that returns the notes folder to the Git backup tag created
-before the first write.
+If the conversion stops after you have typed APPLY, run the same bridge again.
+If the leftover state is the scan step (status `starting`, phase P2, with P1
+done) and the Git backup tag is still there, the bridge shows a preview and
+waits for APPLY: that returns the notes folder to the backup tag and then
+shows the usual split preview. Shortcuts stay in place. Skills, hooks, and
+`.claude/worktrees` stay on the user side. To undo without continuing, run
+the same command with `--rollback`.
 
 If the first check stops with `not one of the historic layouts this bridge
 knows how to start from`, the install is older than that list, or is a copy the

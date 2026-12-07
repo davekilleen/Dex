@@ -2550,3 +2550,151 @@ def test_the_bridge_names_the_condition_that_made_a_split_invalid(
     message = str(refusal.value)
     assert "dex-brain-v2 is missing or unreadable" in message
     assert "nothing was changed" in message
+
+
+# Exact leftover journal from the real 1.18 rescue that typed APPLY, made a
+# backup tag, finished P1, and stopped at P2 with status starting.
+_P2_STARTING_JOURNAL = {
+    "schemaVersion": 1,
+    "mode": "auto",
+    "status": "starting",
+    "phase": "P2",
+    "lastCompleted": "P1",
+    "nextPhase": 2,
+}
+
+
+def _p2_starting_vault(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    """Combined notes folder matching the stuck 1.18 copy: no brain.git."""
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "user.name", "Dex Tests"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "user.email", "update@example.com"],
+        check=True,
+    )
+    inbox = vault / "00-Inbox"
+    inbox.mkdir()
+    note = inbox / "keep-me.md"
+    note.write_text("keep me\n", encoding="utf-8")
+    skill = vault / ".claude" / "skills" / "user-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("user skill stays\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "commit", "--quiet", "-m", "notes"],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(vault),
+            "tag",
+            "backup-before-dex-update-20261207-120000",
+        ],
+        check=True,
+    )
+    journal = vault / "System" / ".dex" / "migration-v2-state.json"
+    journal.parent.mkdir(parents=True)
+    journal.write_text(
+        json.dumps(_P2_STARTING_JOURNAL, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    snapshot = vault / "System" / "backups" / "pre-split"
+    snapshot.mkdir(parents=True)
+    (snapshot / "CLAUDE.md").write_text("p1 snapshot\n", encoding="utf-8")
+    return vault, note, skill, journal
+
+
+def test_interrupted_p2_starting_state_matches_the_real_journal_shape(
+    tmp_path: Path,
+) -> None:
+    vault, _note, _skill, _journal = _p2_starting_vault(tmp_path)
+    state = bridge._interrupted_p2_starting_state(vault)
+    assert state == {
+        "status": "starting",
+        "phase": "P2",
+        "lastCompleted": "P1",
+        "backup_tag": "backup-before-dex-update-20261207-120000",
+    }
+
+
+def test_interrupted_p2_starting_state_ignores_other_leftovers(tmp_path: Path) -> None:
+    vault, _note, _skill, journal = _p2_starting_vault(tmp_path)
+    payload = dict(_P2_STARTING_JOURNAL)
+    payload["status"] = "staging"
+    journal.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    assert bridge._interrupted_p2_starting_state(vault) is None
+
+
+def test_bridge_rolls_back_p2_starting_state_behind_apply(tmp_path: Path) -> None:
+    vault, note, skill, journal = _p2_starting_vault(tmp_path)
+    snapshot = vault / "System" / "backups" / "pre-split" / "CLAUDE.md"
+    outputs: list[str] = []
+
+    class RecoveringService(_Service):
+        def restore_topology_migration(self, root: Path) -> dict[str, object]:
+            self.calls.append("restore")
+            raise bridge.BridgeError("1.18 notes folder has no in-tree migrator")
+
+        def build_and_preview_topology_migration(self, vault_root: Path):
+            assert not (Path(vault_root) / "System/.dex/migration-v2-state.json").exists()
+            return super().build_and_preview_topology_migration(vault_root)
+
+    service = RecoveringService()
+    answers = iter(("APPLY", "APPLY", "APPLY", "APPLY"))
+
+    result = bridge.run_bridge(
+        vault,
+        service,
+        fetch_foundation=lambda _vault, _pin: None,
+        input_fn=lambda _prompt: next(answers),
+        output_fn=outputs.append,
+    )
+
+    assert result["foundation"] == bridge.FOUNDATION.identity()
+    assert service.calls[0] == "restore"
+    assert service.calls[1:] == [
+        "topology-preview",
+        "topology-execute:topology-token",
+        "release-preview",
+        "release-execute:release-token",
+        "mcp-preview",
+        "mcp-execute:mcp-token",
+    ]
+    assert not journal.exists()
+    assert not snapshot.exists()
+    assert note.read_text(encoding="utf-8") == "keep me\n"
+    assert skill.read_text(encoding="utf-8") == "user skill stays\n"
+    preview = "\n".join(outputs)
+    assert "recover-interrupted-split" in preview
+    assert "backup-before-dex-update-20261207-120000" in preview
+    assert "Shortcuts stay in place" in preview
+    assert ".claude/worktrees stay on the user side" in preview
+
+
+def test_declining_p2_starting_recovery_changes_nothing(tmp_path: Path) -> None:
+    vault, note, skill, journal = _p2_starting_vault(tmp_path)
+    service = _Service()
+
+    with pytest.raises(bridge.BridgeError, match="no change"):
+        bridge.run_bridge(
+            vault,
+            service,
+            fetch_foundation=lambda _vault, _pin: pytest.fail(
+                "release fetch must not happen"
+            ),
+            input_fn=lambda _prompt: "no",
+            output_fn=lambda _line: None,
+        )
+
+    assert service.calls == []
+    assert json.loads(journal.read_text(encoding="utf-8")) == _P2_STARTING_JOURNAL
+    assert note.read_text(encoding="utf-8") == "keep me\n"
+    assert skill.read_text(encoding="utf-8") == "user skill stays\n"
