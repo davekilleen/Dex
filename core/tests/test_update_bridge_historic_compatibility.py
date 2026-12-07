@@ -30,6 +30,42 @@ import pytest
 from core.update import apply_update
 from scripts import dex_update_bridge as bridge
 
+# Combined trees from before the annotated v1.20.1 tag. Public semantic tags
+# in this era were later deleted, so the ledger records the closed commit and
+# ``tag_object`` is ``None``. These four identities stay a separate table so
+# the original 13-entry v1.20.1–v1.61.0 set cannot grow by accident.
+_PRE_V1201_MANIFESTLESS_MISSING_MIGRATOR = {
+    "v1.0.0": {
+        "tag_object": None,
+        "commit": "2148bf67fa42603c487eb0a5b4b781f52fe04dfe",
+        "tree": "b8181b1e308c0a6534a3125cd8aa997ce577d8e3",
+        "package_blob": "8ec62ecd6951b869fea6c4437628d6aede8f08fa",
+    },
+    "v1.18.1": {
+        "tag_object": None,
+        "commit": "38d7fa49fc54d5bb634667650a7cfe8af8b9000d",
+        "tree": "cc43f7f0b229a90709ee4a6feb796f984688d0f8",
+        "package_blob": "4679a8a1dbf2e67b10d0db31d7433994285a9de7",
+    },
+    "dist/release/v1.18.1-db9382a": {
+        "tag_object": None,
+        "commit": "db9382adaafc23f38ec9f90f0c9e0d2cd9738d36",
+        "tree": "228a064993cba1c33a31e4fb43894d5342cd4f37",
+        "package_blob": "5bf4773e17a43877d6231575f3361ecc2dcd802a",
+    },
+    "v1.20.0": {
+        "tag_object": None,
+        "commit": "9e092f1019f159aa09a014dc2b1a8a65b59afd44",
+        "tree": "e32599cba8125c20517e53f554be6b2776d103ff",
+        "package_blob": "fc1aec814a7c787453a0b423d0be2064c2656600",
+    },
+}
+
+_PRE_V1201_SHIPPED_SYMLINK_TAGS = (
+    "dist/release/v1.18.1-db9382a",
+    "v1.20.0",
+)
+
 # These are independent historical Git identities.  A ``None`` value is part
 # of the identity: it means that the historical tree did *not* ship that
 # input, not that a nearby release may supply it.
@@ -358,7 +394,10 @@ def _missing_migrator_ledger() -> dict[str, dict[str, object]]:
 
 def _expected_pins() -> dict[str, dict[str, object]]:
     pins: dict[str, dict[str, object]] = {}
-    for tag, identity in _MANIFESTLESS_MISSING_MIGRATOR.items():
+    for tag, identity in {
+        **_PRE_V1201_MANIFESTLESS_MISSING_MIGRATOR,
+        **_MANIFESTLESS_MISSING_MIGRATOR,
+    }.items():
         pins[tag] = {
             "kind": "manifestless-missing-migrator",
             "role": "installed-source",
@@ -370,15 +409,14 @@ def _expected_pins() -> dict[str, dict[str, object]]:
             "migrator_blob": None,
             "unexpected_nonregular_paths": (),
         }
-    pins["v1.20.1"].update(
-        {
-            "shipped_symlink": {
-                "path": ".pi/agent/extensions/dex",
-                "blob": "f1c88c92cea996705f982e902bafb758156aef52",
-                "target": "../../../pi-extensions/dex",
-            },
-        }
-    )
+    shipped_symlink = {
+        "path": ".pi/agent/extensions/dex",
+        "blob": "f1c88c92cea996705f982e902bafb758156aef52",
+        "target": "../../../pi-extensions/dex",
+    }
+    pins["v1.20.1"].update({"shipped_symlink": shipped_symlink})
+    for tag in _PRE_V1201_SHIPPED_SYMLINK_TAGS:
+        pins[tag].update({"shipped_symlink": shipped_symlink})
     pins["dist/release/v1.61.0-774437a"] = {
         "kind": "complete-manifest-retired-paths",
         "role": "installed-source",
@@ -789,6 +827,13 @@ def test_historic_ledger_is_exactly_the_closed_frozen_set() -> None:
 
     assert _ledger() == _expected_pins()
     assert len(_MANIFESTLESS_MISSING_MIGRATOR) == 13
+    assert len(_PRE_V1201_MANIFESTLESS_MISSING_MIGRATOR) == 4
+    assert [pin.tag for pin in bridge.PRE_V1201_MANIFESTLESS_RELEASES] == [
+        "v1.0.0",
+        "v1.18.1",
+        "dist/release/v1.18.1-db9382a",
+        "v1.20.0",
+    ]
     assert len(_V175_OMISSIONS) == 13
     assert len(_NATIVE_MIGRATOR_TRANSPORT) == 4
 
@@ -1833,3 +1878,199 @@ def test_exact_unbound_journey_source_uses_real_git_identity_and_artifact_blobs(
         ),
     )
     assert bridge.exact_unbound_journey_source(repository, pin.release.tag, catalog_pin) is None
+
+
+_V1181_USER_FILES = {
+    "00-Inbox/Meetings/2026-01-15 - Customer Call.md": (
+        b"# Customer Call\nprivate meeting notes\n"
+    ),
+    "03-Tasks/Tasks.md": b"- [ ] Keep the private task ^task-20260115-001\n",
+    "03-Tasks/Private_Followups.md": b"- [ ] A task that only exists in this vault\n",
+    ".claude/skills-custom/keep-this-skill/SKILL.md": (
+        b"# Keep this skill\nuser-owned custom skill\n"
+    ),
+    ".claude/skills/keep-this-skill/SKILL.md": (
+        b"# Keep this skill\nuser-owned live custom skill\n"
+    ),
+}
+# Historic 1.18.1 still tracked a seed Tasks.md. Personal files added later
+# must stay off the write set; the seed path is asserted on disk instead.
+_V1181_USER_ONLY_PATHS = frozenset(_V1181_USER_FILES) - {"03-Tasks/Tasks.md"}
+
+
+def _write_v1181_user_files(repository: Path) -> dict[str, bytes]:
+    payload = dict(_V1181_USER_FILES)
+    claude = repository / "CLAUDE.md"
+    payload["CLAUDE.md"] = claude.read_bytes() + (
+        b"\n## USER_EXTENSIONS_START\n"
+        b"Do not overwrite my custom instruction.\n"
+        b"## USER_EXTENSIONS_END\n"
+    )
+    for relative, content in payload.items():
+        path = repository / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    return payload
+
+
+def _assert_user_files_unchanged(repository: Path, payload: dict[str, bytes]) -> None:
+    for relative, content in payload.items():
+        assert (repository / relative).read_bytes() == content
+
+
+def test_pre_v1201_pins_authorize_their_real_git_trees(tmp_path: Path) -> None:
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+    for pin in bridge.PRE_V1201_MANIFESTLESS_RELEASES:
+        repository = _historic_checkout(tmp_path / pin.commit, pin)
+        authorization = bridge._legacy_topology_authorization(
+            repository, impossible_fallback
+        )
+        assert authorization is not None
+        assert authorization.release == pin
+        assert authorization.kind == "absent-inputs"
+
+
+def test_v1181_combined_vault_bridges_and_preserves_user_files(tmp_path: Path) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    repository = _historic_checkout(tmp_path, pin)
+    payload = _write_v1181_user_files(repository)
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+
+    authorization = bridge._legacy_topology_authorization(
+        repository, impossible_fallback
+    )
+    assert authorization is not None
+    assert authorization.release.tag == "v1.18.1"
+    assert authorization.release.commit == pin.commit
+    _assert_user_files_unchanged(repository, payload)
+
+    adapter, service = _delivery_adapter(tmp_path, repository)
+    service.commit = pin.commit
+    _git(repository, "update-ref", "refs/dex/installed", pin.commit)
+    entries = adapter.build_and_preview_delivered_release(repository, {})
+    write_paths = {entry.path for entry in entries}
+    assert write_paths.isdisjoint(_V1181_USER_ONLY_PATHS)
+    _assert_user_files_unchanged(repository, payload)
+
+
+def test_v1181_still_matches_after_later_same_package_commits_and_a_retargeted_tag(
+    tmp_path: Path,
+) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    nearby = bridge.PRE_V1201_MANIFESTLESS_RELEASES[2]
+    repository = _historic_checkout(tmp_path, pin)
+    payload = _write_v1181_user_files(repository)
+    tracked = repository / "README.md"
+    tracked.write_bytes(tracked.read_bytes() + b"\nlocal vault note\n")
+    _git(repository, "add", "--", "README.md")
+    _git(repository, "commit", "--quiet", "-m", "user notes on a 1.18.1 vault")
+    head = _git(repository, "rev-parse", "HEAD^{commit}")
+    _git(repository, "update-ref", f"refs/tags/{pin.tag}", head)
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+
+    assert bridge._matches_historic_release(repository, pin) is False
+    assert bridge._matches_historic_package_origin(repository, pin) is True
+    assert bridge._matches_historic_package_origin(repository, nearby) is False
+    authorization = bridge._legacy_topology_authorization(
+        repository, impossible_fallback
+    )
+    assert authorization is not None
+    assert authorization.release == pin
+    _assert_user_files_unchanged(repository, payload)
+
+
+def test_v1181_pin_mutations_and_unknown_combined_layouts_are_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    nearby = bridge.PRE_V1201_MANIFESTLESS_RELEASES[2]
+    repository = _historic_checkout(tmp_path, pin)
+    payload = _write_v1181_user_files(repository)
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+    monkeypatch.setattr(bridge, "MANIFESTLESS_SEMANTIC_RELEASES", ())
+    monkeypatch.setattr(bridge, "MISSING_MIGRATOR_RELEASES", ())
+    monkeypatch.setattr(bridge, "PRE_V1201_MANIFESTLESS_RELEASES", (pin,))
+
+    assert bridge._supported_legacy_topology(repository, impossible_fallback) is True
+
+    mutations = (
+        replace(pin, commit=nearby.commit),
+        replace(pin, tree=nearby.tree),
+        replace(pin, package_blob=nearby.package_blob),
+        replace(pin, package_sha256="0" * 64),
+    )
+    for mutation in mutations:
+        monkeypatch.setattr(bridge, "PRE_V1201_MANIFESTLESS_RELEASES", (mutation,))
+        assert bridge._supported_legacy_topology(repository, impossible_fallback) is False
+    monkeypatch.setattr(bridge, "PRE_V1201_MANIFESTLESS_RELEASES", (pin,))
+
+    package = repository / bridge._PACKAGE_RELATIVE
+    package.write_text('{"name":"dex-pkm","version":"1.18.1","tampered":true}\n')
+    assert bridge._supported_legacy_topology(repository, impossible_fallback) is False
+    _assert_user_files_unchanged(repository, payload)
+
+    unknown = tmp_path / "unknown-combined"
+    subprocess.run(["git", "init", "--quiet", str(unknown)], check=True)
+    (unknown / "package.json").write_text(
+        '{"name":"dex-pkm","version":"1.19.99"}\n',
+        encoding="utf-8",
+    )
+    _git(unknown, "add", "--", "package.json")
+    _git(unknown, "commit", "--quiet", "-m", "unknown combined layout")
+    notes = unknown / "00-Inbox" / "private.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_bytes(b"leave this note alone\n")
+    monkeypatch.setattr(bridge, "PRE_V1201_MANIFESTLESS_RELEASES", ())
+    assert bridge._legacy_topology_authorization(unknown, impossible_fallback) is None
+    assert (
+        "not one of the historic layouts this bridge knows how to start from"
+        in bridge._topology_refusal_detail(unknown, "invalid-combined")
+    )
+    assert notes.read_bytes() == b"leave this note alone\n"
+    _assert_user_files_unchanged(repository, payload)
+
+
+@pytest.mark.parametrize(
+    "pin",
+    bridge.PRE_V1201_MANIFESTLESS_RELEASES,
+    ids=lambda pin: pin.tag.replace("/", "-"),
+)
+def test_pre_v1201_delivery_preview_accepts_exact_trees(
+    tmp_path: Path,
+    pin: bridge.HistoricReleasePin,
+) -> None:
+    repository = _historic_checkout(tmp_path, pin)
+    adapter, service = _delivery_adapter(tmp_path, repository)
+    service.commit = pin.commit
+    _git(repository, "update-ref", "refs/dex/installed", pin.commit)
+
+    entries = adapter.build_and_preview_delivered_release(repository, {})
+
+    assert "System/.installed-files.manifest" not in {entry.path for entry in entries}
+    if pin.commit not in bridge._SHIPPED_SYMLINK_COMMITS:
+        assert bridge._LEGACY_SHIPPED_SYMLINK_RELATIVE.as_posix() not in {
+            entry.path for entry in entries
+        }
+    for entry in entries:
+        apply_update.portable_contract.resolve(entry.path)

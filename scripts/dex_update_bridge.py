@@ -317,6 +317,95 @@ MANIFESTLESS_SEMANTIC_RELEASES = (
     ),
 )
 
+# Combined-layout trees from before the annotated v1.20.1 tag. Their public
+# semantic tags were later deleted, so matching is the closed commit, tree,
+# package blob, working package digest, and ancestry — never a guessed range.
+# v1.0.0 is the package.json identity used from the first commit through the
+# changelog 1.13–1.18.0 era. v1.18.1 has two package.json identities: the
+# original tree, then a later tree that added the Pi extension shortcut while
+# still reporting 1.18.1. v1.20.0 is the same combined layout as v1.20.1 with
+# that release's package bytes.
+PRE_V1201_MANIFESTLESS_RELEASES = (
+    HistoricReleasePin(
+        "v1.0.0",
+        "2148bf67fa42603c487eb0a5b4b781f52fe04dfe",
+        "commit",
+        "2148bf67fa42603c487eb0a5b4b781f52fe04dfe",
+        "b8181b1e308c0a6534a3125cd8aa997ce577d8e3",
+        "1.0.0",
+        "8ec62ecd6951b869fea6c4437628d6aede8f08fa",
+        "d4623f339f32f48f9c8724f33f629428b121ed2c3cee78f2145258bfe1aaf6a4",
+    ),
+    HistoricReleasePin(
+        "v1.18.1",
+        "38d7fa49fc54d5bb634667650a7cfe8af8b9000d",
+        "commit",
+        "38d7fa49fc54d5bb634667650a7cfe8af8b9000d",
+        "cc43f7f0b229a90709ee4a6feb796f984688d0f8",
+        "1.18.1",
+        "4679a8a1dbf2e67b10d0db31d7433994285a9de7",
+        "8c67b80d37ac64ad9d4c1ac9f72f58cd22417ef11fdf98af66bd1bbc9f44b68e",
+    ),
+    HistoricReleasePin(
+        "dist/release/v1.18.1-db9382a",
+        "db9382adaafc23f38ec9f90f0c9e0d2cd9738d36",
+        "commit",
+        "db9382adaafc23f38ec9f90f0c9e0d2cd9738d36",
+        "228a064993cba1c33a31e4fb43894d5342cd4f37",
+        "1.18.1",
+        "5bf4773e17a43877d6231575f3361ecc2dcd802a",
+        "32a700eeb6e74a7112b178a65c65a06ffb9cca835f570ca9ef5807440612194a",
+    ),
+    HistoricReleasePin(
+        "v1.20.0",
+        "9e092f1019f159aa09a014dc2b1a8a65b59afd44",
+        "commit",
+        "9e092f1019f159aa09a014dc2b1a8a65b59afd44",
+        "e32599cba8125c20517e53f554be6b2776d103ff",
+        "1.20.0",
+        "fc1aec814a7c787453a0b423d0be2064c2656600",
+        "f8fcd4b87a7b9b05c9ad1e14c7d58910c2f53c84e8f4f8c12686ea6a1f3f61e1",
+    ),
+)
+_PRE_V1201_MANIFESTLESS_BY_COMMIT = {
+    pin.commit: pin for pin in PRE_V1201_MANIFESTLESS_RELEASES
+}
+# These trees predate the current ownership contract, so unclassified release
+# paths stay in place rather than entering the write set.
+_PRE_CONTRACT_MANIFESTLESS_COMMITS = frozenset(
+    {
+        *_PRE_V1201_MANIFESTLESS_BY_COMMIT,
+        LEGACY_TOPOLOGY_FOUNDATION.commit,
+    }
+)
+# The Pi extension shortcut first appears on the later 1.18.1 tree.
+_SHIPPED_SYMLINK_COMMITS = frozenset(
+    {
+        PRE_V1201_MANIFESTLESS_RELEASES[2].commit,
+        PRE_V1201_MANIFESTLESS_RELEASES[3].commit,
+        LEGACY_TOPOLOGY_FOUNDATION.commit,
+    }
+)
+# tau-mirror is absent before v1.20.0, so those trees have an empty omission set.
+_PRE_TAU_MIRROR_COMMITS = frozenset(
+    {
+        PRE_V1201_MANIFESTLESS_RELEASES[0].commit,
+        PRE_V1201_MANIFESTLESS_RELEASES[1].commit,
+        PRE_V1201_MANIFESTLESS_RELEASES[2].commit,
+    }
+)
+
+
+def _all_manifestless_semantic_releases() -> tuple[HistoricReleasePin, ...]:
+    return PRE_V1201_MANIFESTLESS_RELEASES + MANIFESTLESS_SEMANTIC_RELEASES
+
+
+def _manifestless_omission_set(pin: HistoricReleasePin) -> frozenset[str]:
+    if pin.commit in _PRE_TAU_MIRROR_COMMITS:
+        return frozenset()
+    return _MANIFESTLESS_OMISSION_IDENTITIES
+
+
 V161_RETIRED_MANIFEST_RELEASE = HistoricReleasePin(
     "dist/release/v1.61.0-774437a",
     "d1325426421fc0228865b2a64c8e780f2b8056ed",
@@ -768,7 +857,7 @@ def historic_compatibility_pins() -> dict[str, dict[str, object]]:
     """Return the closed installed-source compatibility ledger."""
 
     pins: dict[str, dict[str, object]] = {}
-    for release in MANIFESTLESS_SEMANTIC_RELEASES:
+    for release in _all_manifestless_semantic_releases():
         pins[release.tag] = {
             "kind": "manifestless-missing-migrator",
             "role": "installed-source",
@@ -783,11 +872,12 @@ def historic_compatibility_pins() -> dict[str, dict[str, object]]:
             "migrator_blob": None,
             "unexpected_nonregular_paths": (),
         }
-    pins["v1.20.1"]["shipped_symlink"] = {
-        "path": _LEGACY_SHIPPED_SYMLINK_RELATIVE.as_posix(),
-        "blob": _LEGACY_SHIPPED_SYMLINK_BLOB,
-        "target": _LEGACY_SHIPPED_SYMLINK_TARGET,
-    }
+        if release.commit in _SHIPPED_SYMLINK_COMMITS:
+            pins[release.tag]["shipped_symlink"] = {
+                "path": _LEGACY_SHIPPED_SYMLINK_RELATIVE.as_posix(),
+                "blob": _LEGACY_SHIPPED_SYMLINK_BLOB,
+                "target": _LEGACY_SHIPPED_SYMLINK_TARGET,
+            }
     for retired_manifest, manifest_blob, manifest_sha256, manifest_path_count, omission_identities in (
         _v161_retired_manifest_releases()
     ):
@@ -1443,6 +1533,42 @@ def _matches_historic_release(vault_root: Path, pin: HistoricReleasePin) -> bool
     return True
 
 
+def _matches_historic_package_origin(vault_root: Path, pin: HistoricReleasePin) -> bool:
+    """Prove a pre-v1.20.1 origin without consulting a later-deleted tag.
+
+    Public semantic tags in this era were cleaned from GitHub. A vault can
+    still report the same package.json identity while its local tag, if any,
+    points at a later commit that kept those bytes. Matching therefore uses
+    the closed commit, tree, package blob, working digest, and ancestry —
+    never a tag name, and never a version range.
+    """
+
+    root = Path(vault_root)
+    try:
+        if _run_git(root, "cat-file", "-t", pin.commit) != "commit":
+            return False
+        if (
+            _run_git(root, "rev-parse", "--verify", f"{pin.commit}^{{tree}}")
+            != pin.tree
+            or _run_git(
+                root,
+                "rev-parse",
+                "--verify",
+                f"{pin.commit}:{_PACKAGE_RELATIVE.as_posix()}",
+            )
+            != pin.package_blob
+            or _regular_sha256(root / _PACKAGE_RELATIVE) != pin.package_sha256
+        ):
+            return False
+        head = _run_git(root, "rev-parse", "--verify", "HEAD^{commit}")
+        if _HEX.fullmatch(head) is None:
+            return False
+        _run_git(root, "merge-base", "--is-ancestor", pin.commit, head)
+    except BridgeError:
+        return False
+    return True
+
+
 def _matches_existing_inputs(vault_root: Path, pin: MissingMigratorPin) -> bool:
     root = Path(vault_root)
     try:
@@ -1563,6 +1689,17 @@ def _legacy_topology_authorization(
             _PRESERVATION_TRANSITION_RELATIVE,
             _TOPOLOGY_MIGRATOR_RELATIVE,
         )
+        for release in PRE_V1201_MANIFESTLESS_RELEASES:
+            if _matches_historic_package_origin(root, release) and all(
+                not (root / relative).exists() and not (root / relative).is_symlink()
+                for relative in absent_inputs
+            ):
+                return LegacyTopologyAuthorization(
+                    "absent-inputs",
+                    release,
+                    None,
+                    "present",
+                )
         for release in MANIFESTLESS_SEMANTIC_RELEASES:
             if _matches_historic_release(root, release) and all(
                 not (root / relative).exists() and not (root / relative).is_symlink() for relative in absent_inputs
@@ -2131,7 +2268,9 @@ class _FoundationLifecycleService:
         original_tree_entries = self._apply_update._tree_entries
         original_verify_manifest = self._apply_update._verify_manifest
         authorized_legacy_signatures: dict[tuple[tuple[str, int, str], ...], tuple[str, str]] = {}
-        manifestless_by_commit = {pin.commit: pin for pin in MANIFESTLESS_SEMANTIC_RELEASES}
+        manifestless_by_commit = {
+            pin.commit: pin for pin in _all_manifestless_semantic_releases()
+        }
         release_error = getattr(
             self._apply_update,
             "ReleaseVerificationError",
@@ -2264,7 +2403,7 @@ class _FoundationLifecycleService:
                 if raw_mode == "120000":
                     if (
                         manifestless is None
-                        or manifestless.commit != LEGACY_TOPOLOGY_FOUNDATION.commit
+                        or manifestless.commit not in _SHIPPED_SYMLINK_COMMITS
                         or relative != _LEGACY_SHIPPED_SYMLINK_RELATIVE.as_posix()
                         or object_id != _LEGACY_SHIPPED_SYMLINK_BLOB
                         or self._apply_update._brain_output(
@@ -2288,7 +2427,7 @@ class _FoundationLifecycleService:
                 omission_identity = _manifestless_omission_identity(relative, raw_mode, object_id)
                 if (
                 (
-                    (manifestless is not None and omission_identity in _MANIFESTLESS_OMISSION_IDENTITIES)
+                    (manifestless is not None and omission_identity in _manifestless_omission_set(manifestless))
                     or (
                         retired_manifest_identity is not None
                         and omission_identity in retired_manifest_omission_identities
@@ -2325,9 +2464,9 @@ class _FoundationLifecycleService:
                     self._apply_update.portable_contract.resolve(relative)
                 except contract_violation as error:
                     # Retired release paths that the current contract does not
-                    # own are preserved only for the already-shipped v1.20.1
-                    # exception. Later pins have only the two closed omissions.
-                    if manifestless.commit == LEGACY_TOPOLOGY_FOUNDATION.commit:
+                    # own stay in place for pre-contract combined trees. Later
+                    # pins have only the two closed omissions.
+                    if manifestless.commit in _PRE_CONTRACT_MANIFESTLESS_COMMITS:
                         continue
                     raise release_error("historic release contains an unknown unclassified path") from error
                 entries.append(
@@ -2339,7 +2478,9 @@ class _FoundationLifecycleService:
                 )
             if defective is not None and omitted != set(_V175_DEFECTIVE_MANIFEST_OMISSIONS):
                 raise release_error("historic release omission set changed")
-            if manifestless is not None and not _manifestless_omission_identities_match(omitted):
+            if manifestless is not None and frozenset(omitted) != _manifestless_omission_set(
+                manifestless
+            ):
                 raise release_error("historic manifestless omission set changed")
             if retired_manifest_identity is not None:
                 if omitted != set(retired_manifest_omission_identities):

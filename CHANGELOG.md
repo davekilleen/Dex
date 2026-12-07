@@ -9,6 +9,22 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Older Dex notes folders from 1.18 can use the one-time update rescue
+
+The rescue that gets a stuck Dex to a version that can then update itself used
+to stop on notes folders still on Dex 1.18, because it only recognised copies
+from 1.20 onward.
+
+**What this fixes for you:**
+
+* **A notes folder on Dex 1.18 can take the rescue path.** The first check no
+  longer stops just because that copy is older than the ones the rescue
+  previously knew. The same path also covers notes folders from the 1.13–1.18.0
+  era.
+* **Your notes, tasks, and personal instructions stay put.** The rescue still
+  refuses to guess on a copy it does not recognise, and it never deletes or
+  overwrites files you wrote.
+
 ### Claude can't copy, download or write into your private or system folders
 
 Claude could already be stopped from making folders in places like your SSH keys or system files, but a copy, move, download or `>` into those same places wasn't checked.

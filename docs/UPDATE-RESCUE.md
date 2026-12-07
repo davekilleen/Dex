@@ -140,6 +140,22 @@ route works. Each supported route still needs an installed-fixture rehearsal,
 preserved-user-file hashes, Doctor output, and path evidence before it counts as
 accepted recovery.
 
+**Which versions this bridge can start from.** For a combined install (one
+`.git` folder, no `.dex/brain.git`), this bridge recognises these exact historic
+Dex copies and no others:
+
+- Dex 1.18.1 — including notes folders that still report 1.18.1 after later
+  local commits — and the earlier combined copy whose version file still said
+  1.0.0 (the 1.13–1.18.0 era)
+- Dex 1.20.0 and 1.20.1, then every later combined copy the bridge already
+  recognised, up to the v1.81.16 foundation named on this page
+
+If the first check stops with `not one of the historic layouts this bridge
+knows how to start from`, the install is older than that list, or is a copy the
+bridge does not recognise. Stop and report it. Dex will not guess how to convert
+an unknown layout, and nothing was changed. Do not run Git commands to force an
+update.
+
 Do not run repository source as a substitute for the released bridge. The
 released artifact and journey contract must name the same immutable foundation
 identity. A newer source commit, a mutable branch, or a similarly named tag is
