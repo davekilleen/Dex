@@ -952,10 +952,26 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
                 kept.append(entry.path)
                 kept_reasons.append((entry.path, str(error)))
                 continue
+        if target.is_symlink():
+            kept.append(entry.path)
+            kept_reasons.append(
+                (entry.path, "symlink kept; Dex will not follow or write through it")
+            )
+            continue
         if _matches_entry(root, entry, content):
             untouched.append(entry.path)
             continue
         previous_entry = previous_by_path.get(entry.path)
+        if verdict.ownership == "brain" and composer is None:
+            if previous_entry is None and target.exists():
+                kept.append(entry.path)
+                kept_reasons.append(
+                    (
+                        entry.path,
+                        "not in the installed Dex release; left in place",
+                    )
+                )
+                continue
         if previous_entry is not None and verdict.ownership == "brain":
             previous_bytes = _blob(root, release.brain_git, previous_entry.object_id)
             if not target.exists():

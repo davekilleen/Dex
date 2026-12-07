@@ -30,6 +30,10 @@ const RESUME_EXIT = 75;
 const P3_BATCH_SIZE = 64;
 const DEFAULT_SPAWN_MAX_BUFFER = 1024 * 1024 * 1024;
 const PARA_REGIONS = ['04-Projects', '05-Areas', '06-Resources', '07-Archives'];
+const SKIP_WALK_DIRECTORY_NAMES = new Set(['node_modules', '.venv', 'venv', '.virtualenv']);
+const SKIP_WALK_RELATIVES = new Set(['System/backups', '.tmp', '.claude/worktrees']);
+const SYMLINK_KEEP_REASON = 'symlink kept; Dex will not follow or write through it';
+const EXCLUDED_TREE_REASON = 'local excluded tree; Dex does not scan, follow, replace, or delete it';
 const POST_SWAP_RECOVERY = 'Your files are safe. Run this migrator with --restore to return everything to exactly how it was.';
 const SNAPSHOT_PATHS = [
   'CLAUDE.md',
@@ -825,29 +829,50 @@ function mergeInProgress(root) {
   return false;
 }
 
+function isDexOwnedBrainPath(relative, owned, contract) {
+  if (owned && !owned.has(relative)) return false;
+  try {
+    return contract.resolve(relative)?.ownership === 'brain';
+  } catch {
+    return false;
+  }
+}
+
 function modifiedBrainPaths(root, gitDirectory, releaseRef) {
   const contract = portableContract();
+  const owned = releaseOwnedPathSet(root, releaseRef);
+  const fromEnv = loadPathListFromEnv('DEX_CUSTOMISED_PATHS_FILE');
   const tags = gitDir(
     root,
     gitDirectory,
     ['tag', '--list', 'backup-before-*', '--sort=-creatordate'],
     { allowFailure: true },
   ).stdout.split(/\r?\n/).filter(Boolean);
-  if (tags.length === 0) return { backupTag: null, mergeBase: null, paths: [] };
-  const backupTag = tags[0];
-  const mergeBaseResult = gitDir(root, gitDirectory, ['merge-base', backupTag, releaseRef], {
-    allowFailure: true,
-  });
-  if (mergeBaseResult.status !== 0) return { backupTag, mergeBase: null, paths: [] };
-  const mergeBase = mergeBaseResult.stdout.trim();
-  const changed = gitDir(root, gitDirectory, ['diff', '--name-only', '-z', mergeBase, backupTag], {
-    encoding: null,
-  }).stdout.toString('utf8').split('\0').filter(Boolean);
-  return {
-    backupTag,
-    mergeBase,
-    paths: changed.filter((candidate) => contract.resolve(candidate)?.ownership === 'brain'),
-  };
+  const backupTag = tags[0] || null;
+  if (backupTag && releaseRef) {
+    const mergeBaseResult = gitDir(root, gitDirectory, ['merge-base', backupTag, releaseRef], {
+      allowFailure: true,
+    });
+    if (mergeBaseResult.status === 0) {
+      const mergeBase = mergeBaseResult.stdout.trim();
+      const changed = gitDir(root, gitDirectory, ['diff', '--name-only', '-z', mergeBase, backupTag], {
+        encoding: null,
+      }).stdout.toString('utf8').split('\0').filter(Boolean);
+      return {
+        backupTag,
+        mergeBase,
+        paths: changed.filter((candidate) => isDexOwnedBrainPath(candidate, owned, contract)),
+      };
+    }
+  }
+  if (fromEnv) {
+    return {
+      backupTag,
+      mergeBase: null,
+      paths: fromEnv.filter((candidate) => isDexOwnedBrainPath(candidate, owned, contract)),
+    };
+  }
+  return { backupTag, mergeBase: null, paths: [] };
 }
 
 function renderReport(report) {
@@ -881,7 +906,9 @@ function renderReport(report) {
     '',
     '## What Dex found',
     '',
-    `- ${modified.length} shipped ${modified.length === 1 ? 'file has' : 'files have'} your own edits. Dex only listed them; it did not replace them.`,
+    modified.length === 0 && !report.mergeBase
+      ? '- This copy does not share Dex Git history, so this report cannot count edited shipped files from Git. Customised Dex files are listed in the rescue preview, and any listed below came from that comparison.'
+      : `- ${modified.length} shipped ${modified.length === 1 ? 'file has' : 'files have'} your own edits. Dex only listed them; it did not replace them.`,
     `- ${remotes.length} old ${remotes.length === 1 ? 'remote was' : 'remotes were'} found${remotes.length ? ` (${remotes.join(', ')})` : ''}. None will be carried into your private vault repository.`,
     `- The secret check found ${findings.length} possible ${findings.length === 1 ? 'match' : 'matches'} in files eligible for vault history. It never copied the matching text.`,
     `- ${heldBack.length} ${heldBack.length === 1 ? 'file was' : 'files were'} held back from the initial vault history for review. The files remain in place.`,
@@ -1102,10 +1129,57 @@ function restoreSnapshot(root) {
   }
 }
 
+function shouldSkipWalk(relative, entryName, relativeDirectory, contract) {
+  if (!relativeDirectory && ['.git', '.dex'].includes(entryName)) return true;
+  if (SKIP_WALK_DIRECTORY_NAMES.has(entryName)) return true;
+  if (SKIP_WALK_RELATIVES.has(relative)) return true;
+  if (resolveOrNull(contract, relative)?.ownership === 'runtime') return true;
+  return false;
+}
+
+function loadPathListFromEnv(name) {
+  const fromFile = process.env[name];
+  if (!fromFile) return null;
+  try {
+    if (!exists(fromFile) || fs.lstatSync(fromFile).isSymbolicLink()) return null;
+    const payload = JSON.parse(fs.readFileSync(fromFile, 'utf8'));
+    if (!Array.isArray(payload)) return null;
+    return [...new Set(payload.map((value) => String(value)))].sort();
+  } catch {
+    return null;
+  }
+}
+
+function releaseOwnedPathSet(root, releaseRef = null) {
+  const fromEnv = loadPathListFromEnv('DEX_RELEASE_PATHS_FILE');
+  if (fromEnv) return new Set(fromEnv);
+  const gitDirectory = path.join(root, '.git');
+  const refs = [];
+  if (releaseRef) refs.push(releaseRef);
+  try {
+    refs.push(findReleaseRef(root, gitDirectory).ref);
+  } catch {
+    // The vault may not have official Dex history; env or contract fallback applies.
+  }
+  for (const ref of refs) {
+    const listed = gitDir(
+      root,
+      gitDirectory,
+      ['ls-tree', '-r', '--name-only', '-z', ref],
+      { encoding: null, allowFailure: true },
+    );
+    if (listed.status === 0) {
+      return new Set(listed.stdout.toString('utf8').split('\0').filter(Boolean));
+    }
+  }
+  return null;
+}
+
 function walkVaultEntries(root, contract = portableContract()) {
   const files = [];
   const symlinks = [];
   const embeddedRepositories = [];
+  const skippedTrees = [];
   function visit(directory, relativeDirectory) {
     if (relativeDirectory && exists(path.join(directory, '.git'))) {
       embeddedRepositories.push(relativeDirectory);
@@ -1113,17 +1187,18 @@ function walkVaultEntries(root, contract = portableContract()) {
     }
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const relative = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
-      if (
-        entry.isDirectory()
-        && (
-          (!relativeDirectory && ['.git', '.dex'].includes(entry.name))
-          || ['node_modules', '.venv'].includes(entry.name)
-          || relative === 'System/backups'
-          || resolveOrNull(contract, relative)?.ownership === 'runtime'
-        )
-      ) continue;
+      if (entry.isDirectory() && shouldSkipWalk(relative, entry.name, relativeDirectory, contract)) {
+        if (SKIP_WALK_RELATIVES.has(relative) || SKIP_WALK_DIRECTORY_NAMES.has(entry.name)) {
+          skippedTrees.push(relative);
+        }
+        continue;
+      }
       const absolute = path.join(directory, entry.name);
       if (entry.isSymbolicLink()) {
+        if (shouldSkipWalk(relative, entry.name, relativeDirectory, contract)) {
+          skippedTrees.push(relative);
+          continue;
+        }
         symlinks.push(relative);
         continue;
       }
@@ -1136,6 +1211,7 @@ function walkVaultEntries(root, contract = portableContract()) {
     files: files.sort(),
     symlinks: symlinks.sort(),
     embeddedRepositories: embeddedRepositories.sort(),
+    skippedTrees: [...new Set(skippedTrees)].sort(),
   };
 }
 
@@ -1384,11 +1460,12 @@ function capabilityRoomState(root, contract) {
   });
 }
 
-function analyzeMigrationPlan(root) {
+function analyzeMigrationPlan(root, releaseRef = null) {
   const contract = portableContract();
   const trackedIgnore = loadTrackedIgnoreState(root);
   const localOnly = new Set(trackedIgnore.localOnlyPaths);
   const entries = walkVaultEntries(root, contract);
+  const owned = releaseOwnedPathSet(root, releaseRef);
   const secretFindings = scanForSecrets(root, contract);
   const scannerPositive = new Set(secretFindings.map((finding) => finding.path));
   const brainFiles = [];
@@ -1396,11 +1473,15 @@ function analyzeMigrationPlan(root) {
   const unclassifiedVaultFiles = [];
   const skippedPaths = entries.symlinks.map((relative) => ({
     path: relative,
-    reason: 'symlink refused; migration will not follow it',
+    reason: SYMLINK_KEEP_REASON,
   }));
   skippedPaths.push(...entries.embeddedRepositories.map((relative) => ({
     path: relative,
     reason: `your project ${relative} has its own version history and stays untouched; Dex will not version it`,
+  })));
+  skippedPaths.push(...(entries.skippedTrees || []).map((relative) => ({
+    path: relative,
+    reason: EXCLUDED_TREE_REASON,
   })));
   for (const relative of entries.files) {
     const resolution = resolveOrNull(contract, relative);
@@ -1423,6 +1504,9 @@ function analyzeMigrationPlan(root) {
       unclassifiedVaultFiles.push(relative);
     } else if (['vault', 'seed'].includes(resolution.ownership)) {
       vaultFiles.push(relative);
+    } else if (resolution.ownership === 'brain' && owned && !owned.has(relative)) {
+      vaultFiles.push(relative);
+      unclassifiedVaultFiles.push(relative);
     } else if (resolution.ownership === 'brain') {
       brainFiles.push(relative);
     } else {
@@ -1441,6 +1525,7 @@ function analyzeMigrationPlan(root) {
     vaultRoot: path.resolve(root),
     symlinkPaths: entries.symlinks,
     embeddedRepositories: entries.embeddedRepositories,
+    skippedTrees: entries.skippedTrees,
   };
 }
 
@@ -1639,7 +1724,7 @@ function phase1Report(root, state, dryRun = false) {
   const oldGitDirectory = path.join(root, '.git');
   const modified = modifiedBrainPaths(root, oldGitDirectory, state.preflight.releaseRef);
   state.analysis = {
-    ...analyzeMigrationPlan(root),
+    ...analyzeMigrationPlan(root, state.preflight.releaseRef),
     backupTag: modified.backupTag,
     mergeBase: modified.mergeBase,
     modifiedBrainPaths: modified.paths,
@@ -1655,11 +1740,13 @@ function phase1Report(root, state, dryRun = false) {
 function phase2SnapshotAndScan(root, state) {
   console.log('P2 snapshot and secret check: saving only the files this migration rewrites.');
   snapshotFiles(root, state.startedAt);
-  state.analysis = { ...state.analysis, ...analyzeMigrationPlan(root) };
-  if (state.analysis.symlinkPaths.length > 0) {
-    throw new Error(
-      `P2 refused symlinked vault entries: ${state.analysis.symlinkPaths.join(', ')}. `
-      + 'Move or delete these symlinked entries, knowing that the targets are not touched, then run the migrator again; nothing has been changed by this refusal.',
+  state.analysis = {
+    ...state.analysis,
+    ...analyzeMigrationPlan(root, state.preflight?.releaseRef),
+  };
+  if ((state.analysis.symlinkPaths || []).length > 0) {
+    console.log(
+      `P2 kept ${state.analysis.symlinkPaths.length} shortcut${state.analysis.symlinkPaths.length === 1 ? '' : 's'} in place and will not follow or write through them.`,
     );
   }
   state.analysis.heldBackPaths = persistHeldBackPaths(
@@ -2362,6 +2449,9 @@ function journalAfterPhase(root, state, phase) {
 function assertCompletedTopology(root, state) {
   if (state?.status !== 'complete') return false;
   const decision = topologyDecision(inspectTopology(root));
+  if (decision === 'restore-archive' && canRebuildMissingVaultGit(root)) {
+    return false;
+  }
   if (decision !== 'post-split') {
     throw new Error(`Migration journal says complete, but the live topology is ${decision}. Dex stopped without changing files because the vault Git folder is not safely usable.`);
   }
@@ -2418,6 +2508,11 @@ function runPhases(root, mode, options = {}) {
 
   for (let phase = state.nextPhase || 0; phase <= 9; phase += 1) {
     journalBeforePhase(root, state, phase);
+    if (process.env.DEX_MIGRATION_STOP_AT_PHASE === `P${phase}`) {
+      throw new Error(
+        `Stopped safely while testing P${phase} snapshot recovery. Run --resume to continue.`,
+      );
+    }
     const result = phases[phase]();
     if (phase === 0 && result?.zip) {
       writeReport(root, {
@@ -2588,6 +2683,7 @@ function main(argumentsList = process.argv.slice(2), root = process.cwd()) {
 module.exports = {
   DEFAULT_SPAWN_MAX_BUFFER,
   acquireLock,
+  analyzeMigrationPlan,
   assertMigrationWrite,
   assertSafeMutationRoots,
   compareVaultInventoryPaths,
@@ -2598,16 +2694,21 @@ module.exports = {
   loadPortableContract,
   loadTrackedIgnoreState,
   main,
+  modifiedBrainPaths,
   parseArguments,
+  phase2SnapshotAndScan,
   phase6Rematerialize,
   readJournal,
   regenerateClaude,
+  releaseOwnedPathSet,
   restoreMigration,
   restoreSnapshot,
   renderReport,
+  shouldSkipWalk,
   snapshotFiles,
   stagedVaultInventory,
   topologyDecision,
+  walkVaultEntries,
   writeJournal,
 };
 

@@ -2322,6 +2322,8 @@ def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
     patched = bridge._patch_foundation_apply_update(foundation_planner)
     assert b"customised relative to the installed release" in patched
     assert b"missing from the live install; not recreated" in patched
+    assert b"not in the installed Dex release; left in place" in patched
+    assert b"symlink kept; Dex will not follow or write through it" in patched
 
     plan = apply_update.UpdatePlan(
         (
@@ -2381,3 +2383,65 @@ def test_weak_core_match_still_refuses_and_prints_score(tmp_path: Path) -> None:
     refusal = bridge._topology_refusal_detail(vault, "invalid-combined")
     assert "too weak to start from" in refusal
     assert " of " in refusal
+
+
+def test_rewrite_pinned_migrator_keeps_shortcuts_and_excluded_trees() -> None:
+    original = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._TOPOLOGY_MIGRATOR_RELATIVE.as_posix()}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched = bridge._rewrite_pinned_migrator(original)
+    assert b"P2 refused symlinked vault entries" not in patched
+    assert b"symlink kept; Dex will not follow or write through it" in patched
+    assert b".claude/worktrees" in patched
+    assert b"DEX_CUSTOMISED_PATHS_FILE" in patched
+    assert b"does not share Dex Git history" in patched
+
+
+def test_rollback_resets_to_the_backup_tag(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
+    _git(vault, "config", "user.name", "Dex Tests")
+    _git(vault, "config", "user.email", "update@example.com")
+    note = vault / "note.md"
+    note.write_text("before\n", encoding="utf-8")
+    _git(vault, "add", "--", "note.md")
+    _git(vault, "commit", "--quiet", "-m", "before")
+    _git(vault, "tag", "backup-before-dex-update-20260101-010101")
+    note.write_text("after\n", encoding="utf-8")
+    _git(vault, "add", "--", "note.md")
+    _git(vault, "commit", "--quiet", "-m", "after")
+    journal = vault / "System" / ".dex" / "migration-v2-state.json"
+    journal.parent.mkdir(parents=True)
+    journal.write_text("{}\n", encoding="utf-8")
+
+    class _Service:
+        def restore_topology_migration(self, root: Path) -> dict[str, object]:
+            (root / "System" / ".dex" / "migration-v2-state.json").unlink()
+            return {"restored": True}
+
+    result = bridge._rollback_incomplete_update(
+        vault,
+        _Service(),  # type: ignore[arg-type]
+        output_fn=lambda _message: None,
+    )
+    assert result["rolled_back_to"] == "backup-before-dex-update-20260101-010101"
+    assert note.read_text(encoding="utf-8") == "before\n"
+    assert not journal.exists()
+
+
+def test_historic_release_paths_are_the_closed_tree(tmp_path: Path) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault = _historic_checkout(tmp_path, pin)
+    paths = bridge._historic_release_paths(vault, pin)
+    assert "core/mcp/work_server.py" in paths
+    assert ".claude/worktrees/snapshot/cloned-core.js" not in paths
+    assert ".claude/skills/keep-this-skill/SKILL.md" not in paths

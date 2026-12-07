@@ -32,6 +32,19 @@ is the normal shape of a real notes folder.
   refuses to guess on a copy it does not recognise, and it never deletes or
   overwrites files you wrote. Extra lines you added to the version file are
   shown in the preview and kept.
+* **Shortcuts stay where they are.** A notes folder with an Inbox shortcut, a
+  skill that points outside the folder, or similar links is no longer refused.
+  Dex keeps those shortcuts, never follows them, and lists them in the preview.
+  Local scratch such as `.claude/worktrees` and `.tmp` is skipped entirely.
+* **Only files Dex itself shipped are Dex-owned.** Skills, hooks, and worktree
+  snapshots you added are not treated as Dex code, and later updates will not
+  replace or delete them.
+* **The preview no longer contradicts itself.** If Git cannot compare your copy
+  against Dex history, it says so instead of claiming that zero shipped files
+  have your edits while also listing the files you customised.
+* **A conversion that stopped halfway can continue or be undone.** Run the
+  rescue again to resume, or run it with `--rollback` to return to the Git
+  backup tag it made before the first write.
 
 ### Claude can't copy, download or write into your private or system folders
 

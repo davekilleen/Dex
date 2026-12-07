@@ -158,7 +158,17 @@ and prints that score. It only refuses when the match is too weak to be
 meaningful. Files you did not change update as usual. Files you changed are
 kept. Files you deleted are named and not put back. Settings files keep your
 additions. Notes, tasks, people, meetings, skills, your own hooks, and your
-personal instructions are not part of the write set.
+personal instructions are not part of the write set. Shortcuts (an Inbox
+link, a skill that points outside the notes folder) are kept in place and
+listed in the preview; Dex never follows them or writes through them. Local
+scratch such as `.claude/worktrees` and `.tmp` is skipped. Only files Dex
+itself shipped count as Dex-owned, so later updates cannot replace or delete
+what you added.
+
+If the conversion stops after you have typed APPLY, run the same bridge again
+to continue from the saved step. To undo it instead, run the same command with
+`--rollback` — that returns the notes folder to the Git backup tag created
+before the first write.
 
 If the first check stops with `not one of the historic layouts this bridge
 knows how to start from`, the install is older than that list, or is a copy the

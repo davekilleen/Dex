@@ -99,10 +99,26 @@ _FOUNDATION_KEEP_NEEDLE = (
     "        planned.append(PlanEntry(entry.path, content, entry.mode))\n"
 )
 _FOUNDATION_KEEP_PATCH = (
+    "        if target.is_symlink():\n"
+    "            kept.append(entry.path)\n"
+    "            kept_reasons.append(\n"
+    "                (entry.path, \"symlink kept; Dex will not follow or write through it\")\n"
+    "            )\n"
+    "            continue\n"
     "        if _matches_entry(root, entry, content):\n"
     "            untouched.append(entry.path)\n"
     "            continue\n"
     "        previous_entry = previous_by_path.get(entry.path)\n"
+    "        if verdict.ownership == \"brain\" and composer is None:\n"
+    "            if previous_entry is None and target.exists():\n"
+    "                kept.append(entry.path)\n"
+    "                kept_reasons.append(\n"
+    "                    (\n"
+    "                        entry.path,\n"
+    "                        \"not in the installed Dex release; left in place\",\n"
+    "                    )\n"
+    "                )\n"
+    "                continue\n"
     "        if previous_entry is not None and verdict.ownership == \"brain\":\n"
     "            previous_bytes = _blob(root, release.brain_git, previous_entry.object_id)\n"
     "            if not target.exists():\n"
@@ -1800,6 +1816,27 @@ def _package_identity(vault_root: Path, pin: HistoricReleasePin) -> str | None:
     return "customized"
 
 
+def _historic_release_paths(vault_root: Path, pin: HistoricReleasePin) -> tuple[str, ...]:
+    """Return every path in one closed historic Dex tree."""
+
+    object_root = _historic_object_root(Path(vault_root), pin)
+    if object_root is None:
+        return ()
+    try:
+        raw = _run_git(
+            object_root,
+            "ls-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--full-tree",
+            pin.commit,
+        )
+    except BridgeError:
+        return ()
+    return tuple(item for item in raw.split("\0") if item)
+
+
 def _historic_core_blobs(object_root: Path, pin: HistoricReleasePin) -> tuple[tuple[str, str], ...]:
     raw = _run_git(
         object_root,
@@ -2182,6 +2219,262 @@ def _authorization_for_release(
         release.package_sha256 if identity == "exact" else None,
         match_score,
     )
+
+
+_MIGRATOR_WALK_NEEDLE = """function walkVaultEntries(root, contract = portableContract()) {
+  const files = [];
+  const symlinks = [];
+  const embeddedRepositories = [];
+  function visit(directory, relativeDirectory) {
+    if (relativeDirectory && exists(path.join(directory, '.git'))) {
+      embeddedRepositories.push(relativeDirectory);
+      return;
+    }
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const relative = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
+      if (
+        entry.isDirectory()
+        && (
+          (!relativeDirectory && ['.git', '.dex'].includes(entry.name))
+          || ['node_modules', '.venv'].includes(entry.name)
+          || relative === 'System/backups'
+          || resolveOrNull(contract, relative)?.ownership === 'runtime'
+        )
+      ) continue;
+      const absolute = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) {
+        symlinks.push(relative);
+        continue;
+      }
+      if (entry.isDirectory()) visit(absolute, relative);
+      else if (entry.isFile()) files.push(relative);
+    }
+  }
+  visit(root, '');
+  return {
+    files: files.sort(),
+    symlinks: symlinks.sort(),
+    embeddedRepositories: embeddedRepositories.sort(),
+  };
+}"""
+_MIGRATOR_WALK_PATCH = """function shouldSkipWalk(relative, entryName, relativeDirectory, contract) {
+  if (!relativeDirectory && ['.git', '.dex'].includes(entryName)) return true;
+  if (['node_modules', '.venv', 'venv', '.virtualenv'].includes(entryName)) return true;
+  if (relative === 'System/backups' || relative === '.tmp' || relative === '.claude/worktrees') return true;
+  if (resolveOrNull(contract, relative)?.ownership === 'runtime') return true;
+  return false;
+}
+
+function loadPathListFromEnv(name) {
+  const fromFile = process.env[name];
+  if (!fromFile) return null;
+  if (!exists(fromFile) || fs.lstatSync(fromFile).isSymbolicLink()) return null;
+  const payload = JSON.parse(fs.readFileSync(fromFile, 'utf8'));
+  if (!Array.isArray(payload)) return null;
+  return [...new Set(payload.map((value) => String(value)))].sort();
+}
+
+function releaseOwnedPathSet(root, releaseRef = null) {
+  const fromEnv = loadPathListFromEnv('DEX_RELEASE_PATHS_FILE');
+  if (fromEnv) return new Set(fromEnv);
+  const gitDirectory = path.join(root, '.git');
+  const refs = [];
+  if (releaseRef) refs.push(releaseRef);
+  try {
+    refs.push(findReleaseRef(root, gitDirectory).ref);
+  } catch {
+    // The vault may not have official Dex history; env or contract fallback applies.
+  }
+  for (const ref of refs) {
+    const listed = gitDir(
+      root,
+      gitDirectory,
+      ['ls-tree', '-r', '--name-only', '-z', ref],
+      { encoding: null, allowFailure: true },
+    );
+    if (listed.status === 0) {
+      return new Set(listed.stdout.toString('utf8').split('\\0').filter(Boolean));
+    }
+  }
+  return null;
+}
+
+function walkVaultEntries(root, contract = portableContract()) {
+  const files = [];
+  const symlinks = [];
+  const embeddedRepositories = [];
+  const skippedTrees = [];
+  function visit(directory, relativeDirectory) {
+    if (relativeDirectory && exists(path.join(directory, '.git'))) {
+      embeddedRepositories.push(relativeDirectory);
+      return;
+    }
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const relative = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
+      if (entry.isDirectory() && shouldSkipWalk(relative, entry.name, relativeDirectory, contract)) {
+        if (relative === 'System/backups' || relative === '.tmp' || relative === '.claude/worktrees' || ['node_modules', '.venv', 'venv', '.virtualenv'].includes(entry.name)) {
+          skippedTrees.push(relative);
+        }
+        continue;
+      }
+      const absolute = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (shouldSkipWalk(relative, entry.name, relativeDirectory, contract)) {
+          skippedTrees.push(relative);
+          continue;
+        }
+        symlinks.push(relative);
+        continue;
+      }
+      if (entry.isDirectory()) visit(absolute, relative);
+      else if (entry.isFile()) files.push(relative);
+    }
+  }
+  visit(root, '');
+  return {
+    files: files.sort(),
+    symlinks: symlinks.sort(),
+    embeddedRepositories: embeddedRepositories.sort(),
+    skippedTrees: [...new Set(skippedTrees)].sort(),
+  };
+}"""
+_MIGRATOR_REFUSE_NEEDLE = """  if (state.analysis.symlinkPaths.length > 0) {
+    throw new Error(
+      `P2 refused symlinked vault entries: ${state.analysis.symlinkPaths.join(', ')}. `
+      + 'Move or delete these symlinked entries, knowing that the targets are not touched, then run the migrator again; nothing has been changed by this refusal.',
+    );
+  }"""
+_MIGRATOR_REFUSE_PATCH = """  if ((state.analysis.symlinkPaths || []).length > 0) {
+    console.log(
+      `P2 kept ${state.analysis.symlinkPaths.length} shortcut${state.analysis.symlinkPaths.length === 1 ? '' : 's'} in place and will not follow or write through them.`,
+    );
+  }"""
+_MIGRATOR_SKIP_REASON_NEEDLE = (
+    "    reason: 'symlink refused; migration will not follow it',"
+)
+_MIGRATOR_SKIP_REASON_PATCH = (
+    "    reason: 'symlink kept; Dex will not follow or write through it',"
+)
+_MIGRATOR_BRAIN_NEEDLE = """    } else if (resolution.ownership === 'brain') {
+      brainFiles.push(relative);"""
+_MIGRATOR_BRAIN_PATCH = """    } else if (resolution.ownership === 'brain' && owned && !owned.has(relative)) {
+      vaultFiles.push(relative);
+      unclassifiedVaultFiles.push(relative);
+    } else if (resolution.ownership === 'brain') {
+      brainFiles.push(relative);"""
+_MIGRATOR_PLAN_NEEDLE = """function analyzeMigrationPlan(root) {
+  const contract = portableContract();
+  const trackedIgnore = loadTrackedIgnoreState(root);
+  const localOnly = new Set(trackedIgnore.localOnlyPaths);
+  const entries = walkVaultEntries(root, contract);
+  const secretFindings = scanForSecrets(root, contract);"""
+_MIGRATOR_PLAN_PATCH = """function analyzeMigrationPlan(root, releaseRef = null) {
+  const contract = portableContract();
+  const trackedIgnore = loadTrackedIgnoreState(root);
+  const localOnly = new Set(trackedIgnore.localOnlyPaths);
+  const entries = walkVaultEntries(root, contract);
+  const owned = releaseOwnedPathSet(root, releaseRef);
+  const secretFindings = scanForSecrets(root, contract);"""
+_MIGRATOR_PLAN_SKIPPED_NEEDLE = """    symlinkPaths: entries.symlinks,
+    embeddedRepositories: entries.embeddedRepositories,
+  };
+}"""
+_MIGRATOR_PLAN_SKIPPED_PATCH = """    symlinkPaths: entries.symlinks,
+    embeddedRepositories: entries.embeddedRepositories,
+    skippedTrees: entries.skippedTrees,
+  };
+}"""
+_MIGRATOR_SKIPPED_TREES_NEEDLE = """  skippedPaths.push(...entries.embeddedRepositories.map((relative) => ({
+    path: relative,
+    reason: `your project ${relative} has its own version history and stays untouched; Dex will not version it`,
+  })));"""
+_MIGRATOR_SKIPPED_TREES_PATCH = """  skippedPaths.push(...entries.embeddedRepositories.map((relative) => ({
+    path: relative,
+    reason: `your project ${relative} has its own version history and stays untouched; Dex will not version it`,
+  })));
+  skippedPaths.push(...(entries.skippedTrees || []).map((relative) => ({
+    path: relative,
+    reason: 'local excluded tree; Dex does not scan, follow, replace, or delete it',
+  })));"""
+_MIGRATOR_REPORT_NEEDLE = (
+    "    `- ${modified.length} shipped ${modified.length === 1 ? 'file has' : 'files have'} your own edits. Dex only listed them; it did not replace them.`,"
+)
+_MIGRATOR_REPORT_PATCH = """    modified.length === 0 && !report.mergeBase
+      ? '- This copy does not share Dex Git history, so this report cannot count edited shipped files from Git. Customised Dex files are listed in the rescue preview, and any listed below came from that comparison.'
+      : `- ${modified.length} shipped ${modified.length === 1 ? 'file has' : 'files have'} your own edits. Dex only listed them; it did not replace them.`,"""
+_MIGRATOR_MODIFIED_NEEDLE = """  if (mergeBaseResult.status !== 0) return { backupTag, mergeBase: null, paths: [] };
+  const mergeBase = mergeBaseResult.stdout.trim();"""
+_MIGRATOR_MODIFIED_PATCH = """  if (mergeBaseResult.status !== 0) {
+    const fromEnv = loadPathListFromEnv('DEX_CUSTOMISED_PATHS_FILE');
+    return { backupTag, mergeBase: null, paths: fromEnv || [] };
+  }
+  const mergeBase = mergeBaseResult.stdout.trim();"""
+_MIGRATOR_ANALYZE_CALLS = (
+    (
+        "...analyzeMigrationPlan(root),",
+        "...analyzeMigrationPlan(root, state.preflight && state.preflight.releaseRef),",
+    ),
+    (
+        "...state.analysis, ...analyzeMigrationPlan(root) };",
+        "...state.analysis, ...analyzeMigrationPlan(root, state.preflight && state.preflight.releaseRef) };",
+    ),
+)
+
+
+def _rewrite_pinned_migrator(content: bytes) -> bytes:
+    """Teach the pinned 1.81.16 migrator to keep shortcuts and Dex-owned files only."""
+
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise BridgeError("foundation topology migrator is not UTF-8") from error
+    replacements = (
+        (_MIGRATOR_WALK_NEEDLE, _MIGRATOR_WALK_PATCH),
+        (_MIGRATOR_REFUSE_NEEDLE, _MIGRATOR_REFUSE_PATCH),
+        (_MIGRATOR_SKIP_REASON_NEEDLE, _MIGRATOR_SKIP_REASON_PATCH),
+        (_MIGRATOR_PLAN_NEEDLE, _MIGRATOR_PLAN_PATCH),
+        (_MIGRATOR_SKIPPED_TREES_NEEDLE, _MIGRATOR_SKIPPED_TREES_PATCH),
+        (_MIGRATOR_BRAIN_NEEDLE, _MIGRATOR_BRAIN_PATCH),
+        (_MIGRATOR_PLAN_SKIPPED_NEEDLE, _MIGRATOR_PLAN_SKIPPED_PATCH),
+        (_MIGRATOR_REPORT_NEEDLE, _MIGRATOR_REPORT_PATCH),
+        (_MIGRATOR_MODIFIED_NEEDLE, _MIGRATOR_MODIFIED_PATCH),
+    )
+    for needle, patch in replacements:
+        if needle not in text:
+            raise BridgeError("foundation topology migrator no longer has a keep insertion point")
+        if text.count(needle) != 1:
+            raise BridgeError("foundation topology migrator keep insertion point is ambiguous")
+        text = text.replace(needle, patch, 1)
+    replaced_calls = 0
+    for needle, patch in _MIGRATOR_ANALYZE_CALLS:
+        count = text.count(needle)
+        if count:
+            text = text.replace(needle, patch)
+            replaced_calls += count
+    if replaced_calls < 1:
+        raise BridgeError("foundation topology migrator no longer has analyzeMigrationPlan calls")
+    return text.encode("utf-8")
+
+
+def _current_migrator_bytes() -> bytes | None:
+    root = _bridge_checkout_root()
+    if root is None:
+        return None
+    path = root / _TOPOLOGY_MIGRATOR_RELATIVE
+    if path.is_symlink() or not path.is_file():
+        return None
+    return path.read_bytes()
+
+
+def _patch_foundation_migrator(content: bytes) -> bytes:
+    """Keep shortcuts and Dex-owned files on the pinned 1.81.16 migrator."""
+
+    if b"P2 refused symlinked vault entries" not in content:
+        return content
+    current = _current_migrator_bytes()
+    if current is not None and b"symlink kept; Dex will not follow or write through it" in current:
+        return current
+    return _rewrite_pinned_migrator(content)
 
 
 def _patch_foundation_apply_update(content: bytes) -> bytes:
@@ -2803,7 +3096,13 @@ class _FoundationLifecycleService:
             or not self._migrator.resolve().is_relative_to(self._source)
         ):
             raise BridgeError("pinned foundation topology migrator is missing or unsafe")
+        original_migrator = self._migrator.read_bytes()
+        patched_migrator = _patch_foundation_migrator(original_migrator)
+        if patched_migrator != original_migrator:
+            os.chmod(self._migrator, 0o644)
+            self._migrator.write_bytes(patched_migrator)
         self._migrator_sha256 = hashlib.sha256(self._migrator.read_bytes()).hexdigest()
+        self._migrator_input_env: dict[str, str] = {}
         if hashlib.sha256(_LEGACY_TRACKED_IGNORE_POLICY).hexdigest() != _LEGACY_TRACKED_IGNORE_POLICY_SHA256:
             raise BridgeError("pinned legacy tracked-ignore policy changed")
         compatibility = Path(
@@ -2898,6 +3197,34 @@ class _FoundationLifecycleService:
         self._verify_compatibility_runtime()
         return preload
 
+    def _bind_migrator_inputs(self, vault_root: Path) -> None:
+        """Point the pinned migrator at Dex-owned and customised path lists."""
+
+        authorization = _legacy_topology_authorization(vault_root)
+        payload_dir = self._preload.parent
+        release_paths: list[str] = []
+        customised: list[str] = []
+        if authorization is not None and isinstance(
+            authorization.release, HistoricReleasePin
+        ):
+            pin = authorization.release
+            release_paths = list(_historic_release_paths(vault_root, pin))
+            customised = [
+                item.relative
+                for item in _classify_historic_files(vault_root, pin)
+                if item.status == "customised"
+            ]
+        release_file = payload_dir / "release-paths.json"
+        custom_file = payload_dir / "customised-paths.json"
+        release_file.write_text(json.dumps(release_paths) + "\n", encoding="utf-8")
+        custom_file.write_text(json.dumps(customised) + "\n", encoding="utf-8")
+        os.environ["DEX_RELEASE_PATHS_FILE"] = str(release_file)
+        os.environ["DEX_CUSTOMISED_PATHS_FILE"] = str(custom_file)
+        self._migrator_input_env = {
+            "DEX_RELEASE_PATHS_FILE": str(release_file),
+            "DEX_CUSTOMISED_PATHS_FILE": str(custom_file),
+        }
+
     @contextmanager
     def _topology_source(self) -> Iterator[None]:
         self._verify_compatibility_runtime()
@@ -2905,6 +3232,10 @@ class _FoundationLifecycleService:
         original_command = self._engine._migrator_command
         authorized_roots: dict[Path, LegacyTopologyAuthorization] = {}
         transport_roots: set[Path] = set()
+        previous_input_env = {
+            key: os.environ.get(key)
+            for key in ("DEX_RELEASE_PATHS_FILE", "DEX_CUSTOMISED_PATHS_FILE")
+        }
 
         def topology_state(vault_root: Path) -> str:
             state = original_state(vault_root)
@@ -2939,11 +3270,12 @@ class _FoundationLifecycleService:
             root = Path(vault_root).resolve()
             candidate = root / _TOPOLOGY_MIGRATOR_RELATIVE
             authorization = authorized_roots.get(root)
+            self._bind_migrator_inputs(root)
             if authorization is not None:
                 if (
                     candidate.exists()
                     or candidate.is_symlink()
-                    or mode not in {"--dry-run", "--auto", "--resume"}
+                    or mode not in {"--dry-run", "--auto", "--resume", "--restore"}
                     or _legacy_topology_authorization(root) != authorization
                 ):
                     raise BridgeError("pinned legacy topology identity changed after authorization")
@@ -2963,7 +3295,7 @@ class _FoundationLifecycleService:
             if root not in transport_roots:
                 return command
             if (
-                mode not in {"--dry-run", "--auto", "--resume"}
+                mode not in {"--dry-run", "--auto", "--resume", "--restore"}
                 or _native_transport_release(root) is None
                 or len(command) != 3
                 or Path(command[1]).resolve() != candidate.resolve()
@@ -2989,6 +3321,11 @@ class _FoundationLifecycleService:
         finally:
             self._engine.topology_state = original_state
             self._engine._migrator_command = original_command
+            for key, value in previous_input_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
     @contextmanager
     def _legacy_delivery_source(self) -> Iterator[None]:
@@ -3413,6 +3750,18 @@ class _FoundationLifecycleService:
                 preview,
                 approved_token,
             )
+
+    def restore_topology_migration(self, vault_root: str | Path) -> Mapping[str, Any]:
+        """Undo a half-finished conversion using the migrator's own restore."""
+
+        with self._topology_source():
+            result = self._engine._run_topology_migrator(Path(vault_root), "--restore")
+            if result.returncode != 0:
+                detail = getattr(self._engine, "_process_detail", lambda item: item.stderr or item.stdout)
+                raise BridgeError(
+                    f"restore failed with exit {result.returncode}: {detail(result)}"
+                )
+            return {"restored": True}
 
     def deliver_latest_release(
         self,
@@ -4113,6 +4462,45 @@ def _preview_write_paths(preview: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(paths)
 
 
+def _latest_backup_tag(vault_root: Path) -> str | None:
+    try:
+        tags = _run_git(
+            Path(vault_root),
+            "tag",
+            "--list",
+            "backup-before-dex-update-*",
+            "--sort=-creatordate",
+        )
+    except BridgeError:
+        return None
+    for line in tags.splitlines():
+        candidate = line.strip()
+        if candidate:
+            return candidate
+    return None
+
+
+def _rollback_incomplete_update(
+    vault_root: Path,
+    service: LifecycleService,
+    *,
+    output_fn: Callable[[str], None] = print,
+) -> Mapping[str, Any]:
+    """Return a half-finished conversion to the Git backup tag."""
+
+    root = Path(vault_root)
+    journal = root / "System/.dex/migration-v2-state.json"
+    if journal.is_file() and hasattr(service, "restore_topology_migration"):
+        service.restore_topology_migration(root)
+        output_fn("The half-finished conversion was undone.")
+    tag = _latest_backup_tag(root)
+    if tag is None:
+        raise BridgeError("there is no Git backup tag to roll back to")
+    _run_git(root, "reset", "--hard", tag)
+    output_fn(f"Restored the notes folder to Git tag {tag}.")
+    return {"rolled_back_to": tag}
+
+
 def _backup_vault_before_write(
     vault_root: Path, output_fn: Callable[[str], None]
 ) -> str | None:
@@ -4218,7 +4606,15 @@ def run_bridge(
             output_fn=output_fn,
         )
         ensure_backup()
-        topology_receipt = service.execute_approved_topology_migration(root, preview, token)
+        try:
+            topology_receipt = service.execute_approved_topology_migration(root, preview, token)
+        except BridgeError as error:
+            tag = _latest_backup_tag(root)
+            hint = (
+                " Run this rescue again to continue, or run it with --rollback"
+                + (f" to return to {tag}." if tag else ".")
+            )
+            raise BridgeError(f"{error}{hint}") from error
 
     # This fetch touches only Dex's private code store. The following preview is
     # still the sole authority for every vault-content write.
@@ -4286,6 +4682,11 @@ def main(argv: list[str] | None = None) -> int:
     _own_this_process_logging()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault", type=Path, default=Path.cwd(), help="old Dex vault (defaults to current directory)")
+    parser.add_argument(
+        "--rollback",
+        action="store_true",
+        help="undo a half-finished conversion using the Git backup tag",
+    )
     args = parser.parse_args(argv)
     if sys.platform.startswith("win"):
         parser.error(
@@ -4309,15 +4710,20 @@ def main(argv: list[str] | None = None) -> int:
                 vault,
                 sys.argv[1:] if argv is None else argv,
             )
-            result = run_bridge(
-                vault,
-                _load_lifecycle_service(vault),
-            )
+            loaded = _load_lifecycle_service(vault)
+            if args.rollback:
+                result = _rollback_incomplete_update(vault, loaded)
+            else:
+                result = run_bridge(vault, loaded)
         else:
             _reexec_in_installed_runtime(vault, sys.argv[1:] if argv is None else argv)
             temporary, source = acquire_foundation_source()
             try:
-                result = run_bridge(vault, _load_lifecycle_service(source))
+                loaded = _load_lifecycle_service(source)
+                if args.rollback:
+                    result = _rollback_incomplete_update(vault, loaded)
+                else:
+                    result = run_bridge(vault, loaded)
             finally:
                 temporary.cleanup()
     except (BridgeError, EOFError, OSError, RuntimeError) as error:
@@ -4326,12 +4732,15 @@ def main(argv: list[str] | None = None) -> int:
         # reach the user as a traceback instead.
         print(f"Dex update bridge stopped safely: {error}", file=sys.stderr)
         return 1
-    print(
-        "Stage one of two is complete: this Dex install is now on foundation "
-        f"v{FOUNDATION.version}, a release from 4 August 2026. Run /dex-update "
-        "next to come up to the current release — that is an ordinary update "
-        "and you can repeat it whenever you like."
-    )
+    if args.rollback:
+        print("The half-finished conversion was rolled back. Nothing else was changed.")
+    else:
+        print(
+            "Stage one of two is complete: this Dex install is now on foundation "
+            f"v{FOUNDATION.version}, a release from 4 August 2026. Run /dex-update "
+            "next to come up to the current release — that is an ordinary update "
+            "and you can repeat it whenever you like."
+        )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

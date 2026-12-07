@@ -1878,6 +1878,43 @@ def test_update_plan_keeps_customised_and_missing_brain_files(
     assert "README.md" in plan.kept
 
 
+def test_update_plan_keeps_user_file_occupying_a_new_dex_path(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    _write(vault, "core/new.py", b"my own helper\n")
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert "core/new.py" not in relatives
+    assert "core/new.py" in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "not in the installed Dex release" in reasons["core/new.py"]
+
+
+def test_update_plan_does_not_replace_or_delete_user_skill_outside_the_release(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    extra = vault / ".claude" / "skills" / "user-keep" / "SKILL.md"
+    extra.parent.mkdir(parents=True, exist_ok=True)
+    extra.write_bytes(b"# keep this skill\n")
+    worktree = vault / ".claude" / "worktrees" / "snapshot" / "cloned-core.js"
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    worktree.write_bytes(b"must stay\n")
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert extra.relative_to(vault).as_posix() not in relatives
+    assert worktree.relative_to(vault).as_posix() not in relatives
+    assert extra.read_bytes() == b"# keep this skill\n"
+    assert worktree.read_bytes() == b"must stay\n"
+
+
 def test_update_plan_does_not_recreate_deleted_brain_files(
     split_release_fixture: dict[str, object],
 ) -> None:

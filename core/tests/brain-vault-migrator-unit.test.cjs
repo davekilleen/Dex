@@ -176,6 +176,7 @@ test('migration report opens with recovery instructions and explains the undo ar
     heldBackPaths: [],
     brainFiles: [],
     vaultFiles: [],
+    mergeBase: 'abc',
   });
 
   assert.match(report, /^# Your Dex brain and vault split\n\n## If the migration stopped/);
@@ -183,6 +184,62 @@ test('migration report opens with recovery instructions and explains the undo ar
   assert.match(report, /--restore/);
   assert.match(report, /Do not reinstall, restore backups, or run raw Git commands/);
   assert.match(report, /pre-split-archive.*one-command undo/i);
+  assert.match(report, /0 shipped files have your own edits/);
+});
+
+test('migration report does not claim zero edits when Git history cannot be compared', () => {
+  const migrator = require(MIGRATOR_PATH);
+  const report = migrator.renderReport({
+    modifiedBrainPaths: [],
+    remoteNames: [],
+    secretFindings: [],
+    heldBackPaths: [],
+    brainFiles: [],
+    vaultFiles: [],
+  });
+  assert.match(report, /does not share Dex Git history/);
+  assert.doesNotMatch(report, /0 shipped files have your own edits/);
+  const withCustomised = migrator.renderReport({
+    modifiedBrainPaths: ['core/mcp/work_server.py'],
+    remoteNames: [],
+    secretFindings: [],
+    heldBackPaths: [],
+    brainFiles: [],
+    vaultFiles: [],
+  });
+  assert.match(withCustomised, /1 shipped file has your own edits/);
+});
+
+test('walkVaultEntries keeps Inbox and skill shortcuts and skips worktrees and tmp', () => {
+  const migrator = require(MIGRATOR_PATH);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-migration-walk-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-migration-walk-outside-'));
+  fs.mkdirSync(path.join(outside, 'external-skill'));
+  fs.writeFileSync(path.join(outside, 'external-skill', 'SKILL.md'), 'outside\n');
+  fs.mkdirSync(path.join(root, '00-Inbox'), { recursive: true });
+  fs.symlinkSync('00-Inbox', path.join(root, 'Inbox'));
+  fs.mkdirSync(path.join(root, '.claude', 'skills'), { recursive: true });
+  fs.symlinkSync(
+    path.join(outside, 'external-skill'),
+    path.join(root, '.claude', 'skills', 'external-skill'),
+  );
+  fs.mkdirSync(path.join(root, '.claude', 'worktrees', 'snapshot'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude', 'worktrees', 'snapshot', 'cloned-core.js'), 'nope\n');
+  fs.symlinkSync(
+    path.join(outside, 'external-skill'),
+    path.join(root, '.claude', 'worktrees', 'snapshot', 'linked-skill'),
+  );
+  fs.mkdirSync(path.join(root, '.tmp', 'venv', 'bin'), { recursive: true });
+  fs.symlinkSync('/usr/bin/python3', path.join(root, '.tmp', 'venv', 'bin', 'python'));
+  fs.mkdirSync(path.join(root, '.claude', 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude', 'hooks', 'user-keep.cjs'), 'keep\n');
+
+  const walked = migrator.walkVaultEntries(root);
+  assert.deepEqual(walked.symlinks, ['.claude/skills/external-skill', 'Inbox']);
+  assert.ok(walked.skippedTrees.includes('.claude/worktrees'));
+  assert.ok(walked.skippedTrees.includes('.tmp'));
+  assert.equal(walked.files.includes('.claude/worktrees/snapshot/cloned-core.js'), false);
+  assert.ok(walked.files.includes('.claude/hooks/user-keep.cjs'));
 });
 
 test('migrator root writes require a positive ownership class or exact migration exception', () => {

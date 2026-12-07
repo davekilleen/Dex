@@ -107,6 +107,13 @@
       "note": "user-authored skill convention; never replace a generated or shipped skill"
     },
     {
+      "id": "runtime-claude-worktrees",
+      "path": ".claude/worktrees",
+      "kind": "dir",
+      "ownership": "runtime",
+      "note": "harness worktree snapshots; never scanned, replaced, or deleted by an update"
+    },
+    {
       "id": "brain-cursor",
       "path": ".cursor",
       "kind": "dir",
@@ -168,6 +175,13 @@
       "path": ".scripts",
       "kind": "dir",
       "ownership": "brain"
+    },
+    {
+      "id": "runtime-tmp",
+      "path": ".tmp",
+      "kind": "dir",
+      "ownership": "runtime",
+      "note": "local scratch and virtualenv trees; never scanned, replaced, or deleted by an update"
     },
     {
       "id": "vault-inbox",
