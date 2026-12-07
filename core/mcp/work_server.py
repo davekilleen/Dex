@@ -1308,7 +1308,7 @@ def split_task_title_and_source_paths(title: str) -> tuple[str, List[str]]:
 
 
 def find_tasks_for_page(page_path: str) -> List[Dict[str, Any]]:
-    """Find all tasks in 03-Tasks/Tasks.md that explicitly reference a page."""
+    """Find all tasks that explicitly reference a page."""
     if not get_tasks_file().exists():
         return []
     
