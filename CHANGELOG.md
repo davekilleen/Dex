@@ -21,6 +21,15 @@ Claude could already be stopped from making folders in places like your SSH keys
 * **Folder names with spaces work in Google Drive.** Claude can make a folder such as `My Drive/New Folder` in your Google Drive when the name is quoted.
 * **Commands Dex can't read are stopped, not guessed.** If a command writes somewhere Dex can't work out (a loop, a variable, a wrapped command such as `sudo`, or an installer piped into a shell), Claude is asked to use a plain command instead.
 
+### Related tasks on a meeting note are only the ones that actually link to that note
+
+A meeting named something short, like a first name, was listing unrelated tasks just because the same word showed up in the task.
+
+**What this fixes for you:**
+
+* **A meeting named Dave does not inherit every task that says Dave.** The Related tasks table only lists work that links to that note, not every task that happens to use the same word.
+* **Real links still show up.** A link to the note, a file path, or a Source line pointing at it still puts the task on the list.
+
 ---
 ## [1.97.37] — Calendar and Reminders can ask on your Mac even when you are in VS Code (2026-11-23)
 
