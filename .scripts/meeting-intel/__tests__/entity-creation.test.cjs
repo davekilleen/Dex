@@ -461,7 +461,7 @@ test('batch sync logs idempotent person and company touches without fabricating 
     },
     {
       type: 'related_to',
-      target: '[[John Roe]]',
+      target: '[[John_Roe]]',
       status: 'suggested',
       source: { kind: 'co-attendance', id: 'touch-meeting-1' },
       date: '2026-06-01',

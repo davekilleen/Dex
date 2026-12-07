@@ -30,6 +30,15 @@ The last optional step of `/dex-obsidian-setup` told people to run a command tha
 * **The documented command now works from your notes folder.** Follow step 5 as written and Dex writes the Obsidian settings. You do not need a workaround.
 * **The previous one-liner works too.** If you already copied the old command, that also generates the settings now.
 
+### Person links in your relationship list now open the real person page
+
+Dex was writing those links with a space in the name, but person pages use an underscore, so clicking one in Obsidian opened a new empty note instead of the page Dex already had.
+
+**What this fixes for you:**
+
+* **A relationship to Jane Doe opens Jane's real page.** The link now matches the person page file, so you land on the note Dex already keeps for them.
+* **Existing broken links are repaired.** The next meeting sync, or a maintenance pass, rewrites Dex-owned relationship links. Notes you wrote yourself are left alone.
+
 ### Related tasks on a meeting note are only the ones that actually link to that note
 
 A meeting named something short, like a first name, was listing unrelated tasks just because the same word showed up in the task.

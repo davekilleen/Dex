@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from core.entity_engine import repair_relationship_wikilinks
 from core.paths import COMPANIES_DIR, PEOPLE_DIR
 from core.utils.entity_pages import parse_entity_page, upsert_frontmatter
 
@@ -70,9 +71,15 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
     normalize_parser = subparsers.add_parser("normalize")
     normalize_parser.add_argument("--dry-run", action="store_true")
+    wikilink_parser = subparsers.add_parser("repair-wikilinks")
+    wikilink_parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    counts = normalize(dry_run=args.dry_run)
-    label = "dry-run" if args.dry_run else "normalize"
+    if args.command == "repair-wikilinks":
+        counts = repair_relationship_wikilinks(dry_run=args.dry_run)
+        label = "repair-wikilinks-dry-run" if args.dry_run else "repair-wikilinks"
+    else:
+        counts = normalize(dry_run=args.dry_run)
+        label = "dry-run" if args.dry_run else "normalize"
     print(f"{label}: " + " ".join(f"{key}={value}" for key, value in counts.items()))
     return 0
 

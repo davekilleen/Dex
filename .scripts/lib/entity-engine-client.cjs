@@ -10,11 +10,13 @@ const { resolveDexPythonStatus } = require('./dex-python.cjs');
 const { resolveEntityPath } = require('./entity-identity.cjs');
 const {
   RELATIONSHIP_TYPES,
+  canonicalRelationshipTarget,
   fold,
   mergeFrontmatterText,
   parseEntityPage,
   readFrontmatterField,
   relationshipEdgeKey,
+  relationshipTargetFromIntent,
   renderRelationships,
   renderUpdateLog,
   replaceMachineRegion,
@@ -552,7 +554,10 @@ function materializeRelationshipIntent(operation, latest, intent) {
 
   const incoming = candidates.map(relationship => ({
     type: relationship.type,
-    target: relationship.target_ref.trim(),
+    target: relationshipTargetFromIntent(
+      relationship.target_ref,
+      relationship.target_id,
+    ),
     status: 'suggested',
     source: {
       kind: relationship.source.kind.trim(),
@@ -604,7 +609,7 @@ function normaliseEdgeKey(value) {
   if (!RELATIONSHIP_TYPES.includes(type) || !target) {
     throw new Error('relationship edge_key must be a stable edge key');
   }
-  return `${type}::${fold(target)}`;
+  return `${type}::${fold(canonicalRelationshipTarget(target))}`;
 }
 
 function materializeRelationshipActionIntent(operation, latest, intent) {

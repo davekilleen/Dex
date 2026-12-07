@@ -385,7 +385,7 @@ def test_frontmatter_relationships_project_edges_and_power_neighbors(
                 alice_id,
                 "related_to",
                 None,
-                "[[Unresolved Person]]",
+                "[[Unresolved_Person]]",
                 alice_id,
             ),
             (
@@ -408,7 +408,7 @@ def test_frontmatter_relationships_project_edges_and_power_neighbors(
         entity_vault["root"], alice_id, **_kwargs(entity_vault)
     ) == [
         {
-            "other": "[[Unresolved Person]]",
+            "other": "[[Unresolved_Person]]",
             "edge_type": "related_to",
             "direction": "out",
             "label": "related_to",
