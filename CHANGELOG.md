@@ -21,6 +21,15 @@ Claude could already be stopped from making folders in places like your SSH keys
 * **Folder names with spaces work in Google Drive.** Claude can make a folder such as `My Drive/New Folder` in your Google Drive when the name is quoted.
 * **Commands Dex can't read are stopped, not guessed.** If a command writes somewhere Dex can't work out (a loop, a variable, a wrapped command such as `sudo`, or an installer piped into a shell), Claude is asked to use a plain command instead.
 
+### Turning on Obsidian no longer fails on the settings step
+
+The last optional step of `/dex-obsidian-setup` told people to run a command that always failed, so the recommended Obsidian settings were never written.
+
+**What this fixes for you:**
+
+* **The documented command now works from your notes folder.** Follow step 5 as written and Dex writes the Obsidian settings. You do not need a workaround.
+* **The previous one-liner works too.** If you already copied the old command, that also generates the settings now.
+
 ---
 ## [1.97.37] — Calendar and Reminders can ask on your Mac even when you are in VS Code (2026-11-23)
 
