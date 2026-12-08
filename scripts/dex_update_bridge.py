@@ -5101,15 +5101,35 @@ def _recover_interrupted_split_preview(state: Mapping[str, Any]) -> dict[str, An
     }
 
 
-def _remove_unfollowed_runtime_path(path: Path) -> None:
+def _symlinked_parent_reason(vault_root: Path, relative: str) -> str | None:
+    """Return the unsafe-parent sentence when a shortcut sits above this path."""
+
+    unsafe = _unsafe_existing_parent(Path(vault_root), relative)
+    if unsafe is not None and unsafe.startswith("symlinked parent "):
+        return unsafe
+    return None
+
+
+def _remove_unfollowed_runtime_path(vault_root: Path, relative: str) -> None:
     """Delete one Dex leftover path without following a shortcut."""
 
+    if _symlinked_parent_reason(vault_root, relative) is not None:
+        return
+    path = Path(vault_root) / relative
     try:
-        if path.is_symlink():
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise BridgeError(
+            f"could not clear leftover split file {path.as_posix()}"
+        ) from error
+    try:
+        if stat.S_ISLNK(info.st_mode):
             return
-        if path.is_file():
+        if stat.S_ISREG(info.st_mode):
             path.unlink()
-        elif path.is_dir():
+        elif stat.S_ISDIR(info.st_mode):
             shutil.rmtree(path)
     except OSError as error:
         raise BridgeError(
@@ -5122,7 +5142,7 @@ def _clear_interrupted_split_runtime(vault_root: Path) -> None:
 
     root = Path(vault_root)
     for relative in _INTERRUPTED_SPLIT_RUNTIME_RELATIVES:
-        _remove_unfollowed_runtime_path(root / relative)
+        _remove_unfollowed_runtime_path(root, relative)
     state_directory = root / "System" / ".dex"
     try:
         if (
@@ -5178,12 +5198,24 @@ def _tree_blob_entries(root: Path, treeish: str) -> tuple[tuple[str, str, str], 
     return tuple(entries)
 
 
-def _unlink_worktree_leaf_unfollowed(path: Path) -> None:
-    """Delete a file or shortcut without following it. Leave real directories."""
+def _unlink_worktree_leaf_unfollowed(root: Path, relative: str) -> None:
+    """Delete a regular file. Leave shortcuts and real directories in place."""
 
+    if _symlinked_parent_reason(root, relative) is not None:
+        return
+    path = Path(root) / relative
     try:
-        if path.is_symlink() or path.is_file():
-            path.unlink()
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise BridgeError(
+            f"could not clear leftover tracked file {path.as_posix()}"
+        ) from error
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        return
+    try:
+        path.unlink()
     except OSError as error:
         raise BridgeError(
             f"could not clear leftover tracked file {path.as_posix()}"
@@ -5196,20 +5228,26 @@ def _ensure_unfollowed_parents(root: Path, relative: str) -> None:
     current = Path(root)
     for part in Path(relative).parts[:-1]:
         current = current / part
-        if current.is_symlink() or current.is_file():
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
             try:
-                current.unlink()
+                current.mkdir()
             except OSError as error:
                 raise BridgeError(
-                    f"could not replace shortcut {current.as_posix()} while restoring"
+                    f"could not recreate folder {current.as_posix()} while restoring"
                 ) from error
-        try:
-            current.mkdir(exist_ok=True)
+            continue
         except OSError as error:
             raise BridgeError(
                 f"could not recreate folder {current.as_posix()} while restoring"
             ) from error
-        if current.is_symlink() or not current.is_dir():
+        if stat.S_ISLNK(info.st_mode):
+            raise BridgeError(
+                f"shortcut {current.as_posix()} stays in place; Dex will not "
+                "follow it or write through it"
+            )
+        if not stat.S_ISDIR(info.st_mode):
             raise BridgeError(
                 f"could not recreate folder {current.as_posix()} while restoring"
             )
@@ -5223,9 +5261,18 @@ def _write_worktree_blob_unfollowed(
 ) -> None:
     """Write one restored blob without Git clean or smudge filters."""
 
+    if _symlinked_parent_reason(root, relative) is not None:
+        return
     path = Path(root) / relative
+    try:
+        if stat.S_ISLNK(path.lstat().st_mode):
+            return
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        raise BridgeError(f"could not restore {path.as_posix()}") from error
     _ensure_unfollowed_parents(root, relative)
-    _unlink_worktree_leaf_unfollowed(path)
+    _unlink_worktree_leaf_unfollowed(root, relative)
     if path.exists():
         raise BridgeError(f"could not restore {path.as_posix()} over an existing folder")
     if mode == "120000":
@@ -5280,8 +5327,10 @@ def _reset_worktree_to_commit_without_filters(root: Path, commit: str) -> None:
     _run_git(root, "read-tree", commit)
     _run_git(root, "update-ref", "-m", "Dex leftover-split undo", "HEAD", commit)
     for relative in old_tracked - new_paths:
-        _unlink_worktree_leaf_unfollowed(root / relative)
+        _unlink_worktree_leaf_unfollowed(root, relative)
     for mode, blob, relative in entries:
+        if _symlinked_parent_reason(root, relative) is not None:
+            continue
         current_mode = _git_index_mode(root / relative)
         if current_mode == mode:
             try:

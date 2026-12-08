@@ -2723,6 +2723,54 @@ def test_rollback_does_not_call_unsupported_restore(tmp_path: Path) -> None:
     assert skill.read_text(encoding="utf-8") == "user skill stays\n"
 
 
+def test_leftover_undo_does_not_follow_parent_shortcuts(tmp_path: Path) -> None:
+    """A parent shortcut must not be followed on leftover-scan undo."""
+
+    vault, _note, _skill, journal = _p2_starting_vault(tmp_path)
+    extra = vault / "00-Inbox" / "after-backup.md"
+    extra.write_text("added after the backup tag\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "commit", "--quiet", "-m", "track extra inbox file"],
+        check=True,
+    )
+    outside_inbox = tmp_path / "outside-inbox"
+    shutil.copytree(vault / "00-Inbox", outside_inbox, symlinks=True)
+    shutil.rmtree(vault / "00-Inbox")
+    (vault / "00-Inbox").symlink_to(outside_inbox)
+    far_note = outside_inbox / "keep-me.md"
+    extra = outside_inbox / "after-backup.md"
+
+    outside_backups = tmp_path / "outside-backups"
+    shutil.copytree(vault / "System" / "backups", outside_backups, symlinks=True)
+    shutil.rmtree(vault / "System" / "backups")
+    (vault / "System" / "backups").symlink_to(outside_backups)
+    far_snapshot = outside_backups / "pre-split"
+    live_backups = vault / "System" / "backups"
+    live_inbox = vault / "00-Inbox"
+
+    class RefusingRestore:
+        def restore_topology_migration(self, root: Path) -> dict[str, object]:
+            raise RuntimeError(
+                "topology migration refused: unsupported migrator mode --restore"
+            )
+
+    result = bridge._rollback_incomplete_update(
+        vault,
+        RefusingRestore(),  # type: ignore[arg-type]
+        output_fn=lambda _message: None,
+    )
+
+    assert result["rolled_back_to"] == "backup-before-dex-update-20261207-120000"
+    assert not journal.exists()
+    assert live_backups.is_symlink()
+    assert far_snapshot.is_dir()
+    assert (far_snapshot / "CLAUDE.md").read_text(encoding="utf-8") == "p1 snapshot\n"
+    assert live_inbox.is_symlink()
+    assert far_note.read_text(encoding="utf-8") == "keep me\n"
+    assert extra.read_text(encoding="utf-8") == "added after the backup tag\n"
+
+
 def test_declining_p2_starting_recovery_changes_nothing(tmp_path: Path) -> None:
     vault, note, skill, journal = _p2_starting_vault(tmp_path)
     service = _Service()

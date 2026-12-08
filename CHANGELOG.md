@@ -52,6 +52,11 @@ is the normal shape of a real notes folder.
   preview. Notes, skills, hooks, and shortcuts are not changed by the undo.
   The rescue does this itself — it does not ask the old 1.81.16 converter
   to undo, because that converter cannot.
+* **That leftover undo does not follow a parent shortcut.** If `System/backups`
+  or `00-Inbox` is a shortcut to a folder outside the notes folder, Dex
+  leaves the shortcut and the files on the other side of it alone. It does
+  not delete or replace them while clearing leftover scan files or
+  returning to the backup.
 * **Skill shortcuts stay through the v1.81.16 update hop.** If a skill folder
   is a shortcut to a folder you keep outside the notes folder, the split
   already left it in place. The next step — installing v1.81.16 — now
