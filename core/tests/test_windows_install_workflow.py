@@ -199,6 +199,8 @@ def test_journey_script_covers_store_stub_spaced_path_and_both_ostypes() -> None
     assert "run_install_sh cygwin" in source
     assert "run_install_sh msys" in source
     assert "run-windows-lifecycle-journey.py" in source
+    assert "run_lifecycle_journey" in source
+    assert ".venv/Scripts/python.exe" in source
     assert "install-ps1-negative" in source
     assert "beginner-helpers" in source
     assert "pwsh -NoProfile -NonInteractive -File ./install.ps1" in source

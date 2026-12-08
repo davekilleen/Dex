@@ -245,6 +245,24 @@ run_beginner_helpers() {
     '
 }
 
+run_lifecycle_journey() {
+  # After install.sh the notes folder has its own Python. Lifecycle
+  # operations must use that interpreter, not the runner's system Python.
+  local dest_win="$1"
+  local dest_unix="$2"
+  local vault_python
+  if [ -f "$dest_unix/.venv/Scripts/python.exe" ]; then
+    vault_python="$dest_unix/.venv/Scripts/python.exe"
+  elif [ -f "$dest_unix/.venv/bin/python" ]; then
+    vault_python="$dest_unix/.venv/bin/python"
+  else
+    echo "install.sh did not create a notes-folder Python at $dest_unix/.venv" >&2
+    exit 1
+  fi
+  PYTHONPATH="$GITHUB_WORKSPACE" \
+    "$vault_python" "$GITHUB_WORKSPACE/scripts/run-windows-lifecycle-journey.py" --vault-root "$dest_win"
+}
+
 run_install_ps1_negative() {
   local dest_win dest_unix before_file output status
   dest_win="$(windows_vault_path install-ps1)"
@@ -314,8 +332,7 @@ case "$cmd" in
     echo "OSTYPE_OVERRIDE=msys native_OSTYPE=${OSTYPE:-unset}"
     run_install_sh msys
     ensure_generated_catalog "$DEST_WIN"
-    PYTHONPATH="$GITHUB_WORKSPACE" \
-      python "$GITHUB_WORKSPACE/scripts/run-windows-lifecycle-journey.py" --vault-root "$DEST_WIN"
+    run_lifecycle_journey "$DEST_WIN" "$DEST_UNIX"
     ;;
   install-ps1-negative)
     run_install_ps1_negative

@@ -47,7 +47,7 @@ from core.lifecycle.engine import (
     rewind_adoption,
 )
 from core.lifecycle.filesystem import bounded_read
-from core.lifecycle.inventory import build_inventory
+from core.lifecycle.inventory import build_inventory, truncated_by_entry_bound
 from core.lifecycle.ledger import project_state
 from core.lifecycle.model import AdoptionState
 from core.lifecycle.plan import build_adoption_plan
@@ -1198,7 +1198,7 @@ def _compact_inventory_document(inventory: object) -> dict[str, object]:
 
 
 def _refuse_incomplete_inventory(inventory: object) -> None:
-    if getattr(inventory, "complete", False):
+    if not truncated_by_entry_bound(inventory):
         return
     raise PlanRejected(_incomplete_inventory_message(inventory))
 

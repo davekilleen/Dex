@@ -90,7 +90,9 @@ is the normal shape of a real notes folder.
 * **A huge notes folder cannot silently produce a partial update plan.**
   Dex lists enough files to finish a vault with well over a hundred
   thousand notes. If it still cannot finish the list, it refuses to apply
-  rather than asking you to approve an incomplete plan.
+  rather than asking you to approve an incomplete plan. A notes folder
+  whose folder map Dex cannot read is still allowed to apply a finished
+  file list — only a truncated list is blocked.
 * **A downloaded rescue file cannot pretend to be inside Dex.** Saving the
   rescue as `scripts/dex_update_bridge.py` next to a fake Git folder does
   not make Dex treat that folder as the Dex checkout. Only a real Dex

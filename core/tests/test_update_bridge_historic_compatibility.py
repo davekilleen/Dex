@@ -2355,6 +2355,7 @@ def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
     ).stdout
     patched_service = bridge._patch_foundation_service(foundation_service)
     assert b"so Dex will not apply an update from a partial list" in patched_service
+    assert b"filesystem inventory reached its configured entry bound" in patched_service
     assert b"vault_file_entries_omitted" in patched_service
 
     plan = apply_update.UpdatePlan(

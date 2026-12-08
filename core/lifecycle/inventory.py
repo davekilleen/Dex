@@ -32,6 +32,7 @@ from core.lifecycle.model import ReleaseCatalog
 from core.lifecycle.secrets import assert_no_denied_metadata, redact_document
 from core.path_safety import unsafe_existing_parent
 
+ENTRY_BOUND_ERROR = "filesystem inventory reached its configured entry bound"
 FOLDER_MAP_PATH = "System/folder-paths.yaml"
 MAX_FOLDER_MAP_BYTES = 256 * 1024
 FOLDER_KEY = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -191,6 +192,12 @@ class InventoryReport:
         ).encode("utf-8")
         redacted["inventory_sha256"] = hashlib.sha256(encoded).hexdigest()
         return redacted
+
+
+def truncated_by_entry_bound(report: object) -> bool:
+    """True when the walker stopped because it hit the file-list ceiling."""
+
+    return any(ENTRY_BOUND_ERROR in str(item) for item in getattr(report, "errors", ()))
 
 
 def load_folder_map(vault_root: Path) -> FolderMap:
@@ -379,7 +386,7 @@ def build_inventory(
     if machine.case_collisions:
         errors.append("case-fold path collisions make filesystem identity ambiguous")
     if walked.truncated:
-        errors.append("filesystem inventory reached its configured entry bound")
+        errors.append(ENTRY_BOUND_ERROR)
     unknown_paths = tuple(entry.actual_path for entry in entries if entry.ownership_class is None)
     unproven = tuple(entry.actual_path for entry in entries if entry.release_state == "unknown")
     customization_report = detect_customizations(tuple(entries))

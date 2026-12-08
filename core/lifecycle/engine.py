@@ -26,7 +26,7 @@ from core.lifecycle.conflict import (
     canonical_conflict_resolution_preview_bytes,
     sidecar_path,
 )
-from core.lifecycle.inventory import build_inventory
+from core.lifecycle.inventory import build_inventory, truncated_by_entry_bound
 from core.lifecycle.model import FULL_COMMIT, HEX_SHA256, ITEM_ID, SEMVER, ReleaseCatalog
 from core.lifecycle.plan import (
     PLAN_VERSION,
@@ -1256,7 +1256,7 @@ def execute_adoption(
         root,
         catalog=_catalog_inventory_scope(current_catalog, requested),
     )
-    if not current_inventory.complete:
+    if truncated_by_entry_bound(current_inventory):
         detail = "; ".join(current_inventory.errors) or (
             "the filesystem inventory is incomplete"
         )

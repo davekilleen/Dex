@@ -249,6 +249,21 @@ def test_truncated_inventory_is_incomplete_and_not_applyable(tmp_path: Path) -> 
         _refuse_incomplete_inventory(report)
 
 
+def test_unknown_folder_map_does_not_block_apply(tmp_path: Path) -> None:
+    from core.lifecycle.service import _refuse_incomplete_inventory
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    write_file(vault, "System/folder-paths.yaml", b"projects: [not-a-flat-path]\n")
+    write_file(vault, "04-Projects/note.md", b"note\n")
+    write_manifest(vault, [])
+    report = build_inventory(vault)
+    assert report.complete is False
+    assert report.folder_map.state == "UNKNOWN"
+    assert not any("entry bound" in error for error in report.errors)
+    _refuse_incomplete_inventory(report)
+
+
 def test_compact_inventory_omits_vault_note_files() -> None:
     from core.lifecycle.service import _compact_inventory_document
 

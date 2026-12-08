@@ -133,7 +133,10 @@ _FOUNDATION_INVENTORY_RETURN_NEEDLE = (
 )
 _FOUNDATION_INVENTORY_RETURN_PATCH = (
     "    _catalog, inventory, plan = _inventory_and_plan_models(vault_root)\n"
-    "    if not inventory.complete:\n"
+    "    if any(\n"
+    "        \"filesystem inventory reached its configured entry bound\" in str(item)\n"
+    "        for item in inventory.errors\n"
+    "    ):\n"
     "        detail = \"; \".join(str(item) for item in inventory.errors) or (\n"
     "            \"the filesystem inventory is incomplete\"\n"
     "        )\n"
@@ -167,7 +170,10 @@ _FOUNDATION_DELIVERED_PREVIEW_NEEDLE = (
 _FOUNDATION_DELIVERED_PREVIEW_PATCH = (
     "    previous_commit = apply_update.validated_release_apply_context(root, release)\n"
     "    inventory = build_inventory(root)\n"
-    "    if not inventory.complete:\n"
+    "    if any(\n"
+    "        \"filesystem inventory reached its configured entry bound\" in str(item)\n"
+    "        for item in inventory.errors\n"
+    "    ):\n"
     "        detail = \"; \".join(str(item) for item in inventory.errors) or (\n"
     "            \"the filesystem inventory is incomplete\"\n"
     "        )\n"
