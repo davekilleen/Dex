@@ -58,6 +58,14 @@ is the normal shape of a real notes folder.
   skips Dex files that sit under that shortcut, lists them as kept, and
   never writes through the shortcut. A run that already finished the split
   continues at that update preview and does not run the split again.
+* **Your customised files stay through that same hop.** Dex only overwrites a
+  file when it still matches the closest known Dex copy byte for byte.
+  Anything you changed — skills, hooks such as session-start, settings,
+  `.gitignore` — is kept. Dex's new version is saved beside it as a
+  `.dex-new` file, or merged when that is safe. Skills under
+  `.agents/skills` and other user skill folders are never deleted. The
+  preview lists how many files will be overwritten, deleted, or kept with
+  a new version beside them, and names every path, before you type APPLY.
 * **Checking which Dex copy you have cannot run commands from the notes
   folder.** The rescue hashes files as they sit on disk, the same way a
   checkup does, before you type APPLY. The backup after APPLY saves files

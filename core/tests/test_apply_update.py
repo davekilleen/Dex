@@ -1893,11 +1893,15 @@ def test_update_plan_keeps_user_hook_occupying_a_new_dex_path(
 
     plan = apply_update.build_update_plan(vault, release)
 
-    relatives = {entry.relative for entry in plan.entries}
+    relatives = {entry.relative: entry.content for entry in plan.entries}
     assert relative not in relatives
+    sidecar = f"{relative}.dex-new"
+    assert sidecar in relatives
+    assert relatives[sidecar] == b"module.exports = { dex: true };\n"
     assert relative in plan.kept
     reasons = dict(plan.kept_reasons)
     assert "not in the installed Dex release" in reasons[relative]
+    assert sidecar in reasons[relative]
 
 
 def test_update_plan_keeps_shipped_file_under_user_symlink_parent(
@@ -1950,6 +1954,60 @@ def test_update_plan_does_not_replace_or_delete_user_skill_outside_the_release(
     assert worktree.relative_to(vault).as_posix() not in relatives
     assert extra.read_bytes() == b"# keep this skill\n"
     assert worktree.read_bytes() == b"must stay\n"
+
+
+def test_update_plan_does_not_prune_user_agents_skills(
+    split_release_fixture: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    vault = split_release_fixture["vault"]
+    brain = split_release_fixture["brain"]
+    release = split_release_fixture["release"]
+    old_commit = split_release_fixture["old"][2]
+    relative = ".agents/skills/anthropic-xlsx/SKILL.md"
+    content = b"# user anthropic skill\n"
+    work = tmp_path / "installed-edit"
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(release),
+            "worktree",
+            "add",
+            "--detach",
+            str(work),
+            old_commit,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    _write(work, relative, content)
+    _refresh_manifest(work)
+    _git(work, "add", "-A")
+    _git(work, "commit", "--quiet", "-m", "user agents skill in installed tree")
+    installed = _git(work, "rev-parse", "HEAD")
+    subprocess.run(
+        [
+            "git",
+            f"--git-dir={brain}",
+            "fetch",
+            "--quiet",
+            str(release),
+            f"+{installed}:refs/dex/installed",
+        ],
+        check=True,
+    )
+    _write(vault, relative, content)
+    verified = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, verified)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert relative not in relatives
+    assert relative in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "not deleted" in reasons[relative]
+    assert (vault / relative).read_bytes() == content
 
 
 def test_update_plan_does_not_recreate_deleted_brain_files(

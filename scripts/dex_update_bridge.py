@@ -94,6 +94,13 @@ _SETTINGS_MERGE_RELATIVES = frozenset(
         ".claude/settings.json",
     }
 )
+_DEX_NEW_SUFFIX = ".dex-new"
+_USER_CONTENT_KEEP_PREFIXES = (
+    ".agents/skills/",
+    ".claude/skills/",
+    ".claude/hooks/",
+    ".claude/worktrees/",
+)
 _APPLY_UPDATE_RELATIVE = "core/update/apply_update.py"
 _FOUNDATION_PREVIOUS_NEEDLE = (
     "    previous_entries = _tree_entries(root, release.brain_git, installed)\n"
@@ -151,7 +158,7 @@ _FOUNDATION_KEEP_PATCH = (
     "                previous_entry is None\n"
     "                and target.exists()\n"
     "                and entry.path.startswith(\n"
-    "                    (\".claude/skills/\", \".claude/hooks/\", \".claude/worktrees/\")\n"
+    "                    (\".agents/skills/\", \".claude/skills/\", \".claude/hooks/\", \".claude/worktrees/\")\n"
     "                )\n"
     "            ):\n"
     "                kept.append(entry.path)\n"
@@ -753,6 +760,22 @@ class HistoricFileClass:
 
     relative: str
     status: str
+
+
+@dataclass(frozen=True)
+class DeliveryHonourReport:
+    """What the delivered-release plan will actually overwrite, delete, keep, or merge."""
+
+    pin_version: str
+    pin_tag: str
+    deletes: tuple[str, ...]
+    overwrites: tuple[str, ...]
+    new_files: tuple[str, ...]
+    kept_with_new: tuple[tuple[str, str], ...]
+    kept_without_sidecar: tuple[str, ...]
+    kept_not_deleted: tuple[str, ...]
+    merged: tuple[str, ...]
+    skipped_missing: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -1903,6 +1926,103 @@ def _historic_release_paths(vault_root: Path, pin: HistoricReleasePin) -> tuple[
     return tuple(item for item in raw.split("\0") if item)
 
 
+_historic_blob_maps: dict[str, dict[str, str]] = {}
+
+
+def _historic_blob_map(vault_root: Path, pin: HistoricReleasePin) -> dict[str, str]:
+    """Map every path in one closed historic Dex tree to its blob id."""
+
+    cached = _historic_blob_maps.get(pin.commit)
+    if cached is not None:
+        return cached
+    object_root = _historic_object_root(Path(vault_root), pin)
+    if object_root is None:
+        return {}
+    try:
+        raw = _run_git(
+            object_root,
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            pin.commit,
+        )
+    except BridgeError:
+        return {}
+    mapping: dict[str, str] = {}
+    for record in raw.split("\0"):
+        if not record:
+            continue
+        try:
+            metadata, relative = record.split("\t", 1)
+            raw_mode, object_type, object_id = metadata.split(" ")
+        except ValueError:
+            continue
+        if object_type != "blob" or raw_mode not in {"100644", "100755"}:
+            continue
+        mapping[relative] = object_id
+    _historic_blob_maps[pin.commit] = mapping
+    return mapping
+
+
+def _closest_historic_release(vault_root: Path) -> HistoricReleasePin | None:
+    """Identify the closest known Dex even after a completed split.
+
+    Topology authorization returns None when the split migrator is still on
+    disk. Delivery still needs the official historic tree so customised files
+    are compared against what Dex actually shipped, not against the converted
+    notes-folder history.
+    """
+
+    authorization = _legacy_topology_authorization(vault_root)
+    if (
+        authorization is not None
+        and isinstance(authorization.release, HistoricReleasePin)
+        and authorization.release.commit in _PRE_V1201_MANIFESTLESS_BY_COMMIT
+    ):
+        return authorization.release
+    return _historic_release_from_working_tree(vault_root)
+
+
+def _historic_release_from_working_tree(vault_root: Path) -> HistoricReleasePin | None:
+    """Score package.json and Dex-owned files without requiring the migrator to be absent."""
+
+    root = Path(vault_root)
+    package = root / _PACKAGE_RELATIVE
+    if package.is_symlink() or not package.is_file():
+        return None
+    best_score: HistoricMatchScore | None = None
+    named: HistoricReleasePin | None = None
+    for release in reversed(PRE_V1201_MANIFESTLESS_RELEASES):
+        identity = _package_identity(root, release)
+        if identity is None:
+            continue
+        if named is None:
+            named = release
+        if identity == "exact":
+            score = _score_historic_core_files(root, release)
+            if score is None or (
+                score.missing == 0
+                and score.different == 0
+                and score.matched == score.checked
+            ):
+                return release
+        score = _score_historic_core_files(root, release)
+        if score is None:
+            continue
+        if score.missing == 0 and score.different == 0 and score.matched == score.checked:
+            return release
+        if score.is_strong() and (
+            best_score is None
+            or (score.matched, score.ratio, score.checked)
+            > (best_score.matched, best_score.ratio, best_score.checked)
+        ):
+            best_score = score
+    if best_score is not None:
+        return _PRE_V1201_MANIFESTLESS_BY_COMMIT[best_score.pin_commit]
+    return named
+
+
 def _historic_core_blobs(object_root: Path, pin: HistoricReleasePin) -> tuple[tuple[str, str], ...]:
     raw = _run_git(
         object_root,
@@ -2206,15 +2326,44 @@ def _emit_customisation_register(
     output_fn: Callable[[str], None],
     *,
     write_paths: tuple[str, ...] | None = None,
+    honour_report: DeliveryHonourReport | None = None,
 ) -> None:
     """Show the closest-release score and what happens to each Dex-owned file."""
 
-    if authorization is None or not isinstance(authorization.release, HistoricReleasePin):
+    pin: HistoricReleasePin | None = None
+    if authorization is not None and isinstance(authorization.release, HistoricReleasePin):
+        pin = authorization.release
+        score = authorization.match_score or _score_historic_core_files(vault_root, pin)
+        if score is not None:
+            output_fn("Closest known Dex: " + score.format() + ".")
+    elif honour_report is not None:
+        output_fn(
+            "Closest known Dex: "
+            + honour_report.pin_version
+            + " ("
+            + honour_report.pin_tag
+            + ")."
+        )
+    if honour_report is not None:
+        if (
+            pin is not None
+            and authorization is not None
+            and authorization.package_digest is None
+        ):
+            diff = _package_json_diff(vault_root, pin)
+            if diff:
+                output_fn(
+                    "Your package.json still names Dex "
+                    + pin.version
+                    + " but has local additions. Those additions stay. "
+                    "The difference from the Dex "
+                    + pin.version
+                    + " file is:"
+                )
+                output_fn(diff)
         return
-    pin = authorization.release
-    score = authorization.match_score or _score_historic_core_files(vault_root, pin)
-    if score is not None:
-        output_fn("Closest known Dex: " + score.format() + ".")
+    if pin is None:
+        return
     classes = _classify_historic_files(vault_root, pin)
     by_status: dict[str, list[str]] = {
         "untouched": [],
@@ -2596,53 +2745,282 @@ def _compose_settings_json(
         raise composition_error(f"customised {relative} could not be merged") from error
 
 
+def _user_content_keep_path(relative: str) -> bool:
+    return relative.startswith(_USER_CONTENT_KEEP_PREFIXES)
+
+
+def _dex_new_plan_entry(
+    entry: Any,
+    vault_root: Path,
+    contract: Any,
+) -> Any | None:
+    """Return a sidecar write of Dex's new bytes, or None when that write is refused."""
+
+    sidecar = f"{entry.relative}{_DEX_NEW_SUFFIX}"
+    candidate = Path(sidecar)
+    if (
+        not sidecar
+        or candidate.is_absolute()
+        or candidate.as_posix() != sidecar
+        or any(part in {"", ".", ".."} for part in candidate.parts)
+    ):
+        return None
+    root = Path(vault_root)
+    target = root / sidecar
+    if target.exists() or target.is_symlink():
+        return None
+    unsafe = _unsafe_existing_parent(root, sidecar)
+    if unsafe is not None:
+        return None
+    try:
+        verdict = contract.update_write_verdict(sidecar, exists=False)
+    except Exception:
+        return None
+    if not getattr(verdict, "allowed", False):
+        return None
+    try:
+        return replace(entry, relative=sidecar, expected_absent=True)
+    except TypeError:
+        return replace(entry, relative=sidecar)
+
+
+def _keep_with_new_version(
+    entry: Any,
+    vault_root: Path,
+    contract: Any,
+    planned: list[Any],
+    kept: list[str],
+    kept_reasons: list[tuple[str, str]],
+    reason: str,
+) -> None:
+    sidecar_entry = None
+    if entry.content is not None:
+        sidecar_entry = _dex_new_plan_entry(entry, vault_root, contract)
+        if sidecar_entry is not None:
+            planned.append(sidecar_entry)
+    kept.append(entry.relative)
+    kept_reasons.append(
+        (
+            entry.relative,
+            reason
+            + (
+                f"; new version at {sidecar_entry.relative}"
+                if sidecar_entry is not None
+                else ""
+            ),
+        )
+    )
+
+
+def _honour_report_from_plan(
+    plan: Any,
+    vault_root: Path,
+    pin: HistoricReleasePin,
+) -> DeliveryHonourReport:
+    root = Path(vault_root)
+    deletes: list[str] = []
+    overwrites: list[str] = []
+    new_files: list[str] = []
+    merged: list[str] = []
+    kept_with_new: list[tuple[str, str]] = []
+    kept_without_sidecar: list[str] = []
+    kept_not_deleted: list[str] = []
+    skipped_missing: list[str] = []
+    sidecars = {
+        entry.relative: entry
+        for entry in plan.entries
+        if entry.relative.endswith(_DEX_NEW_SUFFIX) and entry.content is not None
+    }
+    live_writes = [
+        entry
+        for entry in plan.entries
+        if not entry.relative.endswith(_DEX_NEW_SUFFIX)
+    ]
+    for entry in live_writes:
+        if entry.content is None:
+            deletes.append(entry.relative)
+            continue
+        if entry.relative in _SETTINGS_MERGE_RELATIVES:
+            merged.append(entry.relative)
+            continue
+        target = root / entry.relative
+        if target.is_symlink():
+            continue
+        if target.is_file():
+            overwrites.append(entry.relative)
+        else:
+            new_files.append(entry.relative)
+    for relative, reason in getattr(plan, "kept_reasons", ()):
+        if "missing from the live install" in reason:
+            skipped_missing.append(relative)
+            continue
+        sidecar = f"{relative}{_DEX_NEW_SUFFIX}"
+        if sidecar in sidecars or "; new version at " in reason:
+            kept_with_new.append((relative, sidecar))
+        elif "not deleted" in reason:
+            kept_not_deleted.append(relative)
+        elif "customised" in reason or "not in the closest known Dex" in reason:
+            kept_without_sidecar.append(relative)
+    return DeliveryHonourReport(
+        pin.version,
+        pin.tag,
+        tuple(deletes),
+        tuple(overwrites),
+        tuple(new_files),
+        tuple(kept_with_new),
+        tuple(kept_without_sidecar),
+        tuple(kept_not_deleted),
+        tuple(merged),
+        tuple(skipped_missing),
+    )
+
+
+def _emit_delivery_honour_report(
+    report: DeliveryHonourReport | None,
+    output_fn: Callable[[str], None],
+) -> None:
+    if report is None:
+        return
+    output_fn(
+        "This update was compared against Dex "
+        + report.pin_version
+        + " ("
+        + report.pin_tag
+        + ")."
+    )
+    _emit_file_group(
+        f"This update will overwrite {len(report.overwrites)} files that still match that Dex:",
+        report.overwrites,
+        output_fn,
+    )
+    if report.new_files:
+        output_fn(
+            f"This update will add {len(report.new_files)} new Dex files."
+        )
+    _emit_file_group(
+        f"This update will delete {len(report.deletes)} Dex files that the new Dex no longer ships:",
+        report.deletes,
+        output_fn,
+    )
+    _emit_file_group(
+        "Files you customised — kept, with Dex's new version saved beside them as .dex-new"
+        f" ({len(report.kept_with_new)}):",
+        tuple(f"{live} → {sidecar}" for live, sidecar in report.kept_with_new),
+        output_fn,
+    )
+    if report.kept_without_sidecar:
+        _emit_file_group(
+            "Files you customised — kept (Dex's new version could not be saved beside them)"
+            f" ({len(report.kept_without_sidecar)}):",
+            report.kept_without_sidecar,
+            output_fn,
+        )
+    if report.kept_not_deleted:
+        _emit_file_group(
+            "Files this update will not delete (your skills, or files the old Dex did not ship)"
+            f" ({len(report.kept_not_deleted)}):",
+            report.kept_not_deleted,
+            output_fn,
+        )
+    if report.merged:
+        _emit_file_group(
+            f"Settings files Dex will merge so your additions survive ({len(report.merged)}):",
+            report.merged,
+            output_fn,
+        )
+
+
 def _filter_customised_delivery_plan(
     plan: Any,
     vault_root: Path,
     pin: HistoricReleasePin,
     update_plan_type: type,
+    *,
+    contract: Any | None = None,
 ) -> Any:
-    """Keep customised files, skip missing files, and patch the next planner."""
+    """Keep customised files, skip missing files, and patch the next planner.
 
-    classes = _classify_historic_files(vault_root, pin)
-    keep = {item.relative for item in classes if item.status == "customised"}
+    Overwrite only files that still match the official historic release.
+    Never delete user skill folders or files that release did not ship.
+    Customised files stay in place; Dex's new bytes are written beside them
+    as ``.dex-new`` when the ownership contract allows it.
+    """
+
+    if contract is None:
+        from core import portable_contract as contract
+    root = Path(vault_root)
+    historic_blobs = _historic_blob_map(root, pin)
+    classes = _classify_historic_files(root, pin)
     skip_missing = {item.relative for item in classes if item.status == "missing"}
+    skip: set[str] = set()
     planned: list[Any] = []
     kept = list(getattr(plan, "kept", ()))
     kept_reasons = list(getattr(plan, "kept_reasons", ()))
-    replaced = [
-        relative for relative in getattr(plan, "replaced", ()) if relative not in keep and relative not in skip_missing
-    ]
-    seeded = [
-        relative for relative in getattr(plan, "seeded", ()) if relative not in keep and relative not in skip_missing
-    ]
-    regenerated = [
-        relative
-        for relative in getattr(plan, "regenerated", ())
-        if relative not in keep and relative not in skip_missing
-    ]
     for entry in plan.entries:
         relative = entry.relative
         if relative in skip_missing and entry.content is not None:
             kept.append(relative)
             kept_reasons.append((relative, "missing from the live install; not recreated"))
-            continue
-        if relative in keep:
-            kept.append(relative)
-            kept_reasons.append((relative, "customised relative to the closest known Dex"))
+            skip.add(relative)
             continue
         if relative == _APPLY_UPDATE_RELATIVE and entry.content is not None:
             planned.append(
                 replace(entry, content=_patch_foundation_apply_update(entry.content))
             )
             continue
-        planned.append(entry)
+        unsafe = _unsafe_existing_parent(root, relative)
+        if unsafe is not None and unsafe.startswith("symlinked parent "):
+            planned.append(entry)
+            continue
+        target = root / relative
+        if entry.content is None:
+            if _user_content_keep_path(relative) or relative not in historic_blobs:
+                kept.append(relative)
+                kept_reasons.append(
+                    (
+                        relative,
+                        "user skill or file the closest known Dex did not ship; not deleted",
+                    )
+                )
+                skip.add(relative)
+                continue
+            planned.append(entry)
+            continue
+        if relative in _SETTINGS_MERGE_RELATIVES:
+            planned.append(entry)
+            continue
+        if target.is_symlink():
+            planned.append(entry)
+            continue
+        if not target.exists():
+            planned.append(entry)
+            continue
+        if not target.is_file():
+            planned.append(entry)
+            continue
+        historic_id = historic_blobs.get(relative)
+        live_id = _working_blob_id(root, relative)
+        if historic_id is not None and live_id == historic_id:
+            planned.append(entry)
+            continue
+        reason = (
+            "customised relative to the closest known Dex"
+            if historic_id is not None
+            else "not in the closest known Dex; left in place"
+        )
+        _keep_with_new_version(
+            entry, root, contract, planned, kept, kept_reasons, reason
+        )
+        skip.add(relative)
+    def remaining(items: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(item for item in items if item not in skip)
+
     return update_plan_type(
         tuple(planned),
-        tuple(replaced),
-        tuple(seeded),
-        tuple(regenerated),
-        plan.pruned,
+        remaining(getattr(plan, "replaced", ())),
+        remaining(getattr(plan, "seeded", ())),
+        remaining(getattr(plan, "regenerated", ())),
+        remaining(getattr(plan, "pruned", ())),
         tuple(kept),
         tuple(kept_reasons),
         plan.untouched,
@@ -3261,6 +3639,7 @@ class _FoundationLifecycleService:
         self._apply_update = apply_update
         self._source = Path(source).resolve()
         self.symlinked_parent_keeps: tuple[tuple[str, str], ...] = ()
+        self.delivery_honour_report: DeliveryHonourReport | None = None
         self._migrator = self._source / _TOPOLOGY_MIGRATOR_RELATIVE
         engine_relative = getattr(engine, "TOPOLOGY_MIGRATOR_RELATIVE", None)
         if not isinstance(engine_relative, Path) or engine_relative != _TOPOLOGY_MIGRATOR_RELATIVE:
@@ -3832,16 +4211,15 @@ class _FoundationLifecycleService:
                     raise
 
         def compose_package(foundation: bytes, vault_root: Path) -> bytes:
-            authorization = _legacy_topology_authorization(vault_root)
-            if (
-                authorization is None
-                or not isinstance(authorization.release, HistoricReleasePin)
-                or authorization.release.commit not in _PRE_V1201_MANIFESTLESS_BY_COMMIT
-            ):
+            pin = _closest_historic_release(vault_root)
+            if pin is None or pin.commit not in _PRE_V1201_MANIFESTLESS_BY_COMMIT:
                 return foundation
-            if authorization.package_digest is not None:
+            identity = _package_identity(Path(vault_root), pin)
+            if identity == "exact":
                 return foundation
-            historic = _historic_package_bytes(vault_root, authorization.release)
+            if identity is None:
+                return foundation
+            historic = _historic_package_bytes(vault_root, pin)
             user_path = Path(vault_root) / _PACKAGE_RELATIVE
             if historic is None or user_path.is_symlink() or not user_path.is_file():
                 raise composition_error("customised package.json could not be compared")
@@ -3852,17 +4230,13 @@ class _FoundationLifecycleService:
 
         def compose_settings(relative: str) -> Callable[[bytes, Path], bytes]:
             def composer(foundation: bytes, vault_root: Path) -> bytes:
-                authorization = _legacy_topology_authorization(vault_root)
-                if (
-                    authorization is None
-                    or not isinstance(authorization.release, HistoricReleasePin)
-                    or authorization.release.commit not in _PRE_V1201_MANIFESTLESS_BY_COMMIT
-                ):
+                pin = _closest_historic_release(vault_root)
+                if pin is None or pin.commit not in _PRE_V1201_MANIFESTLESS_BY_COMMIT:
                     return foundation
                 return _compose_settings_json(
                     foundation,
                     vault_root,
-                    authorization.release,
+                    pin,
                     relative,
                     composition_error,
                 )
@@ -3871,17 +4245,17 @@ class _FoundationLifecycleService:
 
         def wrapped_build_plan(vault_root: Path, release: Any) -> Any:
             plan = original_build_plan(vault_root, release)
-            authorization = _legacy_topology_authorization(vault_root)
-            if (
-                authorization is not None
-                and isinstance(authorization.release, HistoricReleasePin)
-                and authorization.release.commit in _PRE_V1201_MANIFESTLESS_BY_COMMIT
-            ):
+            pin = _closest_historic_release(vault_root)
+            if pin is not None and pin.commit in _PRE_V1201_MANIFESTLESS_BY_COMMIT:
                 plan = _filter_customised_delivery_plan(
                     plan,
                     Path(vault_root),
-                    authorization.release,
+                    pin,
                     type(plan),
+                    contract=getattr(self._apply_update, "portable_contract", None),
+                )
+                self.delivery_honour_report = _honour_report_from_plan(
+                    plan, Path(vault_root), pin
                 )
             plan = _filter_symlinked_parent_delivery_plan(
                 plan,
@@ -3893,6 +4267,10 @@ class _FoundationLifecycleService:
                 for relative, reason in getattr(plan, "kept_reasons", ())
                 if "symlinked parent " in reason
             )
+            if pin is not None and self.delivery_honour_report is not None:
+                self.delivery_honour_report = _honour_report_from_plan(
+                    plan, Path(vault_root), pin
+                )
             return plan
 
         self._apply_update._tree_entries = legacy_tree_entries
@@ -5184,6 +5562,11 @@ def run_bridge(
         authorization if authorization is not None else _legacy_topology_authorization(root),
         output_fn,
         write_paths=_preview_write_paths(release_preview),
+        honour_report=getattr(service, "delivery_honour_report", None),
+    )
+    _emit_delivery_honour_report(
+        getattr(service, "delivery_honour_report", None),
+        output_fn,
     )
     _emit_symlinked_parent_keeps(service, output_fn)
     release_preview, release_token = _approved_preview(

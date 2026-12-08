@@ -2352,11 +2352,14 @@ def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
         plan, vault, pin, apply_update.UpdatePlan
     )
     relatives = {entry.relative: entry.content for entry in filtered.entries}
-    assert edited[0].relative_to(vault).as_posix() not in relatives
+    edited_relative = edited[0].relative_to(vault).as_posix()
+    assert edited_relative not in relatives
+    assert f"{edited_relative}.dex-new" in relatives
+    assert relatives[f"{edited_relative}.dex-new"] == b"new-core\n"
     assert missing[0].relative_to(vault).as_posix() not in relatives
     assert relatives["core/brand-new.py"] == b"NEW = True\n"
     assert relatives[bridge._APPLY_UPDATE_RELATIVE] == patched
-    assert edited[0].relative_to(vault).as_posix() in filtered.kept
+    assert edited_relative in filtered.kept
     assert missing[0].relative_to(vault).as_posix() in filtered.kept
     assert hook.read_text(encoding="utf-8") == "module.exports = { keep: true };\n"
     _assert_user_files_unchanged(vault, payload)
@@ -2394,6 +2397,109 @@ def test_filter_keeps_shipped_file_under_symlinked_parent(tmp_path: Path) -> Non
     assert "symlinked parent" in reasons[relative]
     assert parent.is_symlink()
     assert skill.read_text(encoding="utf-8") == "user product skill\n"
+
+
+def test_filter_honours_customised_vault_and_lists_every_write(
+    tmp_path: Path,
+) -> None:
+    """Deletes and overwrites follow the official historic tree, not the live Git history."""
+
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault = _historic_checkout(tmp_path, pin)
+    agents = vault / ".agents" / "skills" / "anthropic-xlsx" / "SKILL.md"
+    agents.parent.mkdir(parents=True)
+    agents.write_text("# user anthropic skill\n", encoding="utf-8")
+    extra_skill = vault / ".claude" / "skills" / "user-keep" / "SKILL.md"
+    extra_skill.parent.mkdir(parents=True, exist_ok=True)
+    extra_skill.write_text("# user skill\n", encoding="utf-8")
+    hook = vault / ".claude" / "hooks" / "session-start.sh"
+    original_hook = hook.read_bytes()
+    hook.write_bytes(original_hook + b"\n# user cron\n")
+    gitignore = vault / ".gitignore"
+    gitignore.write_bytes(gitignore.read_bytes() + b"\n# user ignore\n")
+    untouched = vault / ".claude" / "hooks" / "session-end.sh"
+    untouched_bytes = untouched.read_bytes()
+    occupying = vault / ".claude" / "hooks" / "user-keep.cjs"
+    occupying.write_text("module.exports = { keep: true };\n", encoding="utf-8")
+    (vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE).parent.mkdir(parents=True, exist_ok=True)
+    (vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE).write_text(
+        "/* leftover after split */\n", encoding="utf-8"
+    )
+
+    assert bridge._legacy_topology_authorization(vault) is None
+    closest = bridge._closest_historic_release(vault)
+    assert closest is not None
+    assert closest.commit == pin.commit
+
+    agents_relative = agents.relative_to(vault).as_posix()
+    extra_relative = extra_skill.relative_to(vault).as_posix()
+    hook_relative = hook.relative_to(vault).as_posix()
+    gitignore_relative = gitignore.relative_to(vault).as_posix()
+    untouched_relative = untouched.relative_to(vault).as_posix()
+    occupying_relative = occupying.relative_to(vault).as_posix()
+    plan = apply_update.UpdatePlan(
+        (
+            apply_update.PlanEntry(agents_relative, None, 0o644),
+            apply_update.PlanEntry(extra_relative, None, 0o644),
+            apply_update.PlanEntry(hook_relative, b"#!/bin/sh\n# shipped\n", 0o755),
+            apply_update.PlanEntry(gitignore_relative, b"# shipped ignore\n", 0o644),
+            apply_update.PlanEntry(untouched_relative, b"#!/bin/sh\n# new end\n", 0o755),
+            apply_update.PlanEntry(occupying_relative, b"module.exports = { dex: true };\n", 0o644),
+        ),
+        (hook_relative, gitignore_relative, untouched_relative, occupying_relative),
+        (),
+        (),
+        (agents_relative, extra_relative),
+        (),
+        (),
+        (),
+    )
+    filtered = bridge._filter_customised_delivery_plan(
+        plan, vault, pin, apply_update.UpdatePlan
+    )
+    relatives = {entry.relative: entry.content for entry in filtered.entries}
+    assert agents_relative not in relatives
+    assert extra_relative not in relatives
+    assert hook_relative not in relatives
+    assert gitignore_relative not in relatives
+    assert occupying_relative not in relatives
+    assert relatives[untouched_relative] == b"#!/bin/sh\n# new end\n"
+    assert relatives[f"{hook_relative}.dex-new"] == b"#!/bin/sh\n# shipped\n"
+    assert relatives[f"{occupying_relative}.dex-new"] == (
+        b"module.exports = { dex: true };\n"
+    )
+    assert f"{gitignore_relative}.dex-new" not in relatives
+    assert agents_relative in filtered.kept
+    assert extra_relative in filtered.kept
+    assert hook_relative in filtered.kept
+    assert gitignore_relative in filtered.kept
+    assert occupying_relative in filtered.kept
+    assert agents_relative not in filtered.pruned
+    assert extra_relative not in filtered.pruned
+    assert hook.read_bytes() == original_hook + b"\n# user cron\n"
+    assert gitignore.read_bytes().endswith(b"# user ignore\n")
+    assert untouched.read_bytes() == untouched_bytes
+    assert occupying.read_text(encoding="utf-8") == "module.exports = { keep: true };\n"
+
+    report = bridge._honour_report_from_plan(filtered, vault, pin)
+    lines: list[str] = []
+    bridge._emit_delivery_honour_report(report, lines.append)
+    preview = "\n".join(lines)
+    assert f"This update will overwrite {len(report.overwrites)} files" in preview
+    assert f"This update will delete {len(report.deletes)} Dex files" in preview
+    assert "kept, with Dex's new version saved beside them as .dex-new" in preview
+    assert f"  {untouched_relative}" in preview
+    assert f"  {hook_relative} → {hook_relative}.dex-new" in preview
+    assert f"  {occupying_relative} → {occupying_relative}.dex-new" in preview
+    assert f"  {agents_relative}" in preview
+    assert f"  {extra_relative}" in preview
+    assert f"  {gitignore_relative}" in preview
+    assert agents_relative not in report.deletes
+    assert extra_relative not in report.deletes
+    assert hook_relative not in report.overwrites
+    assert gitignore_relative not in report.overwrites
+    assert occupying_relative not in report.overwrites
+    assert untouched_relative in report.overwrites
 
 
 def test_weak_core_match_still_refuses_and_prints_score(tmp_path: Path) -> None:
@@ -2446,6 +2552,7 @@ def test_split_preview_keeps_shortcuts_and_puts_user_extensions_on_the_user_side
     """The split preview must keep the amendment 744 classification rules."""
 
     assert apply_update.USER_EXTENSION_BRAIN_PREFIXES == (
+        ".agents/skills/",
         ".claude/skills/",
         ".claude/hooks/",
         ".claude/worktrees/",
@@ -2467,6 +2574,7 @@ def test_split_preview_keeps_shortcuts_and_puts_user_extensions_on_the_user_side
     assert b"does not share Dex Git history" in patched
     assert b"Customised Dex files are listed in the rescue preview" in patched
     keep_patch = bridge._FOUNDATION_KEEP_PATCH.encode()
+    assert b".agents/skills/" in keep_patch
     assert b".claude/skills/" in keep_patch
     assert b".claude/hooks/" in keep_patch
     assert b".claude/worktrees/" in keep_patch
@@ -2872,3 +2980,187 @@ def _run_completed_split_skill_symlink_update_preview(
         path == ".claude/skills/calendar-setup/SKILL.md"
         for path, _reason in service.symlinked_parent_keeps
     )
+
+
+def _post_split_customised_v1181_vault(
+    tmp_path: Path,
+    historic: bridge.HistoricReleasePin,
+) -> tuple[Path, dict[str, Path]]:
+    """Finished split of a 1.18.1 copy with user skills, a custom hook, and .gitignore."""
+
+    vault = _historic_checkout(tmp_path / "custom-src", historic)
+    _git(vault, "config", "user.name", "Dex Tests")
+    _git(vault, "config", "user.email", "update@example.com")
+    brain = vault / ".dex" / "brain.git"
+    brain.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--bare",
+            str(vault),
+            str(brain),
+        ],
+        check=True,
+    )
+    _git(brain, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(brain, "update-ref", "refs/dex/installed", historic.commit)
+    agents = vault / ".agents" / "skills" / "anthropic-xlsx" / "SKILL.md"
+    agents.parent.mkdir(parents=True)
+    agents.write_text("# user anthropic skill\n", encoding="utf-8")
+    extra_skill = vault / ".claude" / "skills" / "user-keep" / "SKILL.md"
+    extra_skill.parent.mkdir(parents=True, exist_ok=True)
+    extra_skill.write_text("# user skill\n", encoding="utf-8")
+    hook = vault / ".claude" / "hooks" / "session-start.sh"
+    hook.write_bytes(hook.read_bytes() + b"\n# user cron\n")
+    gitignore = vault / ".gitignore"
+    gitignore.write_bytes(gitignore.read_bytes() + b"\n# user ignore\n")
+    settings = vault / ".claude" / "settings.json"
+    payload = json.loads(settings.read_text(encoding="utf-8"))
+    payload["keep"] = True
+    settings.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    (vault / ".git" / "dex-vault-v2").write_text('{"role":"vault"}\n', encoding="utf-8")
+    (brain / "dex-brain-v2").write_text(
+        json.dumps({"role": "brain", "installed": historic.commit}) + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex").mkdir(parents=True, exist_ok=True)
+    (vault / "System" / ".dex" / "topology.json").write_text(
+        json.dumps(
+            {
+                "topology": "brain-vault-split",
+                "vaultGitDir": ".git",
+                "brainGitDir": ".dex/brain.git",
+                "installedRelease": historic.commit,
+                "environment": {"DEX_VAULT": str(vault.resolve())},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex" / "migration-v2-state.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "status": "complete",
+                "phase": "P9",
+                "lastCompleted": "P9",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    archive = vault / ".dex" / "pre-split-archive.git"
+    archive.mkdir(exist_ok=True)
+    _git(archive, "init", "--bare", "--quiet")
+    (archive / "dex-pre-split-v2-archive.json").write_text("{}\n", encoding="utf-8")
+    migrator = vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE
+    migrator.parent.mkdir(parents=True, exist_ok=True)
+    migrator.write_text("/* leftover after split */\n", encoding="utf-8")
+    return vault, {
+        "agents": agents,
+        "extra_skill": extra_skill,
+        "hook": hook,
+        "gitignore": gitignore,
+        "settings": settings,
+    }
+
+
+def test_completed_split_honours_customised_files_in_real_v18116_update_preview(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A finished split keeps user skills and customised hooks on the real 1.81.16 planner.
+
+    Dave's copy resumed at the v1.81.16 preview. The machine-readable write list
+    wanted to delete ``.agents/skills`` and overwrite customised hooks. APPLY
+    was not typed. The rescue must drop those deletes, keep customised files,
+    save Dex's new bytes as ``.dex-new``, list every group in the text
+    preview, and not run the split again.
+    """
+
+    historic = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault, files = _post_split_customised_v1181_vault(tmp_path, historic)
+    hook_bytes = files["hook"].read_bytes()
+    gitignore_bytes = files["gitignore"].read_bytes()
+    agents_bytes = files["agents"].read_bytes()
+    extra_bytes = files["extra_skill"].read_bytes()
+    with _real_v18116_lifecycle_service(tmp_path) as service:
+        topology = service.build_and_preview_topology_migration(vault)
+        assert topology.get("topology") in {"brain-vault-split", "post-split"}
+        assert topology.get("approval_token") is None
+
+        def fetch_foundation(vault_root: Path, pin: bridge.ReleasePin) -> None:
+            brain = Path(vault_root) / ".dex" / "brain.git"
+            _git(brain, "update-ref", f"refs/tags/{pin.tag}", pin.tag_object)
+            _git(brain, "update-ref", "refs/remotes/upstream/release", pin.commit)
+
+        for key, value in bridge._bridge_environment().items():
+            monkeypatch.setenv(key, value)
+
+        outputs: list[str] = []
+
+        def answers(prompt: str) -> str:
+            if "separate its code" in prompt:
+                pytest.fail("a finished split must not run the split again")
+            return "no"
+
+        with pytest.raises(bridge.BridgeError, match="not approved"):
+            bridge.run_bridge(
+                vault,
+                service,
+                fetch_foundation=fetch_foundation,
+                input_fn=answers,
+                output_fn=outputs.append,
+            )
+
+    preview = "\n".join(outputs)
+    assert "This update will overwrite" in preview
+    assert "This update will delete" in preview
+    assert "kept, with Dex's new version saved beside them as .dex-new" in preview
+    assert "  .claude/hooks/session-start.sh → .claude/hooks/session-start.sh.dex-new" in preview
+    assert "unsupported migrator mode" not in preview
+    delivery = next(
+        json.loads(line)
+        for line in outputs
+        if line.startswith("{") and '"writes"' in line
+    )
+    deletes = [
+        item["path"]
+        for item in delivery["writes"]
+        if isinstance(item, dict)
+        and item.get("action") == "delete"
+        and isinstance(item.get("path"), str)
+    ]
+    overwrites = [
+        item["path"]
+        for item in delivery["writes"]
+        if isinstance(item, dict)
+        and item.get("action") == "write"
+        and isinstance(item.get("path"), str)
+        and isinstance(item.get("current"), dict)
+        and item["current"].get("exists") is True
+    ]
+    write_paths = [
+        item["path"]
+        for item in delivery["writes"]
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    ]
+    assert ".agents/skills/anthropic-xlsx/SKILL.md" not in deletes
+    assert ".claude/skills/user-keep/SKILL.md" not in deletes
+    assert ".claude/hooks/session-start.sh" not in overwrites
+    assert ".gitignore" not in overwrites
+    assert ".claude/hooks/session-start.sh.dex-new" in write_paths
+    assert files["hook"].read_bytes() == hook_bytes
+    assert files["gitignore"].read_bytes() == gitignore_bytes
+    assert files["agents"].read_bytes() == agents_bytes
+    assert files["extra_skill"].read_bytes() == extra_bytes
+    report = service.delivery_honour_report
+    assert report is not None
+    assert ".claude/hooks/session-start.sh" in {
+        live for live, _sidecar in report.kept_with_new
+    }
+    assert ".gitignore" not in report.overwrites

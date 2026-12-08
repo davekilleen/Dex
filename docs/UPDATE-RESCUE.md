@@ -210,10 +210,13 @@ python3 "$BRIDGE_DIR/dex-update-bridge-v1.97.37.py" --vault "$PWD"
 It shows up to three independent previews and requires `APPLY` for each: the
 one-time separation of Dex code from the user's notes (skipped when the vault
 is already split), the exact files for the verified foundation release, and the
-one-line registration of Dex's update-support tool. It never pushes, never uses
-a branch, and stops before a user-file change if either proof or approval is
-missing. Only a published bridge whose historical fixture proof is green may
-say that later updates are the ordinary `/dex-update` route.
+one-line registration of Dex's update-support tool. The foundation preview
+lists every overwrite, every delete, and every file Dex will keep with its
+new version saved beside it as `.dex-new`. It never overwrites a file you
+changed, never deletes `.agents/skills` or other user skill folders, never
+pushes, never uses a branch, and stops before a user-file change if either
+proof or approval is missing. Only a published bridge whose historical fixture
+proof is green may say that later updates are the ordinary `/dex-update` route.
 
 **What you should see.** The bridge narrates each stage on the terminal:
 relaunching into Dex's installed runtime, checking the install, fetching the

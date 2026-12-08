@@ -47,10 +47,12 @@ RELEASE_TAG = re.compile(
     r"(?:0|[1-9][0-9]*))-(?P<short>[0-9a-f]{7,64})$"
 )
 USER_EXTENSION_BRAIN_PREFIXES = (
+    ".agents/skills/",
     ".claude/skills/",
     ".claude/hooks/",
     ".claude/worktrees/",
 )
+DEX_NEW_SUFFIX = ".dex-new"
 FINAL_FETCH_ATTEMPT_BUDGET_SECONDS = 5.0
 FINAL_FETCH_RETRY_BACKOFF_SECONDS = 0.1
 PRE_DELIVERY_PROOF_RETRY_BACKOFF_SECONDS = 0.1
@@ -918,6 +920,37 @@ def _matches_entry(vault_root: Path, entry: TreeEntry, expected: bytes) -> bool:
         return False
 
 
+def _maybe_plan_dex_new(
+    root: Path,
+    relative: str,
+    content: bytes,
+    mode: int,
+    planned: list[PlanEntry],
+) -> str | None:
+    """Write Dex's new bytes beside a kept file when the contract allows it."""
+
+    sidecar = f"{relative}{DEX_NEW_SUFFIX}"
+    candidate = Path(sidecar)
+    if (
+        not sidecar
+        or candidate.is_absolute()
+        or candidate.as_posix() != sidecar
+        or any(part in {"", ".", ".."} for part in candidate.parts)
+    ):
+        return None
+    target = root / sidecar
+    if target.exists() or target.is_symlink():
+        return None
+    unsafe = unsafe_existing_parent(root, sidecar)
+    if unsafe is not None:
+        return None
+    verdict = portable_contract.update_write_verdict(sidecar, exists=False)
+    if not verdict.allowed:
+        return None
+    planned.append(PlanEntry(sidecar, content, mode, expected_absent=True))
+    return sidecar
+
+
 def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePlan:
     """Build a fail-closed release mutation plan from contract verdicts."""
     root = Path(vault_root).resolve()
@@ -984,11 +1017,19 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
                 and target.exists()
                 and entry.path.startswith(USER_EXTENSION_BRAIN_PREFIXES)
             ):
+                sidecar = _maybe_plan_dex_new(
+                    root, entry.path, content, entry.mode, planned
+                )
                 kept.append(entry.path)
                 kept_reasons.append(
                     (
                         entry.path,
-                        "not in the installed Dex release; left in place",
+                        "not in the installed Dex release; left in place"
+                        + (
+                            f"; new version at {sidecar}"
+                            if sidecar is not None
+                            else ""
+                        ),
                     )
                 )
                 continue
@@ -1003,9 +1044,20 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
             if composer is None and not _matches_entry(
                 root, previous_entry, previous_bytes
             ):
+                sidecar = _maybe_plan_dex_new(
+                    root, entry.path, content, entry.mode, planned
+                )
                 kept.append(entry.path)
                 kept_reasons.append(
-                    (entry.path, "customised relative to the installed release")
+                    (
+                        entry.path,
+                        "customised relative to the installed release"
+                        + (
+                            f"; new version at {sidecar}"
+                            if sidecar is not None
+                            else ""
+                        ),
+                    )
                 )
                 continue
         if entry.path == ".obsidian/app.json":
@@ -1051,6 +1103,15 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
                 (
                     previous.path,
                     f"{unsafe_parent}; Dex will not follow or write through it",
+                )
+            )
+            continue
+        if previous.path.startswith(USER_EXTENSION_BRAIN_PREFIXES):
+            kept.append(previous.path)
+            kept_reasons.append(
+                (
+                    previous.path,
+                    "user skill, hook, or worktree; not deleted",
                 )
             )
             continue
