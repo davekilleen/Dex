@@ -23,6 +23,7 @@ import json
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -2325,6 +2326,7 @@ def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
     assert b"missing from the live install; not recreated" in patched
     assert b"not in the installed Dex release; left in place" in patched
     assert b"symlink kept; Dex will not follow or write through it" in patched
+    assert b"symlinked parent " in patched
 
     plan = apply_update.UpdatePlan(
         (
@@ -2358,6 +2360,40 @@ def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
     assert missing[0].relative_to(vault).as_posix() in filtered.kept
     assert hook.read_text(encoding="utf-8") == "module.exports = { keep: true };\n"
     _assert_user_files_unchanged(vault, payload)
+
+
+def test_filter_keeps_shipped_file_under_symlinked_parent(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    outside = tmp_path / "product" / "calendar-setup"
+    outside.mkdir(parents=True)
+    skill = outside / "SKILL.md"
+    skill.write_text("user product skill\n", encoding="utf-8")
+    parent = vault / ".claude" / "skills" / "calendar-setup"
+    parent.parent.mkdir(parents=True)
+    parent.symlink_to(outside)
+    relative = ".claude/skills/calendar-setup/SKILL.md"
+    plan = apply_update.UpdatePlan(
+        (apply_update.PlanEntry(relative, b"# shipped Dex skill\n", 0o644),),
+        (relative,),
+        (),
+        (),
+        (),
+        (),
+        (),
+        (),
+    )
+
+    filtered = bridge._filter_symlinked_parent_delivery_plan(
+        plan, vault, apply_update.UpdatePlan
+    )
+
+    assert relative not in {entry.relative for entry in filtered.entries}
+    assert relative not in filtered.replaced
+    assert relative in filtered.kept
+    reasons = dict(filtered.kept_reasons)
+    assert "symlinked parent" in reasons[relative]
+    assert parent.is_symlink()
+    assert skill.read_text(encoding="utf-8") == "user product skill\n"
 
 
 def test_weak_core_match_still_refuses_and_prints_score(tmp_path: Path) -> None:
@@ -2516,8 +2552,9 @@ _P2_STARTING_JOURNAL = {
 }
 
 
-def _real_v18116_lifecycle_service(tmp_path: Path) -> bridge._FoundationLifecycleService:
-    """Load the pinned v1.81.16 lifecycle without replacing this process's core."""
+@contextmanager
+def _real_v18116_lifecycle_service(tmp_path: Path):
+    """Load the pinned v1.81.16 lifecycle for one test, then restore this process's core."""
 
     source = tmp_path / "foundation-v18116"
     subprocess.run(
@@ -2540,7 +2577,7 @@ def _real_v18116_lifecycle_service(tmp_path: Path) -> bridge._FoundationLifecycl
     }
     saved_path = list(sys.path)
     try:
-        return bridge._load_lifecycle_service(source)
+        yield bridge._load_lifecycle_service(source)
     finally:
         for name in tuple(sys.modules):
             if name == "core" or name.startswith("core."):
@@ -2588,8 +2625,29 @@ def test_leftover_p2_undo_then_real_v18116_split_preview(
     late_note.parent.mkdir(parents=True, exist_ok=True)
     late_note.write_text("written after the backup tag\n", encoding="utf-8")
 
-    service = _real_v18116_lifecycle_service(tmp_path)
+    with _real_v18116_lifecycle_service(tmp_path) as service:
+        _run_leftover_p2_undo_then_split_preview(
+            vault,
+            service,
+            monkeypatch,
+            journal,
+            snapshot,
+            note,
+            skill,
+            late_note,
+        )
 
+
+def _run_leftover_p2_undo_then_split_preview(
+    vault: Path,
+    service: bridge._FoundationLifecycleService,
+    monkeypatch: pytest.MonkeyPatch,
+    journal: Path,
+    snapshot: Path,
+    note: Path,
+    skill: Path,
+    late_note: Path,
+) -> None:
     with pytest.raises(RuntimeError, match="unsupported migrator mode --restore"):
         service._engine._migrator_command(vault, "--restore")
 
@@ -2634,3 +2692,183 @@ def test_leftover_p2_undo_then_real_v18116_split_preview(
     assert skill.read_text(encoding="utf-8") == "user skill stays\n"
     assert late_note.read_text(encoding="utf-8") == "written after the backup tag\n"
     assert bridge._interrupted_p2_starting_state(vault) is None
+
+
+def _post_split_vault_with_skill_symlink(
+    tmp_path: Path,
+    historic: bridge.HistoricReleasePin,
+) -> tuple[Path, Path, Path]:
+    """Build a finished split whose skill folder is a shortcut outside the vault."""
+
+    repo = Path(__file__).resolve().parents[2]
+    vault = tmp_path / "post-split-vault"
+    (vault / "System" / ".dex").mkdir(parents=True)
+    (vault / ".dex").mkdir()
+    _git(vault, "init", "--quiet")
+    brain = vault / ".dex" / "brain.git"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--bare",
+            str(repo),
+            str(brain),
+        ],
+        check=True,
+    )
+    _git(brain, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(brain, "update-ref", "refs/dex/installed", historic.commit)
+    (vault / ".git" / "dex-vault-v2").write_text('{"role":"vault"}\n', encoding="utf-8")
+    (brain / "dex-brain-v2").write_text(
+        json.dumps({"role": "brain", "installed": historic.commit}) + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex" / "topology.json").write_text(
+        json.dumps(
+            {
+                "topology": "brain-vault-split",
+                "vaultGitDir": ".git",
+                "brainGitDir": ".dex/brain.git",
+                "installedRelease": historic.commit,
+                "environment": {"DEX_VAULT": str(vault.resolve())},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex" / "migration-v2-state.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "status": "complete",
+                "phase": "P9",
+                "lastCompleted": "P9",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    archive = vault / ".dex" / "pre-split-archive.git"
+    archive.mkdir()
+    _git(archive, "init", "--bare", "--quiet")
+    (archive / "dex-pre-split-v2-archive.json").write_text("{}\n", encoding="utf-8")
+    outside = tmp_path / "product" / "calendar-setup"
+    outside.mkdir(parents=True)
+    skill = outside / "SKILL.md"
+    skill.write_text("user product skill\n", encoding="utf-8")
+    parent = vault / ".claude" / "skills" / "calendar-setup"
+    parent.parent.mkdir(parents=True)
+    parent.symlink_to(outside)
+    return vault, parent, skill
+
+
+def test_completed_split_skill_symlink_resumes_into_real_v18116_update_preview(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A finished split with skill shortcuts goes to the real 1.81.16 preview.
+
+    Dave's copy finished P0–P3 with status complete, then the v1.81.16
+    planner refused to write under ``.claude/skills/calendar-setup``. The
+    rescue must skip those files, list them as kept, leave the shortcut
+    in place, and not run the split again.
+    """
+
+    historic = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault, parent, skill = _post_split_vault_with_skill_symlink(tmp_path, historic)
+    with _real_v18116_lifecycle_service(tmp_path) as service:
+        _run_completed_split_skill_symlink_update_preview(
+            tmp_path, historic, vault, parent, skill, service, monkeypatch
+        )
+
+
+def _run_completed_split_skill_symlink_update_preview(
+    tmp_path: Path,
+    historic: bridge.HistoricReleasePin,
+    vault: Path,
+    parent: Path,
+    skill: Path,
+    service: bridge._FoundationLifecycleService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    topology = service.build_and_preview_topology_migration(vault)
+    assert topology.get("topology") in {"brain-vault-split", "post-split"}
+    assert topology.get("approval_token") is None
+
+    if bridge._trusted_executable("node") is not None:
+        combined_root = tmp_path / "combined-root"
+        combined_root.mkdir()
+        combined = _historic_checkout(combined_root, historic)
+        _git(combined, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+        _git(combined, "update-ref", "refs/remotes/origin/release", historic.commit)
+        combined_outside = tmp_path / "combined-product" / "calendar-setup"
+        combined_outside.mkdir(parents=True)
+        (combined_outside / "SKILL.md").write_text(
+            "user product skill\n", encoding="utf-8"
+        )
+        combined_parent = combined / ".claude" / "skills" / "calendar-setup"
+        if combined_parent.exists() or combined_parent.is_symlink():
+            if combined_parent.is_dir() and not combined_parent.is_symlink():
+                shutil.rmtree(combined_parent)
+            else:
+                combined_parent.unlink()
+        combined_parent.parent.mkdir(parents=True, exist_ok=True)
+        combined_parent.symlink_to(combined_outside)
+        for key, value in bridge._bridge_environment().items():
+            monkeypatch.setenv(key, value)
+        combined_topology = service.build_and_preview_topology_migration(combined)
+        assert combined_topology.get("topology") == "combined"
+        assert combined_parent.is_symlink()
+        assert (combined_outside / "SKILL.md").read_text(
+            encoding="utf-8"
+        ) == "user product skill\n"
+
+    def fetch_foundation(vault_root: Path, pin: bridge.ReleasePin) -> None:
+        brain = Path(vault_root) / ".dex" / "brain.git"
+        _git(brain, "update-ref", f"refs/tags/{pin.tag}", pin.tag_object)
+        _git(brain, "update-ref", "refs/remotes/upstream/release", pin.commit)
+
+    for key, value in bridge._bridge_environment().items():
+        monkeypatch.setenv(key, value)
+
+    outputs: list[str] = []
+
+    def answers(prompt: str) -> str:
+        if "separate its code" in prompt:
+            pytest.fail("a finished split must not run the split again")
+        return "no"
+
+    with pytest.raises(bridge.BridgeError, match="not approved"):
+        bridge.run_bridge(
+            vault,
+            service,
+            fetch_foundation=fetch_foundation,
+            input_fn=answers,
+            output_fn=outputs.append,
+        )
+
+    preview = "\n".join(outputs)
+    assert "Files under a shortcut you kept" in preview
+    assert "  .claude/skills/calendar-setup/SKILL.md" in preview
+    assert "unsupported migrator mode" not in preview
+    delivery = next(
+        json.loads(line)
+        for line in outputs
+        if line.startswith("{") and '"writes"' in line
+    )
+    write_paths = [
+        item["path"]
+        for item in delivery["writes"]
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    ]
+    assert ".claude/skills/calendar-setup/SKILL.md" not in write_paths
+    assert parent.is_symlink()
+    assert skill.read_text(encoding="utf-8") == "user product skill\n"
+    assert service.symlinked_parent_keeps
+    assert any(
+        path == ".claude/skills/calendar-setup/SKILL.md"
+        for path, _reason in service.symlinked_parent_keeps
+    )

@@ -25,6 +25,7 @@ from typing import Any, Callable, Mapping
 from core import portable_contract
 from core.daily_plans_location import skip_default_daily_plans_seed
 from core.obsidian.preserve_config import backup_relative, merge_obsidian_json
+from core.path_safety import unsafe_existing_parent
 from core.transaction.engine import PlanEntry, Transaction
 from core.transaction.fsync import fsync_directory
 from core.utils import release_channel
@@ -963,6 +964,16 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
                 (entry.path, "symlink kept; Dex will not follow or write through it")
             )
             continue
+        unsafe_parent = unsafe_existing_parent(root, entry.path)
+        if unsafe_parent is not None and unsafe_parent.startswith("symlinked parent "):
+            kept.append(entry.path)
+            kept_reasons.append(
+                (
+                    entry.path,
+                    f"{unsafe_parent}; Dex will not follow or write through it",
+                )
+            )
+            continue
         if _matches_entry(root, entry, content):
             untouched.append(entry.path)
             continue
@@ -1032,6 +1043,16 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
             continue
         target = root / previous.path
         if not target.exists():
+            continue
+        unsafe_parent = unsafe_existing_parent(root, previous.path)
+        if unsafe_parent is not None and unsafe_parent.startswith("symlinked parent "):
+            kept.append(previous.path)
+            kept_reasons.append(
+                (
+                    previous.path,
+                    f"{unsafe_parent}; Dex will not follow or write through it",
+                )
+            )
             continue
         previous_content = _blob(root, release.brain_git, previous.object_id)
         if _matches_entry(root, previous, previous_content):

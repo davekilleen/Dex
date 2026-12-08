@@ -1900,6 +1900,37 @@ def test_update_plan_keeps_user_hook_occupying_a_new_dex_path(
     assert "not in the installed Dex release" in reasons[relative]
 
 
+def test_update_plan_keeps_shipped_file_under_user_symlink_parent(
+    split_release_fixture: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    vault = split_release_fixture["vault"]
+    outside = tmp_path / "product" / "calendar-setup"
+    outside.mkdir(parents=True)
+    skill = outside / "SKILL.md"
+    skill.write_bytes(b"# user's product copy\n")
+    live_parent = vault / ".claude" / "skills" / "calendar-setup"
+    live_parent.parent.mkdir(parents=True, exist_ok=True)
+    live_parent.symlink_to(outside)
+    _retarget_release(
+        split_release_fixture,
+        ".claude/skills/calendar-setup/SKILL.md",
+        b"# shipped Dex skill\n",
+    )
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relative = ".claude/skills/calendar-setup/SKILL.md"
+    relatives = {entry.relative for entry in plan.entries}
+    assert relative not in relatives
+    assert relative in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "symlinked parent" in reasons[relative]
+    assert live_parent.is_symlink()
+    assert skill.read_bytes() == b"# user's product copy\n"
+
+
 def test_update_plan_does_not_replace_or_delete_user_skill_outside_the_release(
     split_release_fixture: dict[str, object],
 ) -> None:

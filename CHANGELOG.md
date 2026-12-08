@@ -52,6 +52,12 @@ is the normal shape of a real notes folder.
   preview. Notes, skills, hooks, and shortcuts are not changed by the undo.
   The rescue does this itself — it does not ask the old 1.81.16 converter
   to undo, because that converter cannot.
+* **Skill shortcuts stay through the v1.81.16 update hop.** If a skill folder
+  is a shortcut to a folder you keep outside the notes folder, the split
+  already left it in place. The next step — installing v1.81.16 — now
+  skips Dex files that sit under that shortcut, lists them as kept, and
+  never writes through the shortcut. A run that already finished the split
+  continues at that update preview and does not run the split again.
 * **Checking which Dex copy you have cannot run commands from the notes
   folder.** The rescue hashes files as they sit on disk, the same way a
   checkup does, before you type APPLY. The backup after APPLY saves files

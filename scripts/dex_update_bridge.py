@@ -119,6 +119,29 @@ _FOUNDATION_KEEP_PATCH = (
     "                (entry.path, \"symlink kept; Dex will not follow or write through it\")\n"
     "            )\n"
     "            continue\n"
+    "        parent_parts = Path(entry.path).parts[:-1]\n"
+    "        symlink_parent = None\n"
+    "        current = root\n"
+    "        walked = []\n"
+    "        for part in parent_parts:\n"
+    "            current = current / part\n"
+    "            walked.append(part)\n"
+    "            if current.is_symlink():\n"
+    "                symlink_parent = \"/\".join(walked)\n"
+    "                break\n"
+    "            if not current.exists():\n"
+    "                break\n"
+    "        if symlink_parent is not None:\n"
+    "            kept.append(entry.path)\n"
+    "            kept_reasons.append(\n"
+    "                (\n"
+    "                    entry.path,\n"
+    "                    \"symlinked parent \"\n"
+    "                    + symlink_parent\n"
+    "                    + \"; Dex will not follow or write through it\",\n"
+    "                )\n"
+    "            )\n"
+    "            continue\n"
     "        if _matches_entry(root, entry, content):\n"
     "            untouched.append(entry.path)\n"
     "            continue\n"
@@ -2626,6 +2649,100 @@ def _filter_customised_delivery_plan(
     )
 
 
+def _unsafe_existing_parent(vault_root: Path, relative: str) -> str | None:
+    """Describe the first symlink or non-directory parent, without following it."""
+
+    candidate = Path(relative)
+    if (
+        not relative
+        or candidate.is_absolute()
+        or candidate.as_posix() != relative
+        or any(part in {"", ".", ".."} for part in candidate.parts)
+    ):
+        return f"unsafe relative path {relative!r}"
+    root = Path(vault_root)
+    try:
+        root_metadata = root.lstat()
+    except OSError as error:
+        return f"vault root metadata is unavailable ({error.__class__.__name__})"
+    if stat.S_ISLNK(root_metadata.st_mode) or not stat.S_ISDIR(root_metadata.st_mode):
+        return "vault root is not a real directory"
+    current = root
+    traversed: list[str] = []
+    for part in candidate.parts[:-1]:
+        current /= part
+        traversed.append(part)
+        try:
+            metadata = current.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            return f"parent {'/'.join(traversed)} is unavailable ({error.__class__.__name__})"
+        if stat.S_ISLNK(metadata.st_mode):
+            return f"symlinked parent {'/'.join(traversed)}"
+        if not stat.S_ISDIR(metadata.st_mode):
+            return f"non-directory parent {'/'.join(traversed)}"
+    return None
+
+
+def _filter_symlinked_parent_delivery_plan(
+    plan: Any,
+    vault_root: Path,
+    update_plan_type: type,
+) -> Any:
+    """Keep shipped files whose parent is a user-kept shortcut, and never write them."""
+
+    skip: set[str] = set()
+    planned: list[Any] = []
+    kept = list(getattr(plan, "kept", ()))
+    kept_reasons = list(getattr(plan, "kept_reasons", ()))
+    for entry in plan.entries:
+        unsafe = _unsafe_existing_parent(Path(vault_root), entry.relative)
+        if unsafe is not None and unsafe.startswith("symlinked parent "):
+            kept.append(entry.relative)
+            kept_reasons.append(
+                (
+                    entry.relative,
+                    f"{unsafe}; Dex will not follow or write through it",
+                )
+            )
+            skip.add(entry.relative)
+            continue
+        planned.append(entry)
+
+    def remaining(items: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(item for item in items if item not in skip)
+
+    return update_plan_type(
+        tuple(planned),
+        remaining(getattr(plan, "replaced", ())),
+        remaining(getattr(plan, "seeded", ())),
+        remaining(getattr(plan, "regenerated", ())),
+        remaining(getattr(plan, "pruned", ())),
+        tuple(kept),
+        tuple(kept_reasons),
+        plan.untouched,
+    )
+
+
+def _emit_symlinked_parent_keeps(
+    service: LifecycleService,
+    output_fn: Callable[[str], None],
+) -> None:
+    keeps = tuple(
+        path
+        for path, _reason in getattr(service, "symlinked_parent_keeps", ())
+        if isinstance(path, str) and path
+    )
+    if not keeps:
+        return
+    _emit_file_group(
+        "Files under a shortcut you kept — Dex will not overwrite them or follow the shortcut:",
+        keeps,
+        output_fn,
+    )
+
+
 def _matches_existing_inputs(vault_root: Path, pin: MissingMigratorPin) -> bool:
     root = Path(vault_root)
     try:
@@ -3143,6 +3260,7 @@ class _FoundationLifecycleService:
         self._engine = engine
         self._apply_update = apply_update
         self._source = Path(source).resolve()
+        self.symlinked_parent_keeps: tuple[tuple[str, str], ...] = ()
         self._migrator = self._source / _TOPOLOGY_MIGRATOR_RELATIVE
         engine_relative = getattr(engine, "TOPOLOGY_MIGRATOR_RELATIVE", None)
         if not isinstance(engine_relative, Path) or engine_relative != _TOPOLOGY_MIGRATOR_RELATIVE:
@@ -3755,17 +3873,27 @@ class _FoundationLifecycleService:
             plan = original_build_plan(vault_root, release)
             authorization = _legacy_topology_authorization(vault_root)
             if (
-                authorization is None
-                or not isinstance(authorization.release, HistoricReleasePin)
-                or authorization.release.commit not in _PRE_V1201_MANIFESTLESS_BY_COMMIT
+                authorization is not None
+                and isinstance(authorization.release, HistoricReleasePin)
+                and authorization.release.commit in _PRE_V1201_MANIFESTLESS_BY_COMMIT
             ):
-                return plan
-            return _filter_customised_delivery_plan(
+                plan = _filter_customised_delivery_plan(
+                    plan,
+                    Path(vault_root),
+                    authorization.release,
+                    type(plan),
+                )
+            plan = _filter_symlinked_parent_delivery_plan(
                 plan,
                 Path(vault_root),
-                authorization.release,
                 type(plan),
             )
+            self.symlinked_parent_keeps = tuple(
+                (relative, reason)
+                for relative, reason in getattr(plan, "kept_reasons", ())
+                if "symlinked parent " in reason
+            )
+            return plan
 
         self._apply_update._tree_entries = legacy_tree_entries
         self._apply_update._verify_manifest = verify_manifest
@@ -5057,6 +5185,7 @@ def run_bridge(
         output_fn,
         write_paths=_preview_write_paths(release_preview),
     )
+    _emit_symlinked_parent_keeps(service, output_fn)
     release_preview, release_token = _approved_preview(
         f"Dex will now install verified foundation v{pin.version}.",
         release_preview,
