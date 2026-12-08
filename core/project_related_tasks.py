@@ -301,7 +301,7 @@ def _task_explicitly_linked(task: dict[str, Any], project_rel: str) -> bool:
     project_field = task.get("project")
     if project_field and (_project_match_keys(str(project_field)) & wanted):
         return True
-    from core.mcp.work_server import extract_file_refs_from_task
+    from core.task_page_refs import extract_file_refs_from_task
 
     haystacks = [
         str(task.get("raw_title") or ""),
