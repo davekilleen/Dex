@@ -40,6 +40,7 @@ from core.lifecycle.plan import PlannedAction, ReasonCode, build_adoption_plan
 from core.transaction.engine import TX_ROOT_RELATIVE, PlanEntry, PlanRejected
 from core.transaction.fsync import fchmod
 from core.transaction.journal import Journal, JournalCorruptError
+from core.utils.installed_version import installed_dex_version
 from core.utils import (
     apple_mail_health,
     automation_ownership,
@@ -4410,6 +4411,13 @@ def _probe_brain_git(context: DoctorContext) -> ProbeResult:
             "BROKEN",
             "The Dex brain Git store failed its integrity check — stop updating and repair it",
         )
+    live_version = _package_json_version(context)
+    installed_version = installed_dex_version(context.vault_root)
+    if live_version and installed_version and live_version != installed_version.strip():
+        return ProbeResult(
+            "BROKEN",
+            f"package.json says {live_version}, but Dex has installed {installed_version}.",
+        )
     archive = context.vault_root / ".dex/pre-split-archive.git"
     archive_note = (
         " The pre-split restore archive is still present."
@@ -4527,11 +4535,11 @@ def _upstream_release_ref(context: DoctorContext, channel: str | None = None) ->
 def _installed_release_treeish(context: DoctorContext) -> str | None:
     """Resolve the git identity of the release this vault actually runs.
 
-    package.json carries the installed release version and releases are
-    tagged, so the matching tag names the exact installed tree — regardless
+    Releases are tagged with the installed version, so the matching tag
+    names the exact installed tree — regardless
     of how far ahead the fetched release tip has moved since.
     """
-    version = _package_json_version(context)
+    version = installed_dex_version(context.vault_root)
     if version is None:
         return None
     for tag in (f"v{version}", version):
@@ -4587,7 +4595,7 @@ def _install_is_ahead_of_published_release(
     drift. Compare versions first; if this install is ahead, Doctor should
     judge the working tree against HEAD, not the older published tip.
     """
-    current = _package_json_version(context)
+    current = installed_dex_version(context.vault_root)
     current_tuple = _semver_tuple(current) if current else None
     published = _published_release_version(context, release_ref)
     if current_tuple is None or published is None:

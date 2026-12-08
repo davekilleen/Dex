@@ -9,6 +9,15 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Dex knows which version you actually installed
+
+After a successful update, Dex could still tell you that you were several releases behind if your customised package.json held the old version.
+
+**What this fixes for you:**
+
+* **Update notices use the release you actually installed.** You won't be prompted to repeat an update just because that local file is out of date.
+* **Your additions to package.json stay, and Dex's own settings move forward.** Doctor also tells you if the version in that file disagrees with the installed release.
+
 ### Claude can't copy, download or write into your private or system folders
 
 Claude could already be stopped from making folders in places like your SSH keys or system files, but a copy, move, download or `>` into those same places wasn't checked.
