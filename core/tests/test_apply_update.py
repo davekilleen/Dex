@@ -2593,3 +2593,27 @@ def test_compose_claude_refuses_a_malformed_pillars_yaml(tmp_path: Path) -> None
 
     with pytest.raises(apply_update.CompositionError):
         apply_update._compose_claude(_PROFILE_TEMPLATE, vault)
+
+
+def test_deliver_latest_release_refuses_system_python_when_vault_venv_exists(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    interpreter = vault / ".venv" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("#!/bin/sh\n", encoding="utf-8")
+    result = apply_update.deliver_latest_release(vault)
+    assert result["status"] == "not-delivered"
+    assert result["evidence"]["reason"] == "python-not-vault-venv"
+    assert ".venv/bin/python" in result["evidence"]["detail"]
+
+
+def test_inventory_plan_refuses_system_python_when_vault_venv_exists(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    interpreter = vault / ".venv" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("#!/bin/sh\n", encoding="utf-8")
+    with pytest.raises(PlanRejected, match="notes folder's own Python"):
+        service.build_inventory_and_plan(vault)

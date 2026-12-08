@@ -71,6 +71,15 @@ is the normal shape of a real notes folder.
   `.agents/skills` and other user skill folders are never deleted. The
   preview lists how many files will be overwritten, deleted, or kept with
   a new version beside them, and names every path, before you type APPLY.
+* **Dex-owned bookkeeping is not treated as a customisation.** The installed
+  files list (`System/.installed-files.manifest`) and the other files the
+  update engine binds to the catalog are written as the shipped v1.81.16
+  copies. The previous copies stay in the Git backup. A notes folder
+  already on v1.81.16 with a stale list can run the same rescue with
+  `--repair-bookkeeping`. Leftover interrupted update folders under
+  `System/.dex/tx/` are moved aside, not deleted. `/dex-update` must use
+  the notes folder's own Python at `.venv/bin/python`; a system `python3`
+  is refused with a clear message.
 * **Checking which Dex copy you have cannot run commands from the notes
   folder.** The rescue hashes files as they sit on disk, the same way a
   checkup does, before you type APPLY. The backup after APPLY saves files

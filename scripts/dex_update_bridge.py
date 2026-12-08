@@ -101,6 +101,17 @@ _USER_CONTENT_KEEP_PREFIXES = (
     ".claude/hooks/",
     ".claude/worktrees/",
 )
+# Files the update engine binds to the installed catalog. They are Dex
+# bookkeeping, never user customisation. The previous bytes stay in the
+# Git backup tag made before APPLY.
+_DEX_BOOKKEEPING_RELATIVES = (
+    "System/.installed-files.manifest",
+    "System/.release-catalog.json",
+    "core/lifecycle/catalog/bridge-release.json",
+    "core/lifecycle/catalog/release-hashes.json",
+)
+_TX_ROOT_RELATIVE = "System/.dex/tx"
+_TX_ASIDE_PREFIX = "System/.dex/tx-aside"
 _APPLY_UPDATE_RELATIVE = "core/update/apply_update.py"
 _FOUNDATION_PREVIOUS_NEEDLE = (
     "    previous_entries = _tree_entries(root, release.brain_git, installed)\n"
@@ -2968,6 +2979,9 @@ def _filter_customised_delivery_plan(
                 replace(entry, content=_patch_foundation_apply_update(entry.content))
             )
             continue
+        if relative in _DEX_BOOKKEEPING_RELATIVES and entry.content is not None:
+            planned.append(entry)
+            continue
         unsafe = _unsafe_existing_parent(root, relative)
         if unsafe is not None and unsafe.startswith("symlinked parent "):
             planned.append(entry)
@@ -5504,6 +5518,302 @@ def _backup_vault_before_write(
     return tag
 
 
+def _pin_blob_bytes(object_root: Path, commit: str, relative: str) -> bytes | None:
+    """Return one blob from a pinned commit, or None when that path is absent."""
+
+    if not _HEX.fullmatch(commit):
+        raise BridgeError("foundation commit is not a safe identity")
+    try:
+        blob_id = _run_git(object_root, "rev-parse", "--verify", f"{commit}:{relative}")
+    except BridgeError:
+        return None
+    if not _HEX.fullmatch(blob_id):
+        return None
+    return _git_blob_bytes(object_root, blob_id)
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _regular_file_bytes(path: Path) -> bytes | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        return None
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _bookkeeping_overwrite_items(
+    vault_root: Path,
+    pin: ReleasePin,
+) -> tuple[dict[str, str], ...]:
+    """Return Dex bookkeeping files whose live bytes are not the shipped pin."""
+
+    root = Path(vault_root)
+    brain = root / ".dex" / "brain.git"
+    items: list[dict[str, str]] = []
+    for relative in _DEX_BOOKKEEPING_RELATIVES:
+        if _symlinked_parent_reason(root, relative) is not None:
+            continue
+        shipped = _pin_blob_bytes(brain, pin.commit, relative)
+        if shipped is None:
+            continue
+        live = _regular_file_bytes(root / relative)
+        if live == shipped:
+            continue
+        items.append(
+            {
+                "path": relative,
+                "current_sha256": _sha256_hex(live) if live is not None else "",
+                "shipped_sha256": _sha256_hex(shipped),
+            }
+        )
+    return tuple(items)
+
+
+def _tx_journal_is_finished(journal: Path) -> bool:
+    last = None
+    try:
+        raw = journal.read_bytes()
+    except OSError:
+        return False
+    for line in raw.splitlines():
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(record, dict):
+            return False
+        last = record.get("event")
+    return last in {"COMMITTED", "ROLLED-BACK"}
+
+
+def _interrupted_tx_names(vault_root: Path) -> tuple[str, ...]:
+    """Return leftover update-folder names under System/.dex/tx/."""
+
+    root = Path(vault_root)
+    tx_root = root / _TX_ROOT_RELATIVE
+    try:
+        info = tx_root.lstat()
+    except FileNotFoundError:
+        return ()
+    except OSError as error:
+        raise BridgeError("could not read leftover update folders") from error
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        return ()
+    names: list[str] = []
+    try:
+        with os.scandir(tx_root) as iterator:
+            children = sorted(iterator, key=lambda entry: entry.name)
+    except OSError as error:
+        raise BridgeError("could not list leftover update folders") from error
+    for child in children:
+        if child.name.startswith("."):
+            continue
+        try:
+            metadata = child.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+            continue
+        journal = Path(child.path) / "journal.jsonl"
+        try:
+            journal_info = journal.lstat()
+        except FileNotFoundError:
+            names.append(child.name)
+            continue
+        except OSError:
+            names.append(child.name)
+            continue
+        if stat.S_ISLNK(journal_info.st_mode) or not stat.S_ISREG(journal_info.st_mode):
+            names.append(child.name)
+            continue
+        if not _tx_journal_is_finished(journal):
+            names.append(child.name)
+    return tuple(names)
+
+
+def _bookkeeping_repair_preview(
+    vault_root: Path,
+    pin: ReleasePin,
+    *,
+    aside_stamp: str,
+) -> dict[str, Any]:
+    overwrites = _bookkeeping_overwrite_items(vault_root, pin)
+    tx_aside = tuple(
+        {
+            "from": f"{_TX_ROOT_RELATIVE}/{name}",
+            "to": f"{_TX_ASIDE_PREFIX}/{aside_stamp}/{name}",
+        }
+        for name in _interrupted_tx_names(vault_root)
+    )
+    return {
+        "operation": "repair-foundation-bookkeeping",
+        "foundation": pin.identity(),
+        "overwrites": [dict(item) for item in overwrites],
+        "tx_aside": [dict(item) for item in tx_aside],
+    }
+
+
+def _move_unfollowed_directory(root: Path, source_relative: str, dest_relative: str) -> None:
+    """Move one real directory. Never follow a shortcut. Never delete."""
+
+    if _symlinked_parent_reason(root, source_relative) is not None:
+        return
+    if _unsafe_existing_parent(root, dest_relative) is not None:
+        raise BridgeError(
+            f"cannot move leftover update folder {source_relative} aside safely"
+        )
+    source = Path(root) / source_relative
+    dest = Path(root) / dest_relative
+    try:
+        info = source.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise BridgeError(
+            f"could not move leftover update folder {source_relative}"
+        ) from error
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        return
+    _ensure_unfollowed_parents(root, dest_relative)
+    if dest.exists() or dest.is_symlink():
+        raise BridgeError(
+            f"leftover update folder aside path already exists: {dest_relative}"
+        )
+    try:
+        os.rename(source, dest)
+    except OSError as error:
+        raise BridgeError(
+            f"could not move leftover update folder {source_relative} aside"
+        ) from error
+
+
+def _apply_bookkeeping_repair(
+    vault_root: Path,
+    pin: ReleasePin,
+    preview: Mapping[str, Any],
+) -> None:
+    root = Path(vault_root)
+    brain = root / ".dex" / "brain.git"
+    for item in preview.get("overwrites", ()):
+        if not isinstance(item, Mapping):
+            raise BridgeError("bookkeeping repair preview is malformed")
+        relative = item.get("path")
+        if not isinstance(relative, str) or relative not in _DEX_BOOKKEEPING_RELATIVES:
+            raise BridgeError("bookkeeping repair preview names an unsafe path")
+        shipped = _pin_blob_bytes(brain, pin.commit, relative)
+        if shipped is None or _sha256_hex(shipped) != item.get("shipped_sha256"):
+            raise BridgeError(
+                f"shipped Dex bookkeeping for {relative} changed after the preview"
+            )
+        _write_worktree_blob_unfollowed(root, relative, "100644", shipped)
+    for item in preview.get("tx_aside", ()):
+        if not isinstance(item, Mapping):
+            raise BridgeError("bookkeeping repair preview is malformed")
+        source = item.get("from")
+        dest = item.get("to")
+        if (
+            not isinstance(source, str)
+            or not isinstance(dest, str)
+            or not source.startswith(_TX_ROOT_RELATIVE + "/")
+            or not dest.startswith(_TX_ASIDE_PREFIX + "/")
+        ):
+            raise BridgeError("bookkeeping repair preview names an unsafe update folder")
+        _move_unfollowed_directory(root, source, dest)
+
+
+def _emit_bookkeeping_repair_report(
+    preview: Mapping[str, Any],
+    output_fn: Callable[[str], None],
+) -> None:
+    overwrites = tuple(
+        item["path"]
+        for item in preview.get("overwrites", ())
+        if isinstance(item, Mapping) and isinstance(item.get("path"), str)
+    )
+    tx_aside = tuple(
+        f"{item['from']} → {item['to']}"
+        for item in preview.get("tx_aside", ())
+        if isinstance(item, Mapping)
+        and isinstance(item.get("from"), str)
+        and isinstance(item.get("to"), str)
+    )
+    output_fn(
+        "This notes folder is already on Dex "
+        + str(preview.get("foundation", {}).get("version", FOUNDATION.version))
+        + ". Dex will now put its own bookkeeping files back to that shipped copy."
+    )
+    _emit_file_group(
+        f"Dex-owned bookkeeping files this repair will overwrite ({len(overwrites)}):",
+        overwrites,
+        output_fn,
+    )
+    _emit_file_group(
+        "Leftover interrupted update folders Dex will move aside, not delete"
+        f" ({len(tx_aside)}):",
+        tx_aside,
+        output_fn,
+    )
+
+
+def _repair_foundation_bookkeeping(
+    vault_root: Path,
+    pin: ReleasePin = FOUNDATION,
+    *,
+    input_fn: Callable[[str], str] = input,
+    output_fn: Callable[[str], None] = print,
+    quiet_if_current: bool = False,
+) -> Mapping[str, Any]:
+    """Rewrite catalog-bound Dex files on a vault already at the foundation pin."""
+
+    root = _validate_vault(vault_root)
+    _repair_relocated_split(root)
+    if not _foundation_is_installed(root, pin):
+        raise BridgeError(
+            "this notes folder is not yet on Dex "
+            f"v{pin.version}; run the rescue without --repair-bookkeeping first"
+        )
+    aside_stamp = time.strftime("%Y%m%d-%H%M%S")
+    preview = _bookkeeping_repair_preview(root, pin, aside_stamp=aside_stamp)
+    if not preview["overwrites"] and not preview["tx_aside"]:
+        if not quiet_if_current:
+            output_fn(
+                "Dex-owned bookkeeping already matches v"
+                + pin.version
+                + ". Nothing to repair."
+            )
+        return {"repair": "already-current", "preview": preview}
+    _emit_bookkeeping_repair_report(preview, output_fn)
+    preview, _token = _approved_preview(
+        "Dex will overwrite only those Dex-owned bookkeeping files and move "
+        "leftover interrupted update folders aside. Notes, skills, hooks, and "
+        "shortcuts stay where they are.",
+        preview,
+        _preview_approval_token(preview),
+        input_fn=input_fn,
+        output_fn=output_fn,
+    )
+    _backup_vault_before_write(root, output_fn)
+    _apply_bookkeeping_repair(root, pin, preview)
+    output_fn(
+        "Dex-owned bookkeeping now matches v"
+        + pin.version
+        + ". The previous copies are in the Git backup tag. "
+        "Run /dex-update next using this notes folder's own Python at "
+        ".venv/bin/python — not system python3."
+    )
+    return {"repair": "applied", "preview": preview}
+
+
 def run_bridge(
     vault_root: Path,
     service: LifecycleService,
@@ -5526,7 +5836,14 @@ def run_bridge(
     # completed bridge must work offline and must not be disturbed merely
     # because the stable channel has subsequently advanced.
     if _foundation_is_installed(root, pin):
-        return _completed_bridge_result(
+        repair = _repair_foundation_bookkeeping(
+            root,
+            pin,
+            input_fn=input_fn,
+            output_fn=output_fn,
+            quiet_if_current=True,
+        )
+        completed = _completed_bridge_result(
             pin,
             _complete_mcp_registration(
                 root,
@@ -5535,6 +5852,7 @@ def run_bridge(
                 output_fn=output_fn,
             ),
         )
+        return {**completed, "bookkeeping_repair": dict(repair)}
 
     authorization = _legacy_topology_authorization(root)
     _emit_customisation_register(root, authorization, output_fn)
@@ -5671,7 +5989,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="undo a half-finished conversion using the Git backup tag",
     )
+    parser.add_argument(
+        "--repair-bookkeeping",
+        action="store_true",
+        help=(
+            "on a notes folder already at v1.81.16, rewrite Dex-owned catalog "
+            "bookkeeping files to the shipped copy and move leftover update "
+            "folders aside"
+        ),
+    )
     args = parser.parse_args(argv)
+    if args.rollback and args.repair_bookkeeping:
+        parser.error("--rollback and --repair-bookkeeping cannot be used together")
     if sys.platform.startswith("win"):
         parser.error(
             "this one-time bridge is for Dex vaults created before v1.80 on macOS or Linux. "
@@ -5697,6 +6026,8 @@ def main(argv: list[str] | None = None) -> int:
             loaded = _load_lifecycle_service(vault)
             if args.rollback:
                 result = _rollback_incomplete_update(vault, loaded)
+            elif args.repair_bookkeeping:
+                result = _repair_foundation_bookkeeping(vault, FOUNDATION)
             else:
                 result = run_bridge(vault, loaded)
         else:
@@ -5706,6 +6037,8 @@ def main(argv: list[str] | None = None) -> int:
                 loaded = _load_lifecycle_service(source)
                 if args.rollback:
                     result = _rollback_incomplete_update(vault, loaded)
+                elif args.repair_bookkeeping:
+                    result = _repair_foundation_bookkeeping(vault, FOUNDATION)
                 else:
                     result = run_bridge(vault, loaded)
             finally:
@@ -5718,12 +6051,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.rollback:
         print("The half-finished conversion was rolled back. Nothing else was changed.")
+    elif args.repair_bookkeeping:
+        print(
+            "Bookkeeping repair finished. Run /dex-update next using "
+            ".venv/bin/python — not system python3."
+        )
     else:
         print(
             "Stage one of two is complete: this Dex install is now on foundation "
             f"v{FOUNDATION.version}, a release from 4 August 2026. Run /dex-update "
             "next to come up to the current release — that is an ordinary update "
-            "and you can repeat it whenever you like."
+            "and you can repeat it whenever you like. Use this notes folder's "
+            "own Python at .venv/bin/python, not system python3."
         )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0

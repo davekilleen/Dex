@@ -2421,6 +2421,11 @@ def test_filter_honours_customised_vault_and_lists_every_write(
     untouched_bytes = untouched.read_bytes()
     occupying = vault / ".claude" / "hooks" / "user-keep.cjs"
     occupying.write_text("module.exports = { keep: true };\n", encoding="utf-8")
+    manifest = vault / "System" / ".installed-files.manifest"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    stale_manifest = b"# stale user-side installed-files list\n"
+    manifest.write_bytes(stale_manifest)
+    shipped_manifest = b"# shipped foundation installed-files list\n"
     (vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE).parent.mkdir(parents=True, exist_ok=True)
     (vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE).write_text(
         "/* leftover after split */\n", encoding="utf-8"
@@ -2437,6 +2442,7 @@ def test_filter_honours_customised_vault_and_lists_every_write(
     gitignore_relative = gitignore.relative_to(vault).as_posix()
     untouched_relative = untouched.relative_to(vault).as_posix()
     occupying_relative = occupying.relative_to(vault).as_posix()
+    manifest_relative = manifest.relative_to(vault).as_posix()
     plan = apply_update.UpdatePlan(
         (
             apply_update.PlanEntry(agents_relative, None, 0o644),
@@ -2445,6 +2451,7 @@ def test_filter_honours_customised_vault_and_lists_every_write(
             apply_update.PlanEntry(gitignore_relative, b"# shipped ignore\n", 0o644),
             apply_update.PlanEntry(untouched_relative, b"#!/bin/sh\n# new end\n", 0o755),
             apply_update.PlanEntry(occupying_relative, b"module.exports = { dex: true };\n", 0o644),
+            apply_update.PlanEntry(manifest_relative, shipped_manifest, 0o644),
         ),
         (hook_relative, gitignore_relative, untouched_relative, occupying_relative),
         (),
@@ -2464,6 +2471,8 @@ def test_filter_honours_customised_vault_and_lists_every_write(
     assert gitignore_relative not in relatives
     assert occupying_relative not in relatives
     assert relatives[untouched_relative] == b"#!/bin/sh\n# new end\n"
+    assert relatives[manifest_relative] == shipped_manifest
+    assert f"{manifest_relative}.dex-new" not in relatives
     assert relatives[f"{hook_relative}.dex-new"] == b"#!/bin/sh\n# shipped\n"
     assert relatives[f"{occupying_relative}.dex-new"] == (
         b"module.exports = { dex: true };\n"
@@ -2500,6 +2509,8 @@ def test_filter_honours_customised_vault_and_lists_every_write(
     assert gitignore_relative not in report.overwrites
     assert occupying_relative not in report.overwrites
     assert untouched_relative in report.overwrites
+    assert manifest_relative in report.overwrites
+    assert manifest.read_bytes() == stale_manifest
 
 
 def test_weak_core_match_still_refuses_and_prints_score(tmp_path: Path) -> None:
@@ -3084,6 +3095,9 @@ def test_completed_split_honours_customised_files_in_real_v18116_update_preview(
 
     historic = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
     vault, files = _post_split_customised_v1181_vault(tmp_path, historic)
+    stale_manifest = vault / "System" / ".installed-files.manifest"
+    stale_manifest.parent.mkdir(parents=True, exist_ok=True)
+    stale_manifest.write_bytes(b"# stale user-side installed-files list\n")
     hook_bytes = files["hook"].read_bytes()
     gitignore_bytes = files["gitignore"].read_bytes()
     agents_bytes = files["agents"].read_bytes()
@@ -3164,3 +3178,195 @@ def test_completed_split_honours_customised_files_in_real_v18116_update_preview(
         live for live, _sidecar in report.kept_with_new
     }
     assert ".gitignore" not in report.overwrites
+    assert "System/.installed-files.manifest" in overwrites
+    assert "System/.installed-files.manifest" in report.overwrites
+    assert stale_manifest.read_bytes() == b"# stale user-side installed-files list\n"
+
+
+_FOLLOW_UP_RELEASE_TAG = "dist/release/v1.97.37-3dab986"
+_STALE_MANIFEST_BYTES = b"# stale user-side installed-files list from before the hop\n"
+
+
+def _post_split_v18116_vault_with_stale_bookkeeping(tmp_path: Path) -> Path:
+    """A finished split already on v1.81.16 whose catalog-bound manifest is stale."""
+
+    repo = Path(__file__).resolve().parents[2]
+    vault = tmp_path / "foundation-vault"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--no-checkout",
+            str(repo),
+            str(vault),
+        ],
+        check=True,
+    )
+    _git(vault, "checkout", "--quiet", "--detach", bridge.FOUNDATION.commit)
+    _git(vault, "config", "user.name", "Dex Tests")
+    _git(vault, "config", "user.email", "update@example.com")
+    brain = vault / ".dex" / "brain.git"
+    brain.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--bare",
+            str(vault),
+            str(brain),
+        ],
+        check=True,
+    )
+    _git(brain, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(brain, "update-ref", "refs/dex/installed", bridge.FOUNDATION.commit)
+    _git(brain, "update-ref", "refs/remotes/upstream/release", bridge.FOUNDATION.commit)
+    (vault / ".git" / "dex-vault-v2").write_text('{"role":"vault"}\n', encoding="utf-8")
+    (brain / "dex-brain-v2").write_text(
+        json.dumps({"role": "brain", "installed": bridge.FOUNDATION.commit}) + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex").mkdir(parents=True, exist_ok=True)
+    (vault / "System" / ".dex" / "topology.json").write_text(
+        json.dumps(
+            {
+                "topology": "brain-vault-split",
+                "vaultGitDir": ".git",
+                "brainGitDir": ".dex/brain.git",
+                "installedRelease": bridge.FOUNDATION.commit,
+                "environment": {"DEX_VAULT": str(vault.resolve())},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex" / "migration-v2-state.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "status": "complete",
+                "phase": "P9",
+                "lastCompleted": "P9",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    archive = vault / ".dex" / "pre-split-archive.git"
+    archive.mkdir(exist_ok=True)
+    _git(archive, "init", "--bare", "--quiet")
+    (archive / "dex-pre-split-v2-archive.json").write_text("{}\n", encoding="utf-8")
+    manifest = vault / "System" / ".installed-files.manifest"
+    assert manifest.is_file()
+    manifest.write_bytes(_STALE_MANIFEST_BYTES)
+    interrupted = vault / "System" / ".dex" / "tx" / "interrupted-update"
+    interrupted.mkdir(parents=True)
+    (interrupted / "journal.jsonl").write_text(
+        json.dumps({"event": "BEGIN"})
+        + "\n"
+        + json.dumps({"event": "APPLY-START"})
+        + "\n",
+        encoding="utf-8",
+    )
+    committed = vault / "System" / ".dex" / "tx" / "finished-update"
+    committed.mkdir(parents=True)
+    (committed / "journal.jsonl").write_text(
+        json.dumps({"event": "COMMITTED"}) + "\n",
+        encoding="utf-8",
+    )
+    return vault
+
+
+def test_repair_bookkeeping_rewrites_stale_manifest_and_moves_interrupted_tx(
+    tmp_path: Path,
+) -> None:
+    vault = _post_split_v18116_vault_with_stale_bookkeeping(tmp_path)
+    brain = vault / ".dex" / "brain.git"
+    shipped = subprocess.run(
+        ["git", "-C", str(brain), "show", f"{bridge.FOUNDATION.commit}:System/.installed-files.manifest"],
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert shipped != _STALE_MANIFEST_BYTES
+    outputs: list[str] = []
+    result = bridge._repair_foundation_bookkeeping(
+        vault,
+        bridge.FOUNDATION,
+        input_fn=lambda _prompt: "APPLY",
+        output_fn=outputs.append,
+    )
+    preview_text = "\n".join(outputs)
+    assert result["repair"] == "applied"
+    assert "System/.installed-files.manifest" in preview_text
+    assert "System/.dex/tx/interrupted-update" in preview_text
+    assert (vault / "System" / ".installed-files.manifest").read_bytes() == shipped
+    interrupted = vault / "System" / ".dex" / "tx" / "interrupted-update"
+    assert not interrupted.exists()
+    aside_matches = list((vault / "System" / ".dex" / "tx-aside").glob("*/interrupted-update"))
+    assert len(aside_matches) == 1
+    assert (aside_matches[0] / "journal.jsonl").is_file()
+    assert (vault / "System" / ".dex" / "tx" / "finished-update" / "journal.jsonl").is_file()
+    second = bridge._repair_foundation_bookkeeping(
+        vault,
+        bridge.FOUNDATION,
+        input_fn=lambda _prompt: pytest.fail("idempotent repair must not ask for APPLY"),
+        output_fn=outputs.append,
+    )
+    assert second["repair"] == "already-current"
+
+
+def test_repaired_v18116_vault_plans_the_real_v19737_update(
+    tmp_path: Path,
+) -> None:
+    """After bookkeeping repair, v1.81.16 inventory/plan and 1.97.37 delivery succeed."""
+
+    vault = _post_split_v18116_vault_with_stale_bookkeeping(tmp_path)
+    with pytest.raises(Exception, match="release information|manifest"):
+        with _real_v18116_lifecycle_service(tmp_path / "before") as service:
+            service._service.build_inventory_and_plan(vault)
+    bridge._repair_foundation_bookkeeping(
+        vault,
+        bridge.FOUNDATION,
+        input_fn=lambda _prompt: "APPLY",
+        output_fn=lambda _line: None,
+    )
+    repo = Path(__file__).resolve().parents[2]
+    remote = tmp_path / "follow-up-remote"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--bare",
+            str(repo),
+            str(remote),
+        ],
+        check=True,
+    )
+    follow_commit = _git(remote, "rev-parse", f"{_FOLLOW_UP_RELEASE_TAG}^{{commit}}")
+    _git(remote, "branch", "-f", "release", follow_commit)
+    with _real_v18116_lifecycle_service(tmp_path / "after") as service:
+        planned = service._service.build_inventory_and_plan(vault)
+        assert "plan" in planned
+        delivered = service.deliver_latest_release(
+            vault,
+            remote_url=str(remote),
+            allow_test_transport=True,
+        )
+        assert delivered.get("status") == "delivered", delivered
+        previewed = service.build_and_preview_delivered_release(
+            vault, delivered["release"]
+        )
+        assert previewed.get("approval_token")
+        writes = previewed["preview"]["writes"]
+        assert isinstance(writes, list) and writes
+        assert any(
+            isinstance(item, dict)
+            and item.get("path") == "System/.installed-files.manifest"
+            for item in writes
+        )

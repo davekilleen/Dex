@@ -1042,6 +1042,11 @@ def _prepare(vault_root: str | Path, release_root: str | Path | None = None) -> 
     from core.lifecycle.byte_mode import ByteModeBlocked
     from core.lifecycle.byte_mode import ensure as ensure_byte_mode
 
+    from core.update.apply_update import vault_python_mismatch_message
+
+    mismatch = vault_python_mismatch_message(Path(vault_root))
+    if mismatch is not None:
+        raise PlanRejected(mismatch)
     try:
         ensure_byte_mode(Path(vault_root))
     except ByteModeBlocked as error:

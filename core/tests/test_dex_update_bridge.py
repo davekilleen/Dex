@@ -1840,6 +1840,14 @@ def test_bridge_resumes_offline_without_fetching_or_revalidating_an_advanced_cha
 
     service = CurrentMcpService()
     monkeypatch.setattr(bridge, "_foundation_is_installed", lambda _vault, _pin: True)
+    monkeypatch.setattr(
+        bridge,
+        "_repair_foundation_bookkeeping",
+        lambda *_args, **_kwargs: {
+            "repair": "already-current",
+            "preview": {"overwrites": [], "tx_aside": []},
+        },
+    )
 
     result = bridge.run_bridge(
         _vault(tmp_path),
@@ -1862,6 +1870,14 @@ def test_bridge_retry_finishes_missing_mcp_registration_without_repeating_update
 ) -> None:
     service = _SplitService()
     monkeypatch.setattr(bridge, "_foundation_is_installed", lambda _vault, _pin: True)
+    monkeypatch.setattr(
+        bridge,
+        "_repair_foundation_bookkeeping",
+        lambda *_args, **_kwargs: {
+            "repair": "already-current",
+            "preview": {"overwrites": [], "tx_aside": []},
+        },
+    )
 
     result = bridge.run_bridge(
         _vault(tmp_path),
@@ -1918,6 +1934,14 @@ def test_main_resumes_completed_foundation_from_installed_service_without_downlo
         lambda: pytest.fail("completed bridge must not download source"),
     )
     monkeypatch.setattr(bridge, "_load_lifecycle_service", lambda source: service)
+    monkeypatch.setattr(
+        bridge,
+        "_repair_foundation_bookkeeping",
+        lambda *_args, **_kwargs: {
+            "repair": "already-current",
+            "preview": {"overwrites": [], "tx_aside": []},
+        },
+    )
 
     assert bridge.main(["--vault", str(vault)]) == 0
     output = capsys.readouterr().out

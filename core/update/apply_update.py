@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -1362,6 +1363,37 @@ def _prove_latest_release_with_bounded_retry(
     raise AssertionError("bounded proof retry loop did not return")
 
 
+def vault_python_mismatch_message(vault_root: Path) -> str | None:
+    """Return a refusal when this vault has a venv this process is not using.
+
+    A system ``python3`` lacks Dex's packages (PyYAML). That used to surface
+    as ``channel-invalid``. If the notes folder has no ``.venv`` interpreter,
+    this returns None and the rest of the update path continues.
+    """
+    root = Path(vault_root)
+    venv = root / ".venv"
+    posix = venv / "bin" / "python"
+    windows = venv / "Scripts" / "python.exe"
+    if posix.exists():
+        interpreter = posix
+    elif windows.exists():
+        interpreter = windows
+    else:
+        return None
+    try:
+        if Path(sys.prefix).resolve() == venv.resolve():
+            return None
+    except OSError:
+        pass
+    return (
+        "This update must use the notes folder's own Python at "
+        + interpreter.as_posix()
+        + f". The Python running now is {sys.executable}, which is missing "
+        "Dex's packages. That is why the update channel can look invalid. "
+        "Run the same command with that vault Python."
+    )
+
+
 def deliver_latest_release(
     vault_root: Path,
     *,
@@ -1388,6 +1420,16 @@ def deliver_latest_release(
     )
 
     root = Path(vault_root).resolve()
+    mismatch = vault_python_mismatch_message(root)
+    if mismatch is not None:
+        return {
+            "status": "not-delivered",
+            "evidence": {
+                "status": "UNKNOWN",
+                "reason": "python-not-vault-venv",
+                "detail": mismatch,
+            },
+        }
     channel = release_channel.read_channel(root)
     effective_remote = remote_url or CANONICAL_REMOTE_URL
     evidence = _prove_latest_release_with_bounded_retry(
@@ -1413,6 +1455,20 @@ def deliver_latest_release(
     _verify_official_origin(root, brain_git)
     branch = release_channel.release_branch(channel)
     if branch is None:
+        if channel == "missing-dependency":
+            return {
+                "status": "not-delivered",
+                "evidence": {
+                    "status": "UNKNOWN",
+                    "reason": "missing-dependency",
+                    "detail": vault_python_mismatch_message(root)
+                    or (
+                        "This Python is missing PyYAML, so Dex cannot read the "
+                        "update channel. Use the notes folder's own Python at "
+                        ".venv/bin/python (Windows: .venv\\Scripts\\python.exe)."
+                    ),
+                },
+            }
         return {"status": "not-delivered", "evidence": {"status": "UNKNOWN", "reason": "channel-invalid"}}
     transport = git_runner or GitRunner(allowed_protocol="file" if allow_test_transport else "https")
     for attempt in (1, 2):

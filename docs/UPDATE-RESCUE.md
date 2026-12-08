@@ -237,7 +237,19 @@ that file is the preview, not the change.
 
 **When it finishes.** The last line says stage one of two is complete, names the
 version now installed, and tells you to run `/dex-update` next. Do that: the
-install is working, but it is not yet on the current release.
+install is working, but it is not yet on the current release. Run `/dex-update`
+with this notes folder's own Python at `.venv/bin/python`. Do not use system
+`python3` — it is missing a package Dex needs, and the update then refuses.
+
+**If this notes folder is already on v1.81.16 and `/dex-update` refuses** because
+the installed-files list does not match the catalog, run the same downloaded
+rescue with `--repair-bookkeeping`. It rewrites only Dex-owned bookkeeping
+files after checking that Dex's private code store is at v1.81.16, moves
+leftover interrupted update folders aside, and waits for `APPLY`.
+
+```bash
+python3 "$BRIDGE_DIR/dex-update-bridge.py" --vault "$PWD" --repair-bookkeeping
+```
 
 **If the vault has been moved, copied, or renamed.** That is fine. Dex records
 where the vault lives, and moving it makes that note stale; the bridge notices,
