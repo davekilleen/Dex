@@ -9,6 +9,15 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Doctor finds the old GitHub sync hook
+
+An outdated start-up hook could survive updates, show a confusing GitHub sync failure every session, and cause JSON errors in newer Claude Code on Mac.
+
+**What this fixes for you:**
+
+* **Doctor spots the retired hook in either settings file.** With your approval, it saves a dated backup and removes only that hook, leaving your own settings and hooks alone.
+* **Doctor warns about similar JSON output problems in your own start-up hooks.** It leaves those hooks untouched.
+
 ### Claude can't copy, download or write into your private or system folders
 
 Claude could already be stopped from making folders in places like your SSH keys or system files, but a copy, move, download or `>` into those same places wasn't checked.
