@@ -2769,7 +2769,13 @@ def test_jobs_loaded_treats_a_live_pid_as_authoritative_over_a_previous_exit(mon
     assert result.verdict == "OK"
 
 
-def test_jobs_loaded_does_not_treat_pid_zero_as_a_running_service(monkeypatch, context):
+@pytest.mark.parametrize(
+    "wait_status, wording",
+    [(256, "last exited with code 1"), (15, "was stopped by signal 15")],
+)
+def test_jobs_loaded_does_not_treat_pid_zero_as_a_running_service(
+    monkeypatch, context, wait_status, wording
+):
     _write_plist(context, "com.dex.meeting-intel")
     monkeypatch.setattr(doctor, "_is_macos", lambda: True)
     monkeypatch.setattr(doctor, "_launchctl_domain_check", lambda: None)
@@ -2777,13 +2783,13 @@ def test_jobs_loaded_does_not_treat_pid_zero_as_a_running_service(monkeypatch, c
     monkeypatch.setattr(
         doctor,
         "_launchctl_status",
-        lambda _label: {"loaded": True, "pid": 0, "last_exit_status": -15},
+        lambda _label: {"loaded": True, "pid": 0, "last_exit_status": wait_status},
     )
 
     result = doctor._probe_jobs_loaded(context)
 
     assert result.verdict == "BROKEN"
-    assert "last exited with status -15" in result.detail
+    assert wording in result.detail
 
 
 def test_jobs_loaded_maps_invalid_or_unsubstituted_plist_to_broken_t2(monkeypatch, context):
@@ -3476,6 +3482,18 @@ def test_preflight_queue_maps_server_and_queued_errors_to_broken(monkeypatch, co
     queued = doctor._probe_preflight_queue(context)
     assert queued.verdict == "BROKEN"
     assert queued.heal is None
+
+
+def test_preflight_checks_additional_registered_core_server(monkeypatch, context):
+    server = context.vault_root / "core" / "mcp" / "beta_server.py"
+    server.parent.mkdir(parents=True)
+    server.write_text("# valid script")
+    _write_mcp_config(context, {"beta-mcp": {"command": sys.executable, "args": [str(server)]}})
+    monkeypatch.setattr(doctor.preflight.importlib.util, "find_spec", lambda _name: object())
+
+    result = doctor._probe_preflight_queue(context)
+
+    assert result.verdict == "OK"
 
 
 def test_preflight_surfaces_unknown_registered_core_server(monkeypatch, context):

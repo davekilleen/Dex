@@ -108,6 +108,16 @@ is the normal shape of a real notes folder.
   run Git filters; `--rollback` checks tracked bytes without Git filters
   and leaves them alone.
 
+### Doctor reports real problems instead of old alarms
+
+Doctor could report unchecked servers after an update, keep undated errors around forever, and show confusing numbers when a background job failed.
+
+**What this fixes for you:**
+
+* **Your local Python MCP servers are checked.** Doctor checks additional servers in Dex's MCP folder, and refreshes its cached checks after an update.
+* **Errors without a usable date count as history.** They no longer make an otherwise healthy checkup look broken.
+* **Background job failures show the real exit code or signal.** An exit code of 1 is no longer reported as status 256.
+
 ### Claude can't copy, download or write into your private or system folders
 
 Claude could already be stopped from making folders in places like your SSH keys or system files, but a copy, move, download or `>` into those same places wasn't checked.
