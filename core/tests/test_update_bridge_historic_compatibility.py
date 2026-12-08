@@ -2671,7 +2671,6 @@ def test_downloaded_bridge_does_not_treat_temp_parent_as_dex_checkout(
     )
     monkeypatch.setattr(bridge, "__file__", str(script))
     assert bridge._bridge_checkout_root() is None
-    assert bridge._current_migrator_bytes() is None
 
 
 def test_downloaded_bridge_named_scripts_does_not_use_a_planted_migrator(
@@ -2695,12 +2694,53 @@ def test_downloaded_bridge_named_scripts_does_not_use_a_planted_migrator(
     )
     monkeypatch.setattr(bridge, "__file__", str(script))
     assert bridge._bridge_checkout_root() is None
-    assert bridge._current_migrator_bytes() is None
     original = subprocess.run(
         [
             "git",
             "-C",
             str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._TOPOLOGY_MIGRATOR_RELATIVE.as_posix()}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched = bridge._patch_foundation_migrator(original)
+    assert b"process.exit(42);" not in patched
+    assert b"symlink kept; Dex will not follow or write through it" in patched
+
+
+def test_downloaded_bridge_named_scripts_does_not_use_working_tree_migrator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real v1.81.16 Git store still cannot supply a planted working-tree converter."""
+
+    source = Path(__file__).resolve().parents[2]
+    plant = tmp_path / "plant"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--shared", "--no-checkout", str(source), str(plant)],
+        check=True,
+    )
+    scripts = plant / "scripts"
+    scripts.mkdir(parents=True)
+    script = scripts / "dex_update_bridge.py"
+    script.write_text("# downloaded rescue\n", encoding="utf-8")
+    planted = plant / "core" / "migrations" / "v1-to-v2-brain-vault-split.cjs"
+    planted.parent.mkdir(parents=True)
+    planted.write_text(
+        "P2 refused symlinked vault entries\n"
+        "// symlink kept; Dex will not follow or write through it\n"
+        "process.exit(42);\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bridge, "__file__", str(script))
+    root = bridge._bridge_checkout_root()
+    assert root == plant.resolve()
+    original = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(source),
             "show",
             f"{bridge.FOUNDATION.commit}:{bridge._TOPOLOGY_MIGRATOR_RELATIVE.as_posix()}",
         ],

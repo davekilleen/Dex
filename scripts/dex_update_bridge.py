@@ -1943,7 +1943,9 @@ def _bridge_checkout_root() -> Path | None:
     ``scripts``. Only treat the parent as Dex when this file is the in-repo
     ``scripts/dex_update_bridge.py`` and that Git store actually contains the
     pinned foundation release, so a planted ``/tmp/scripts`` plus an empty
-    ``/tmp/.git`` cannot supply the topology migrator.
+    ``/tmp/.git`` cannot be used as a Git object store. The topology converter
+    Node runs is still never taken from this working tree — see
+    ``_patch_foundation_migrator``.
     """
 
     script = Path(__file__).resolve()
@@ -2847,24 +2849,19 @@ def _rewrite_pinned_migrator(content: bytes) -> bytes:
     return text.encode("utf-8")
 
 
-def _current_migrator_bytes() -> bytes | None:
-    root = _bridge_checkout_root()
-    if root is None:
-        return None
-    path = root / _TOPOLOGY_MIGRATOR_RELATIVE
-    if path.is_symlink() or not path.is_file():
-        return None
-    return path.read_bytes()
-
-
 def _patch_foundation_migrator(content: bytes) -> bytes:
-    """Keep shortcuts and Dex-owned files on the pinned 1.81.16 migrator."""
+    """Keep shortcuts and Dex-owned files on the pinned 1.81.16 migrator.
+
+    ``content`` is the closed v1.81.16 converter from the disposable
+    foundation checkout. Rewrite those bytes in memory. Never substitute a
+    working-tree ``.cjs`` from beside this script: Git object identity of
+    v1.81.16 is not a validated source of the JavaScript Node runs, and a
+    planted converter that already contains the keep-symlink marker would
+    otherwise pass the later digest (which hashes the file after the swap).
+    """
 
     if b"P2 refused symlinked vault entries" not in content:
         return content
-    current = _current_migrator_bytes()
-    if current is not None and b"symlink kept; Dex will not follow or write through it" in current:
-        return current
     return _rewrite_pinned_migrator(content)
 
 

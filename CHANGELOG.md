@@ -100,7 +100,9 @@ is the normal shape of a real notes folder.
 * **A downloaded rescue file cannot pretend to be inside Dex.** Saving the
   rescue as `scripts/dex_update_bridge.py` next to a fake Git folder does
   not make Dex treat that folder as the Dex checkout. Only a real Dex
-  copy that already holds the pinned v1.81.16 release is used that way.
+  copy that already holds the pinned v1.81.16 release is used that way,
+  and even then the converter Node runs is Dex's known v1.81.16 copy
+  with Dex's own patches — never a converter file sitting in that folder.
 * **Checking which Dex copy you have cannot run commands from the notes
   folder.** The rescue hashes files as they sit on disk, the same way a
   checkup does, before you type APPLY. The backup after APPLY saves files
