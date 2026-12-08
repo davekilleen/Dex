@@ -3526,7 +3526,12 @@ def _probe_jobs_loaded(context: DoctorContext) -> ProbeResult:
                 elif status["last_exit_status"] is None:
                     unknowns.append(f"{label} is loaded but has no observable LastExitStatus")
                 elif status["last_exit_status"] != 0:
-                    issues.append((2, f"{label} last exited with status {status['last_exit_status']}"))
+                    wait_status = status["last_exit_status"]
+                    signal = wait_status & 0x7f
+                    if signal == 0:
+                        issues.append((2, f"{label} last exited with code {wait_status >> 8}"))
+                    else:
+                        issues.append((2, f"{label} was stopped by signal {signal}"))
     offloaded_note = (
         f"{offloaded_count} launch agent{' is' if offloaded_count == 1 else 's are'} "
         "owned by Dex Solo and offloaded from Core"

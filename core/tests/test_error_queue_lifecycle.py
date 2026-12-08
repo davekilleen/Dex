@@ -109,7 +109,7 @@ def test_error_retention_policy_is_thirty_days() -> None:
     assert dex_logger.STALE_ERROR_DAYS == 30
 
 
-def test_write_prunes_stale_entries_keeps_unknown_dates_and_caps_at_fifty(vault: Path) -> None:
+def test_write_prunes_stale_and_unknown_dates_and_caps_at_fifty(vault: Path) -> None:
     recent = [
         {
             "id": f"recent-{index}",
@@ -125,12 +125,27 @@ def test_write_prunes_stale_entries_keeps_unknown_dates_and_caps_at_fifty(vault:
     }
     unknown = {"id": "unknown", "timestamp": "not-a-date"}
 
-    dex_logger._write_queue([stale, *recent, unknown], now=NOW)
+    dex_logger._write_queue([stale, *recent, unknown, {"id": "undated"}], now=NOW)
 
     saved = _queue(vault)
     assert len(saved) == 50
     assert all(entry["id"] != "stale" for entry in saved)
-    assert any(entry["id"] == "unknown" for entry in saved)
+    assert all(entry["id"] not in {"unknown", "undated"} for entry in saved)
+
+
+@pytest.mark.parametrize("timestamp", [{}, {"timestamp": "not-a-date"}, {"timestamp": None}])
+def test_undated_error_is_history_not_current_breakage(vault, monkeypatch, timestamp):
+    _healthy_preflight(monkeypatch)
+    entry = {"id": "undated", "acknowledged": False, **timestamp}
+    queue_path = vault / ".logs" / "error-queue.json"
+    queue_path.parent.mkdir()
+    queue_path.write_text(json.dumps([entry]))
+
+    assert dex_logger.get_unacknowledged_errors(now=NOW) == []
+    assert dex_logger.get_historical_errors(now=NOW) == [entry]
+    result = doctor._probe_preflight_queue(_context(vault, NOW))
+    assert result.verdict == "OK"
+    assert "dates unavailable" in result.detail
 
 
 def test_error_ages_into_history_and_no_longer_breaks_doctor(

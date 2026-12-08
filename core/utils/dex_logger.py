@@ -179,17 +179,17 @@ def _entry_timestamp(entry: object) -> Optional[datetime]:
 def _is_stale(entry: object, *, now: datetime) -> bool:
     timestamp = _entry_timestamp(entry)
     if timestamp is None:
-        return False
+        return True
     return timestamp < now - timedelta(days=STALE_ERROR_DAYS)
 
 
 def _prune_queue(entries: list, *, now: Optional[datetime] = None) -> list:
     """Apply the queue's age policy and size bound in one place."""
     reference_time = _normalized_now(now)
-    recent_or_unknown = [
+    recent = [
         entry for entry in entries if not _is_stale(entry, now=reference_time)
     ]
-    return recent_or_unknown[-MAX_ERROR_ENTRIES:]
+    return recent[-MAX_ERROR_ENTRIES:]
 
 
 def _write_queue(entries: list, *, now: Optional[datetime] = None) -> None:
