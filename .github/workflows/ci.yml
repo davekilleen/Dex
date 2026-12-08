@@ -321,6 +321,10 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     runs-on: macos-latest
+    # Hosted macOS VMs have been reclaimed mid-shard (exit 143, runner
+    # shutdown). Cap the job so a hung or preempted shard cannot sit for the
+    # default six hours; a healthy shard finishes well under this.
+    timeout-minutes: 45
     env:
       VAULT_PATH: core/tests/fixtures/vault
       COVERAGE_FILE: coverage-shard-${{ matrix.shard }}.data
