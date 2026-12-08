@@ -624,11 +624,22 @@ def _compose_package_json(release_blob: bytes, vault_root: Path) -> bytes:
         raise CompositionError("package.json is not JSON") from error
     if not isinstance(existing, dict) or not isinstance(release, dict):
         raise CompositionError("package.json is not an object")
+    extra = False
     for key, value in existing.items():
         if key not in release:
             release[key] = value
+            extra = True
         elif isinstance(value, dict) and isinstance(release[key], dict):
-            release[key].update({name: extra for name, extra in value.items() if name not in release[key]})
+            nested = {
+                name: extra_value
+                for name, extra_value in value.items()
+                if name not in release[key]
+            }
+            if nested:
+                release[key].update(nested)
+                extra = True
+    if not extra:
+        return release_blob
     return (json.dumps(release, indent=2) + "\n").encode("utf-8")
 
 

@@ -2140,6 +2140,15 @@ def test_package_rule_agrees_across_bridge_and_current_planner(tmp_path: Path) -
     assert json.loads(current) == expected
 
 
+def test_package_compose_keeps_shipped_bytes_when_there_are_no_user_additions(
+    tmp_path: Path,
+) -> None:
+    foundation = b'{\n  "name": "dex-pkm",\n  "version": "1.97.37"\n}'
+    (tmp_path / "package.json").write_bytes(foundation)
+    assert apply_update._compose_package_json(foundation, tmp_path) is foundation
+    assert bridge._merge_package_json(foundation, foundation, b"{}") is foundation
+
+
 def test_v1181_downloaded_copy_with_unrelated_git_and_custom_package_json(
     tmp_path: Path,
 ) -> None:

@@ -2414,11 +2414,22 @@ def _merge_package_json(foundation: bytes, user: bytes, historic: bytes) -> byte
     existing = json.loads(user)
     if not isinstance(release, dict) or not isinstance(existing, dict):
         raise ValueError("package.json is not an object")
+    extra = False
     for key, value in existing.items():
         if key not in release:
             release[key] = value
+            extra = True
         elif isinstance(value, dict) and isinstance(release[key], dict):
-            release[key].update({name: extra for name, extra in value.items() if name not in release[key]})
+            nested = {
+                name: extra_value
+                for name, extra_value in value.items()
+                if name not in release[key]
+            }
+            if nested:
+                release[key].update(nested)
+                extra = True
+    if not extra:
+        return foundation
     return (json.dumps(release, indent=2) + "\n").encode("utf-8")
 
 

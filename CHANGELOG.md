@@ -28,7 +28,8 @@ is the normal shape of a real notes folder.
   Files you changed are kept. Files you deleted are reported and not put back.
   Settings files keep your additions while taking Dex's new settings, including
   newly shipped hooks. The version file takes Dex's current version and keys,
-  preserving your extra keys and scripts. The preview lists each group in plain
+  preserving your extra keys and scripts. If you did not add extra keys, that
+  file stays as Dex shipped it. The preview lists each group in plain
   English before you type APPLY.
 * **Your notes, tasks, and personal instructions stay put.** The rescue still
   refuses to guess on a copy it does not recognise, and it never deletes or
