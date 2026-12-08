@@ -2514,6 +2514,95 @@ def test_hooks_wired_detects_missing_bare_executable(monkeypatch, context):
     assert "node" in result.detail
 
 
+RETIRED_GIT_PULL = (
+    r"""git pull --quiet 2>/dev/null && echo '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"\n✅ Synced with GitHub (pulled latest changes)\n"}}' || echo '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"\n⚠️  Could not sync with GitHub (check your connection)\n"}}'"""
+)
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "settings.local.json"])
+def test_hooks_retired_git_pull_detection_and_heal(context, filename):
+    _write_valid_configs(context)
+    path = context.vault_root / ".claude" / filename
+    retired = {"type": "command", "command": RETIRED_GIT_PULL}
+    custom = {"type": "command", "command": "git pull --ff-only"}
+    other_event = [{"hooks": [retired]}]
+    settings = {
+        "permissions": {"allow": ["Read"]},
+        "hooks": {
+            "SessionStart": [
+                {"matcher": "startup", "hooks": [retired, custom]},
+                {"hooks": [{"type": "command", "command": RETIRED_GIT_PULL.replace("git pull", "git  pull").replace("Synced with GitHub", "Synced  with GitHub")}]},
+            ],
+            "SessionEnd": other_event,
+        },
+    }
+    raw = json.dumps(settings, ensure_ascii=False).encode("utf-8")
+    path.write_bytes(raw)
+    result = doctor._probe_hooks_wired(context)
+    assert result.verdict == "BROKEN"
+    assert f".claude/{filename}" in result.detail
+    assert "retired Dex start-up hook" in result.detail
+    assert result.heal.tier == 2 and not result.heal.applied
+    assert path.read_bytes() == raw
+
+    assert doctor.main(["--remove-retired-git-pull"], context=context) == 0
+    backups = list(path.parent.glob(f"{filename}.bak-*"))
+    assert len(backups) == 1 and backups[0].read_bytes() == raw
+    settings["hooks"]["SessionStart"] = [{"matcher": "startup", "hooks": [custom]}]
+    assert path.read_text() == json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
+    assert doctor._probe_hooks_wired(context).verdict == "OK"
+    assert doctor._heal_retired_git_pull(context) == []
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "settings.local.json"])
+def test_hooks_unsafe_echo_warns_without_heal(context, filename):
+    _write_valid_configs(context)
+    path = context.vault_root / ".claude" / filename
+    commands = [
+        r"""echo '{"additionalContext":"hello\nworld"}'""",
+        "git pull --quiet",
+    ]
+    path.write_text(json.dumps({"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": cmd} for cmd in commands]}
+    ]}}))
+    result = doctor._probe_hooks_wired(context)
+    assert result.verdict == "OK"
+    assert "WARNING" in result.detail and filename in result.detail and "zsh" in result.detail
+    assert result.heal is None
+    raw = path.read_bytes()
+    assert doctor._heal_retired_git_pull(context) == []
+    assert path.read_bytes() == raw
+    assert not list(path.parent.glob("*.bak-*"))
+
+
+@pytest.mark.parametrize("command", [
+    r"""printf '%s' '{"additionalContext":"hello\nworld"}'""",
+    r"""echo 'plain text\n'""",
+    r"""echo '{"additionalContext":"hello"}'""",
+    r"""jq -n '{"additionalContext":"hello\nworld"}'""",
+])
+def test_hooks_safe_json_output_not_warned(command):
+    assert not doctor._echo_json_newline(command)
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "settings.local.json"])
+def test_retired_hook_heal_refuses_unparseable_settings(monkeypatch, context, filename):
+    _write_valid_configs(context)
+    parent = context.vault_root / ".claude"
+    other = "settings.local.json" if filename == "settings.json" else "settings.json"
+    (parent / other).write_text(json.dumps({"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": RETIRED_GIT_PULL}]}
+    ]}}))
+    (parent / filename).write_text("{invalid\n")
+    before = {p.name: p.read_bytes() for p in parent.iterdir()}
+    _stub_probes(monkeypatch, exclude={"hooks.wired"})
+    result = _check(doctor.collect(context=context), "hooks.wired")
+    assert result["verdict"] == "UNKNOWN"
+    assert filename in result["detail"]
+    assert doctor.main(["--remove-retired-git-pull"], context=context) == 1
+    assert {p.name: p.read_bytes() for p in parent.iterdir()} == before
+
+
 def test_hooks_invalid_settings_becomes_unknown_in_the_runner(monkeypatch, context):
     settings = context.vault_root / ".claude" / "settings.json"
     settings.parent.mkdir()
@@ -2780,7 +2869,13 @@ def test_jobs_loaded_treats_a_live_pid_as_authoritative_over_a_previous_exit(mon
     assert result.verdict == "OK"
 
 
-def test_jobs_loaded_does_not_treat_pid_zero_as_a_running_service(monkeypatch, context):
+@pytest.mark.parametrize(
+    "wait_status, wording",
+    [(256, "last exited with code 1"), (15, "was stopped by signal 15")],
+)
+def test_jobs_loaded_does_not_treat_pid_zero_as_a_running_service(
+    monkeypatch, context, wait_status, wording
+):
     _write_plist(context, "com.dex.meeting-intel")
     monkeypatch.setattr(doctor, "_is_macos", lambda: True)
     monkeypatch.setattr(doctor, "_launchctl_domain_check", lambda: None)
@@ -2788,13 +2883,13 @@ def test_jobs_loaded_does_not_treat_pid_zero_as_a_running_service(monkeypatch, c
     monkeypatch.setattr(
         doctor,
         "_launchctl_status",
-        lambda _label: {"loaded": True, "pid": 0, "last_exit_status": -15},
+        lambda _label: {"loaded": True, "pid": 0, "last_exit_status": wait_status},
     )
 
     result = doctor._probe_jobs_loaded(context)
 
     assert result.verdict == "BROKEN"
-    assert "last exited with status -15" in result.detail
+    assert wording in result.detail
 
 
 def test_jobs_loaded_maps_invalid_or_unsubstituted_plist_to_broken_t2(monkeypatch, context):
@@ -3487,6 +3582,18 @@ def test_preflight_queue_maps_server_and_queued_errors_to_broken(monkeypatch, co
     queued = doctor._probe_preflight_queue(context)
     assert queued.verdict == "BROKEN"
     assert queued.heal is None
+
+
+def test_preflight_checks_additional_registered_core_server(monkeypatch, context):
+    server = context.vault_root / "core" / "mcp" / "beta_server.py"
+    server.parent.mkdir(parents=True)
+    server.write_text("# valid script")
+    _write_mcp_config(context, {"beta-mcp": {"command": sys.executable, "args": [str(server)]}})
+    monkeypatch.setattr(doctor.preflight.importlib.util, "find_spec", lambda _name: object())
+
+    result = doctor._probe_preflight_queue(context)
+
+    assert result.verdict == "OK"
 
 
 def test_preflight_surfaces_unknown_registered_core_server(monkeypatch, context):

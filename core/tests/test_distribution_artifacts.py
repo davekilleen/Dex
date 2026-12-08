@@ -102,6 +102,7 @@ RELEASE_BUILD_INPUTS = (
     "scripts/build-release.sh",
     "scripts/build-vault-bundle.sh",
     "scripts/check-catalog-coverage.py",
+    "scripts/check-integration-template-state.py",
     "scripts/check-release-catalog-tag-identity.py",
     "scripts/check-tau-removal.py",
     "scripts/compose-vault-gitignore.py",
@@ -1607,10 +1608,9 @@ def test_update_rescue_acquires_verifies_then_runs_released_bridge() -> None:
 
 
 def test_distribution_check_rejects_enabled_integration_templates(tmp_path: Path) -> None:
-    clone = _clone_repo(tmp_path, "integration-template-check")
-
-    shutil.copy2(REPO_ROOT / "scripts/verify-distribution.sh", clone / "scripts/verify-distribution.sh")
-    integrations = clone / "System/integrations"
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    integrations = tmp_path / "System/integrations"
+    integrations.mkdir(parents=True)
     (integrations / "config.yaml").write_text(
         "enabled:\n  notion: false\nhooks:\n  meeting_prep:\n    use_notion: false\n",
         encoding="utf-8",
@@ -1625,41 +1625,38 @@ def test_distribution_check_rejects_enabled_integration_templates(tmp_path: Path
         encoding="utf-8",
     )
     subprocess.run(
-        [
-            "git",
-            "rm",
-            "--quiet",
-            "--ignore-unmatch",
-            "--",
-            "System/integrations/slack.yaml",
-        ],
-        cwd=clone,
+        ["git", "add", "--", "System/integrations/config.yaml"],
+        cwd=tmp_path,
         check=True,
     )
+    command = [sys.executable, str(REPO_ROOT / "scripts/check-integration-template-state.py")]
+    safe = subprocess.run(
+        command,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=240,
+    )
+    assert safe.returncode == 0, safe.stderr
+    assert safe.stdout == ""
+
     subprocess.run(
         [
             "git",
             "add",
             "-f",
             "--",
-            "scripts/verify-distribution.sh",
-            "System/integrations/config.yaml",
             "System/integrations/enabled-fixture.yaml",
             "System/integrations/flow-fixture.yaml",
             "System/integrations/hooks-fixture.yaml",
         ],
-        cwd=clone,
-        check=True,
-    )
-    subprocess.run(
-        ["git", "commit", "--quiet", "-m", "test: add unsafe integration templates"],
-        cwd=clone,
+        cwd=tmp_path,
         check=True,
     )
 
     result = subprocess.run(
-        ["bash", "scripts/verify-distribution.sh"],
-        cwd=clone,
+        command,
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=240,
@@ -1669,6 +1666,10 @@ def test_distribution_check_rejects_enabled_integration_templates(tmp_path: Path
     assert "enabled-fixture.yaml:1:enabled: true" in result.stdout
     assert "flow-fixture.yaml:1:slack: {enabled: true}" in result.stdout
     assert "hooks-fixture.yaml:3:  meeting_prep: true" in result.stdout
+    assert len(result.stdout.splitlines()) == 3
+    assert "python3 scripts/check-integration-template-state.py" in (
+        REPO_ROOT / "scripts/verify-distribution.sh"
+    ).read_text(encoding="utf-8")
 
 
 def test_tau_removal_source_package_lock_reference_and_quarantine_contract() -> None:

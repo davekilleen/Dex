@@ -18,6 +18,25 @@ After a successful update, Dex could still tell you that you were several releas
 * **Update notices use the release you actually installed.** You won't be prompted to repeat an update just because that local file is out of date.
 * **Your additions to package.json stay, and Dex's own settings move forward.** Doctor also tells you if the version in that file disagrees with the installed release.
 
+### Doctor finds the old GitHub sync hook
+
+An outdated start-up hook could survive updates, show a confusing GitHub sync failure every session, and cause JSON errors in newer Claude Code on Mac.
+
+**What this fixes for you:**
+
+* **Doctor spots the retired hook in either settings file.** With your approval, it saves a dated backup and removes only that hook, leaving your own settings and hooks alone.
+* **Doctor warns about similar JSON output problems in your own start-up hooks.** It leaves those hooks untouched.
+
+### Doctor reports real problems instead of old alarms
+
+Doctor could report unchecked servers after an update, keep undated errors around forever, and show confusing numbers when a background job failed.
+
+**What this fixes for you:**
+
+* **Your local Python MCP servers are checked.** Doctor checks additional servers in Dex's MCP folder, and refreshes its cached checks after an update.
+* **Errors without a usable date count as history.** They no longer make an otherwise healthy checkup look broken.
+* **Background job failures show the real exit code or signal.** An exit code of 1 is no longer reported as status 256.
+
 ### Claude can't copy, download or write into your private or system folders
 
 Claude could already be stopped from making folders in places like your SSH keys or system files, but a copy, move, download or `>` into those same places wasn't checked.

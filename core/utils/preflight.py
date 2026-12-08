@@ -10,7 +10,7 @@ Checks:
 2. Can core dependencies import?
 3. Is VAULT_PATH accessible?
 
-Caches results in .logs/mcp-health.json — re-checks when config changes or > 24h old.
+Caches results in .logs/mcp-health.json — re-checks when config or checker changes or > 24h old.
 Target: < 500ms total.
 """
 
@@ -93,6 +93,19 @@ def config_hash() -> str:
     if not config_path.exists():
         return ""
     return hashlib.md5(config_path.read_bytes()).hexdigest()[:12]
+
+
+def checker_fingerprint() -> str:
+    """Invalidate cached checks when Dex or its known server list changes."""
+    version = None
+    try:
+        package = json.loads((Path(get_vault_path()) / "package.json").read_text())
+        if isinstance(package, dict) and isinstance(package.get("version"), str):
+            version = package["version"]
+    except (OSError, ValueError):
+        pass
+    payload = json.dumps([sorted(SERVER_MODULES.items()), version])
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def get_configured_servers() -> list[str]:
@@ -278,6 +291,9 @@ def needs_recheck(health: dict) -> bool:
     if health.get("configHash") != current_hash:
         return True
 
+    if health.get("checkerFingerprint") != checker_fingerprint():
+        return True
+
     # Last check > 24 hours ago
     last_check = health.get("lastCheck")
     if not last_check:
@@ -295,7 +311,12 @@ def needs_recheck(health: dict) -> bool:
         try:
             errors = json.loads(error_queue_path.read_text())
             for err in errors:
-                if not err.get("acknowledged") and err.get("timestamp", "") > (last_check or ""):
+                if (
+                    isinstance(err, dict)
+                    and not err.get("acknowledged")
+                    and isinstance(err.get("timestamp"), str)
+                    and err["timestamp"] > (last_check or "")
+                ):
                     return True
         except (json.JSONDecodeError, IOError):
             pass
@@ -303,24 +324,55 @@ def needs_recheck(health: dict) -> bool:
     return False
 
 
+def _additional_server_path(server_name: str) -> Path | None:
+    """Find a configured local Python script inside this vault's MCP directory."""
+    entry = get_configured_server_entries().get(server_name, {})
+    if entry.get("type") in {"http", "sse", "streamable-http"} or "url" in entry:
+        return None
+    args = entry.get("args")
+    if not isinstance(args, list):
+        return None
+    root = Path(get_vault_path())
+    mcp_dir = (root / "core" / "mcp").resolve()
+    for arg in args:
+        if not isinstance(arg, str) or arg.startswith("-") or "://" in arg:
+            continue
+        arg = arg.replace("${CLAUDE_PROJECT_DIR}", str(root)).replace("$CLAUDE_PROJECT_DIR", str(root))
+        path = Path(os.path.expanduser(os.path.expandvars(arg)))
+        if path.suffix != ".py":
+            continue
+        path = root / path
+        try:
+            path.resolve().relative_to(mcp_dir)
+        except (ValueError, OSError, RuntimeError):
+            continue
+        return path
+    return None
+
+
 def check_server(server_name: str) -> dict:
     """Run fast health check for a single MCP server."""
     mcp_dir = Path(get_vault_path()) / "core" / "mcp"
     module_file = SERVER_MODULES.get(server_name)
-
-    if not module_file:
-        # Not a known dex-core server — might be user-added, skip
-        return {"status": "unknown", "note": "Not a core Dex server"}
-
-    full_path = mcp_dir / module_file
+    user_server = not module_file
+    if user_server:
+        full_path = _additional_server_path(server_name)
+        if full_path is None:
+            return {"status": "unknown", "note": "Not a core Dex server"}
+        module_file = full_path.name
+    else:
+        full_path = mcp_dir / module_file
     label = SERVER_LABELS.get(server_name, server_name)
+    metadata = {"userServer": True, "label": label} if user_server else {}
 
     # Check 1: Does the file exist?
-    if not full_path.exists():
+    if not full_path.is_file():
         return {
+            **metadata,
             "status": "error",
             "error": f"Server file not found: {module_file}",
-            "humanError": f"{label} is missing — dex-core may need reinstalling",
+            "humanError": (f"{label} is missing — check its configured script" if user_server
+                           else f"{label} is missing — dex-core may need reinstalling"),
         }
 
     # Check 2: Can Python parse it? (syntax check, no execution)
@@ -329,6 +381,7 @@ def check_server(server_name: str) -> dict:
         py_compile.compile(str(full_path), doraise=True)
     except py_compile.PyCompileError as e:
         return {
+            **metadata,
             "status": "error",
             "error": str(e),
             "humanError": f"{label} has a syntax error — may need updating",
@@ -340,18 +393,20 @@ def check_server(server_name: str) -> dict:
         spec = importlib.util.find_spec("mcp")
         if spec is None:
             return {
+                **metadata,
                 "status": "error",
                 "error": "mcp package not found",
                 "humanError": f"{label} can't start: 'mcp' package missing (pip install mcp)",
             }
     except (ModuleNotFoundError, ValueError):
         return {
+            **metadata,
             "status": "error",
             "error": "mcp package not importable",
             "humanError": f"{label} can't start: 'mcp' package broken",
         }
 
-    return {"status": "ok"}
+    return {"status": "ok", **metadata}
 
 
 def run_preflight() -> dict:
@@ -383,6 +438,7 @@ def run_preflight() -> dict:
     health = {
         "lastCheck": now,
         "configHash": config_hash(),
+        "checkerFingerprint": checker_fingerprint(),
         "servers": servers,
     }
 
