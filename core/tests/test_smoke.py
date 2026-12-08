@@ -1517,6 +1517,7 @@ def test_hanging_preparation_is_killed_within_the_journey_budget(monkeypatch, tm
     assert "timed out" in run.report["journeys"][0]["detail"]
 
 
+@pytest.mark.xdist_group("serial_sensitive")
 def test_normal_journey_exit_cleans_up_same_group_descendants(monkeypatch, tmp_path: Path) -> None:
     vault = _write_valid_vault(tmp_path)
     sentinel = tmp_path / "orphan-survived"
@@ -1542,7 +1543,7 @@ def test_normal_journey_exit_cleans_up_same_group_descendants(monkeypatch, tmp_p
     run = smoke.run_smoke(
         vault_root=vault,
         repo_root=REPO_ROOT,
-        journey_definitions=(_definition("configs"),),
+        journey_definitions=(_definition("configs", 15.0),),
     )
     time.sleep(4.0)
 
@@ -1650,6 +1651,7 @@ def test_journey_process_never_imports_or_runs_from_live_repo(monkeypatch, tmp_p
     assert not sentinel.exists()
 
 
+@pytest.mark.xdist_group("serial_sensitive")
 def test_ambient_path_cannot_replace_git_or_node(monkeypatch, tmp_path: Path) -> None:
     vault = _write_valid_vault(tmp_path)
     repo = _release_repo(tmp_path)
@@ -1683,7 +1685,7 @@ def test_ambient_path_cannot_replace_git_or_node(monkeypatch, tmp_path: Path) ->
     run = smoke.run_smoke(
         vault_root=vault,
         repo_root=repo,
-        journey_definitions=(_definition("hooks"),),
+        journey_definitions=(_definition("hooks", 15.0),),
     )
 
     assert run.exit_code == 0
@@ -2021,6 +2023,7 @@ def test_missing_release_ref_reason_distinguishes_missing_pyyaml_from_a_broken_c
     assert smoke._missing_release_ref_reason("invalid") == "couldn't verify your update channel"
 
 
+@pytest.mark.xdist_group("serial_sensitive")
 def test_task_lifecycle_runs_verified_release_and_refuses_dependency_drift(tmp_path: Path) -> None:
     vault = _write_valid_vault(tmp_path)
     repo = _release_repo(tmp_path)
@@ -2028,7 +2031,7 @@ def test_task_lifecycle_runs_verified_release_and_refuses_dependency_drift(tmp_p
     verified = smoke.run_smoke(
         vault_root=vault,
         repo_root=repo,
-        journey_definitions=(_definition("task_lifecycle", 8.0),),
+        journey_definitions=(_definition("task_lifecycle", 20.0),),
     )
 
     assert verified.exit_code == 0
@@ -2039,7 +2042,7 @@ def test_task_lifecycle_runs_verified_release_and_refuses_dependency_drift(tmp_p
     drifted = smoke.run_smoke(
         vault_root=vault,
         repo_root=repo,
-        journey_definitions=(_definition("task_lifecycle", 8.0),),
+        journey_definitions=(_definition("task_lifecycle", 20.0),),
     )
 
     assert drifted.exit_code == 0

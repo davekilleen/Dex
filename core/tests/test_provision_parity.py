@@ -480,6 +480,7 @@ def test_onboarding_rolls_back_every_write_when_a_late_target_fails(
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.xdist_group("serial_sensitive")
 @pytest.mark.parametrize(
     "crash_seam",
     (
@@ -537,7 +538,7 @@ def test_real_onboarding_recovers_every_direct_transaction_crash_seam(
         begin = next((record for record in records if record["event"] == "BEGIN"), None)
         if begin and begin["payload"].get("operation") == "onboarding-provision":
             provision_plans.append(begin["payload"]["plan"])
-    assert provision_plans
+    assert provision_plans, interrupted.stderr or interrupted.stdout
     plan_paths = [entry["relative"] for entry in provision_plans[-1]]
     marker_index = plan_paths.index("System/.onboarding-complete")
     session_index = plan_paths.index("System/.onboarding-session.json")
@@ -597,6 +598,7 @@ def test_real_onboarding_recovers_every_direct_transaction_crash_seam(
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.xdist_group("serial_sensitive")
 def test_real_adopt_recovers_a_lifecycle_commit_after_its_receipt_is_lost(
     tmp_path: Path,
 ) -> None:
@@ -625,7 +627,7 @@ def test_real_adopt_recovers_a_lifecycle_commit_after_its_receipt_is_lost(
         for journal in (vault / "System/.dex/tx").glob("*/journal.jsonl")
         if '"event":"COMMITTED"' in journal.read_text(encoding="utf-8")
     }
-    assert len(committed) == 1
+    assert len(committed) == 1, interrupted.stderr or interrupted.stdout
 
     recovered = _invoke_provision(
         vault,
