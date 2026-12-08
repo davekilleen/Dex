@@ -2937,26 +2937,155 @@ def _missing_hook_executable(command: str, context: DoctorContext) -> str | None
     return executable
 
 
+def _hook_settings(context: DoctorContext) -> Iterator[tuple[Path, bytes, dict]]:
+    for name in ("settings.json", "settings.local.json"):
+        path = context.vault_root / ".claude" / name
+        if name == "settings.local.json" and not path.exists():
+            continue
+        try:
+            if path.is_symlink() or path.parent.is_symlink():
+                raise ValueError("settings file or its parent is a symbolic link")
+            raw = path.read_bytes()
+            settings = json.loads(raw)
+            if not isinstance(settings, dict):
+                raise ValueError("top level must be an object")
+        except (OSError, ValueError) as error:
+            raise ValueError(f".claude/{name} could not be parsed: {_one_line(error)}") from error
+        yield path, raw, settings
+
+
+def _retired_git_pull(command: str) -> bool:
+    return bool(
+        re.search(r"\bgit\s+pull\b", command)
+        and re.search(r"\b(?:Synced|Could not sync)\s+with\s+GitHub\b", command)
+    )
+
+
+def _remove_retired_hooks(settings: dict) -> bool:
+    """Remove only matching SessionStart entries from the in-memory document."""
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict) or not isinstance(hooks.get("SessionStart"), list):
+        return False
+    changed = False
+    groups = []
+    for group in hooks["SessionStart"]:
+        if (
+            isinstance(group, dict)
+            and isinstance(group.get("command"), str)
+            and _retired_git_pull(group["command"])
+        ):
+            changed = True
+            continue
+        if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+            entries = group["hooks"]
+            kept = [
+                entry for entry in entries
+                if not (
+                    isinstance(entry, dict)
+                    and isinstance(entry.get("command"), str)
+                    and _retired_git_pull(entry["command"])
+                )
+            ]
+            if len(kept) != len(entries):
+                changed = True
+                if not kept:
+                    continue
+                group["hooks"] = kept
+        groups.append(group)
+    if changed:
+        hooks["SessionStart"] = groups
+    return changed
+
+
+def _echo_json_newline(command: str) -> bool:
+    # Only a direct echo of a JSON object, not printf/jq or mentions of echo.
+    return bool(re.search(
+        r"""(?:^|[;&|]\s*)\s*echo\s+(?:-[a-zA-Z]+\s+)*['"]\{[^\r\n]*?\\n[^\r\n]*?\}""",
+        command,
+    ))
+
+
+def _heal_retired_git_pull(context: DoctorContext) -> list[str]:
+    """Explicitly approved Tier-2 repair; parse both files before planning writes."""
+    plan = []
+    repaired = []
+    for path, raw, settings in list(_hook_settings(context)):
+        if not _remove_retired_hooks(settings):
+            continue
+        relative = path.relative_to(context.vault_root).as_posix()
+        backup = f"{relative}.bak-{context.now.strftime('%Y%m%dT%H%M%S%fZ')}"
+        backup_path = context.vault_root / backup
+        if backup_path.exists() or backup_path.is_symlink():
+            raise ValueError(f"Backup already exists: {backup}")
+        mode = path.stat().st_mode & 0o777
+        plan.extend([
+            PlanEntry(backup, raw, mode=mode, expected_absent=True),
+            PlanEntry(
+                relative,
+                (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+                mode=mode,
+                expected_current_sha256=hashlib.sha256(raw).hexdigest(),
+            ),
+        ])
+        repaired.append(relative)
+    if plan:
+        preview = lifecycle_service._preview_transaction(
+            context.vault_root, plan, purpose="doctor-retired-hook",
+        )
+        lifecycle_service._execute_approved_transaction(
+            context.vault_root, plan, purpose="doctor-retired-hook",
+            approved_token=str(preview["approval_token"]),
+        )
+    return repaired
+
+
 def _probe_hooks_wired(context: DoctorContext) -> ProbeResult:
-    settings_path = context.vault_root / ".claude" / "settings.json"
-    settings = json.loads(_read_text(settings_path))
-    if not isinstance(settings, dict):
-        raise ValueError(".claude/settings.json must contain an object")
-    hooks = settings.get("hooks", {})
     missing = []
-    for command in _walk_hook_commands(hooks):
-        missing_executable = _missing_hook_executable(command, context)
-        if missing_executable:
-            missing.append(f"command executable '{missing_executable}'")
-        missing.extend(str(target) for target in _hook_targets(command, context) if not target.is_file())
+    retired = []
+    warnings = []
+    for path, _, settings in _hook_settings(context):
+        hooks = settings.get("hooks", {})
+        relative = path.relative_to(context.vault_root).as_posix()
+        if _remove_retired_hooks(settings):
+            retired.append(
+                f"The retired Dex start-up hook is still in {relative}; it breaks with "
+                "newer Claude Code on macOS and always says it couldn't sync. Doctor can remove it."
+            )
+        if isinstance(hooks, dict) and any(
+            _echo_json_newline(command)
+            for command in _walk_hook_commands(hooks.get("SessionStart", []))
+        ):
+            warnings.append(
+                f"WARNING: A SessionStart hook in {relative} uses echo to print JSON "
+                "with a newline escape; zsh may produce invalid JSON. Review this hook yourself."
+            )
+        for command in _walk_hook_commands(hooks):
+            missing_executable = _missing_hook_executable(command, context)
+            if missing_executable:
+                missing.append(f"command executable '{missing_executable}'")
+            missing.extend(str(target) for target in _hook_targets(command, context) if not target.is_file())
+    details = retired + warnings
+    if missing:
+        details.append(f"Hook commands point at missing files: {', '.join(sorted(set(missing)))}")
+    if retired:
+        return ProbeResult(
+            "BROKEN",
+            " ".join(details),
+            Heal(tier=2, action=(
+                "After your approval, run python core/utils/doctor.py --remove-retired-git-pull "
+                "to make a dated backup next to each affected settings file and remove only the retired hook."
+            )),
+        )
     if missing:
         return ProbeResult(
             "BROKEN",
-            f"Hook commands point at missing files: {', '.join(sorted(set(missing)))}",
+            " ".join(details),
             Heal(tier=2, action="Repair the dangling hook command paths.", applied=False),
         )
-    return ProbeResult("OK", "Every configured hook command points at an existing file")
-
+    return ProbeResult(
+        "OK",
+        " ".join(["Every configured hook command points at an existing file", *warnings]),
+    )
 
 def _is_macos() -> bool:
     return sys.platform == "darwin"
@@ -6940,6 +7069,11 @@ def main(argv: list[str] | None = None, *, context: DoctorContext | None = None)
         ),
     )
     parser.add_argument("--heal", action="store_true", help="Apply safe Tier-1 repairs before checking.")
+    parser.add_argument(
+        "--remove-retired-git-pull",
+        action="store_true",
+        help="Remove retired Dex start-up hooks after explicit approval.",
+    )
     parser.add_argument("--credential-scan", action="store_true", help="Run the bounded local credential scan.")
     parser.add_argument("--credential-migrate", action="store_true", help="Run safe local credential migration.")
     parser.add_argument("--credential-status", action="store_true", help="Render deterministic credential status.")
@@ -6947,6 +7081,10 @@ def main(argv: list[str] | None = None, *, context: DoctorContext | None = None)
     args = parser.parse_args(argv)
 
     try:
+        if args.remove_retired_git_pull:
+            repaired = _heal_retired_git_pull(context or DoctorContext.from_environment())
+            _emit_utf8(json.dumps({"repaired": repaired}, indent=2))
+            return 0
         credential_actions = [
             ("scan", args.credential_scan, None),
             ("migrate", args.credential_migrate, None),
