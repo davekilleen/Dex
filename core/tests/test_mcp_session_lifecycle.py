@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import select
 import signal
 import subprocess
 import sys
@@ -46,6 +45,17 @@ def _read_pair(marker: Path) -> tuple[int, int]:
 
 def _alive(pid: int) -> bool:
     return lifecycle._pid_is_alive(pid)
+
+
+def _pair_has_exited(reader: int) -> bool:
+    # A nonblocking FIFO read distinguishes a live writer (EAGAIN) from
+    # EOF, without relying on POLLHUP-only registration (which failed on Darwin).
+    try:
+        data = os.read(reader, 1)
+    except BlockingIOError:
+        return False
+    assert data == b"", "the lifetime FIFO must not carry data"
+    return True
 
 
 def _child_command(marker: Path) -> str:
@@ -164,18 +174,12 @@ def test_parent_death_reaps_the_process_pair(isolated_lifecycle: Path) -> None:
     try:
         parent_pid, child_pid = _read_pair(marker)
         assert parent_pid != child_pid
-        pair_exit = select.poll()
-        pair_exit.register(reader, select.POLLHUP)
-        assert pair_exit.poll(0) == [], "the process pair exited before parent death"
+        assert not _pair_has_exited(reader), "the process pair exited before parent death"
         assert grandparent.stdin is not None
         grandparent.stdin.write(b"1")
         grandparent.stdin.close()
         assert grandparent.wait(timeout=5) == 0
-        events = pair_exit.poll(8000)
-        assert len(events) == 1 and events[0][0] == reader
-        assert events[0][1] & select.POLLHUP
-        assert not events[0][1] & (select.POLLERR | select.POLLNVAL)
-        assert os.read(reader, 1) == b""
+        assert _wait_until(lambda: _pair_has_exited(reader), timeout=8)
     finally:
         os.close(reader)
         if grandparent.stdin is not None:
@@ -197,16 +201,11 @@ def test_pair_exit_event_requires_both_processes_to_exit(isolated_lifecycle: Pat
     try:
         parent_pid, child_pid = _read_pair(marker)
         assert process.pid == parent_pid
-        pair_exit = select.poll()
-        pair_exit.register(reader, select.POLLHUP)
         os.kill(parent_pid, signal.SIGKILL)
         process.wait(timeout=5)
-        assert not pair_exit.poll(0), "the surviving child still owns the writer"
+        assert not _pair_has_exited(reader), "the surviving child still owns the writer"
         os.kill(child_pid, signal.SIGKILL)
-        events = pair_exit.poll(8000)
-        assert len(events) == 1 and events[0][0] == reader
-        assert events[0][1] & select.POLLHUP
-        assert os.read(reader, 1) == b""
+        assert _wait_until(lambda: _pair_has_exited(reader), timeout=8)
     finally:
         os.close(reader)
         try:
