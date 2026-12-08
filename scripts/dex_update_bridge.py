@@ -205,7 +205,7 @@ _FOUNDATION_KEEP_PATCH = (
     "        if target.is_symlink():\n"
     "            kept.append(entry.path)\n"
     "            kept_reasons.append(\n"
-    "                (entry.path, \"symlink kept; Dex will not follow or write through it\")\n"
+    '                (entry.path, "symlink kept; Dex will not follow or write through it")\n'
     "            )\n"
     "            continue\n"
     "        parent_parts = Path(entry.path).parts[:-1]\n"
@@ -216,7 +216,7 @@ _FOUNDATION_KEEP_PATCH = (
     "            current = current / part\n"
     "            walked.append(part)\n"
     "            if current.is_symlink():\n"
-    "                symlink_parent = \"/\".join(walked)\n"
+    '                symlink_parent = "/".join(walked)\n'
     "                break\n"
     "            if not current.exists():\n"
     "                break\n"
@@ -225,9 +225,9 @@ _FOUNDATION_KEEP_PATCH = (
     "            kept_reasons.append(\n"
     "                (\n"
     "                    entry.path,\n"
-    "                    \"symlinked parent \"\n"
+    '                    "symlinked parent "\n'
     "                    + symlink_parent\n"
-    "                    + \"; Dex will not follow or write through it\",\n"
+    '                    + "; Dex will not follow or write through it",\n'
     "                )\n"
     "            )\n"
     "            continue\n"
@@ -235,21 +235,39 @@ _FOUNDATION_KEEP_PATCH = (
     "            untouched.append(entry.path)\n"
     "            continue\n"
     "        previous_entry = previous_by_path.get(entry.path)\n"
+    "        if entry.path in ('package.json', '.claude/settings.json', '.mcp.json') and target.is_file():\n"
+    "            try:\n"
+    "                previous_json = (\n"
+    "                    _blob(root, release.brain_git, previous_entry.object_id)\n"
+    "                    if previous_entry is not None else b'{}'\n"
+    "                )\n"
+    "                if entry.path == 'package.json':\n"
+    "                    content = _merge_package_json(content, target.read_bytes(), previous_json)\n"
+    "                else:\n"
+    "                    content = _merge_json_document(content, target.read_bytes(), previous_json, label=entry.path)\n"
+    "            except (OSError, ValueError) as error:\n"
+    "                kept.append(entry.path)\n"
+    "                kept_reasons.append((entry.path, str(error)))\n"
+    "                continue\n"
+    "            if _matches_entry(root, entry, content):\n"
+    "                untouched.append(entry.path)\n"
+    "                continue\n"
+    "            composer = True\n"
     "        bookkeeping = entry.path in (\n"
-    "            \"System/.installed-files.manifest\",\n"
-    "            \"System/.release-catalog.json\",\n"
-    "            \"core/lifecycle/catalog/bridge-release.json\",\n"
-    "            \"core/lifecycle/catalog/release-hashes.json\",\n"
+    '            "System/.installed-files.manifest",\n'
+    '            "System/.release-catalog.json",\n'
+    '            "core/lifecycle/catalog/bridge-release.json",\n'
+    '            "core/lifecycle/catalog/release-hashes.json",\n'
     "        )\n"
     "        if not bookkeeping:\n"
     "            sidecar = None\n"
-    "            sidecar_relative = entry.path + \".dex-new\"\n"
+    '            sidecar_relative = entry.path + ".dex-new"\n'
     "            sidecar_path = Path(sidecar_relative)\n"
     "            if (\n"
     "                sidecar_relative\n"
     "                and not sidecar_path.is_absolute()\n"
     "                and sidecar_path.as_posix() == sidecar_relative\n"
-    "                and not any(part in {\"\", \".\", \"..\"} for part in sidecar_path.parts)\n"
+    '                and not any(part in {"", ".", ".."} for part in sidecar_path.parts)\n'
     "            ):\n"
     "                sidecar_target = root / sidecar_relative\n"
     "                if not sidecar_target.exists() and not sidecar_target.is_symlink():\n"
@@ -267,8 +285,8 @@ _FOUNDATION_KEEP_PATCH = (
     "                kept_reasons.append(\n"
     "                    (\n"
     "                        entry.path,\n"
-    "                        \"not in the installed Dex release; left in place\"\n"
-    "                        + (\"; new version at \" + sidecar if sidecar else \"\"),\n"
+    '                        "not in the installed Dex release; left in place"\n'
+    '                        + ("; new version at " + sidecar if sidecar else ""),\n'
     "                    )\n"
     "                )\n"
     "                continue\n"
@@ -276,10 +294,10 @@ _FOUNDATION_KEEP_PATCH = (
     "                previous_bytes = _blob(\n"
     "                    root, release.brain_git, previous_entry.object_id\n"
     "                )\n"
-    "                if not target.exists() and verdict.ownership == \"brain\":\n"
+    '                if not target.exists() and verdict.ownership == "brain":\n'
     "                    kept.append(entry.path)\n"
     "                    kept_reasons.append(\n"
-    "                        (entry.path, \"missing from the live install; not recreated\")\n"
+    '                        (entry.path, "missing from the live install; not recreated")\n'
     "                    )\n"
     "                    continue\n"
     "                live_customised = (\n"
@@ -289,7 +307,9 @@ _FOUNDATION_KEEP_PATCH = (
     "                    and target.read_bytes() != previous_bytes\n"
     "                )\n"
     "                if live_customised and (\n"
-    "                    composer is None or entry.path != \".obsidian/app.json\"\n"
+    "                    composer is None or entry.path not in (\n"
+    "                        '.obsidian/app.json', 'package.json', '.claude/settings.json', '.mcp.json'\n"
+    "                    )\n"
     "                ):\n"
     "                    if sidecar is not None:\n"
     "                        planned.append(\n"
@@ -301,9 +321,9 @@ _FOUNDATION_KEEP_PATCH = (
     "                    kept_reasons.append(\n"
     "                        (\n"
     "                            entry.path,\n"
-    "                            \"customised relative to the installed release\"\n"
+    '                            "customised relative to the installed release"\n'
     "                            + (\n"
-    "                                \"; new version at \" + sidecar if sidecar else \"\"\n"
+    '                                "; new version at " + sidecar if sidecar else ""\n'
     "                            ),\n"
     "                        )\n"
     "                    )\n"
@@ -2385,11 +2405,19 @@ def _merge_json_document(
 
 
 def _merge_package_json(foundation: bytes, user: bytes, historic: bytes) -> bytes:
-    """Foundation package.json plus keys the user added to the historic file."""
+    """Dex owns its keys; retain extra user keys and object entries."""
 
-    return _merge_json_document(
-        foundation, user, historic, label="package.json"
-    )
+    del historic
+    release = json.loads(foundation)
+    existing = json.loads(user)
+    if not isinstance(release, dict) or not isinstance(existing, dict):
+        raise ValueError("package.json is not an object")
+    for key, value in existing.items():
+        if key not in release:
+            release[key] = value
+        elif isinstance(value, dict) and isinstance(release[key], dict):
+            release[key].update({name: extra for name, extra in value.items() if name not in release[key]})
+    return (json.dumps(release, indent=2) + "\n").encode("utf-8")
 
 
 def _historic_package_bytes(vault_root: Path, pin: HistoricReleasePin) -> bytes | None:
@@ -2894,13 +2922,21 @@ def _patch_foundation_apply_update(content: bytes) -> bytes:
     except UnicodeDecodeError as error:
         raise BridgeError("foundation update planner is not UTF-8") from error
     if _FOUNDATION_PREVIOUS_NEEDLE not in text or _FOUNDATION_KEEP_NEEDLE not in text:
-        raise BridgeError(
-            "foundation update planner no longer has the keep insertion point"
-        )
+        raise BridgeError("foundation update planner no longer has the keep insertion point")
     if text.count(_FOUNDATION_PREVIOUS_NEEDLE) != 1 or text.count(_FOUNDATION_KEEP_NEEDLE) != 1:
         raise BridgeError("foundation update planner keep insertion point is ambiguous")
     patched = text.replace(_FOUNDATION_PREVIOUS_NEEDLE, _FOUNDATION_PREVIOUS_PATCH, 1)
     patched = patched.replace(_FOUNDATION_KEEP_NEEDLE, _FOUNDATION_KEEP_PATCH, 1)
+    # The downloaded bridge is self-contained; install the same composition
+    # functions into the pinned planner so the ordinary second hop can use them.
+    helpers = "\n\n".join(
+        inspect.getsource(helper)
+        for helper in (_merge_json_value, _merge_json_objects, _merge_json_document, _merge_package_json)
+    )
+    marker = "COMPOSERS: dict[str, Callable[[bytes, Path], bytes]] = {"
+    if patched.count(marker) != 1:
+        raise BridgeError("foundation update planner composer insertion point is ambiguous")
+    patched = patched.replace(marker, "from typing import Mapping\n\n" + helpers + "\n\n" + marker, 1)
     return patched.encode("utf-8")
 
 
@@ -5539,6 +5575,81 @@ def _reset_worktree_to_commit_without_filters(root: Path, commit: str) -> None:
         )
 
 
+def _rollback_preview(root: Path) -> dict[str, Any]:
+    """Only the scan-before-conversion state is eligible for CLI rollback."""
+    state = _interrupted_p2_starting_state(root)
+    vault_marker = root / ".git/dex-vault-v2"
+    if state is None or vault_marker.exists() or vault_marker.is_symlink():
+        raise BridgeError("rollback is only for a split interrupted at P2 before converting the vault")
+    tag = state["backup_tag"]
+    commit = _run_git(root, "rev-parse", "--verify", f"{tag}^{{commit}}")
+    head = _run_git(root, "rev-parse", "--verify", "HEAD")
+    entries = {path: (mode, blob) for mode, blob, path in _tree_blob_entries(root, commit)}
+    index: dict[str, tuple[str, str]] = {}
+    for record in _nul_paths(_run_git(root, "ls-files", "--stage", "-z")):
+        metadata, path = record.split("\t", 1)
+        mode, blob, stage = metadata.split(" ")
+        if stage != "0":
+            raise BridgeError("rollback refused because the Git index contains unresolved changes")
+        index[path] = (mode, blob)
+    changed = {path for path in entries.keys() | index.keys() if entries.get(path) != index.get(path)}
+    for path, (mode, blob) in entries.items():
+        target = root / path
+        if _unsafe_existing_parent(root, path) is not None or _git_index_mode(target) != mode:
+            changed.add(path)
+            continue
+        if mode == "120000":
+            data = os.fsencode(os.readlink(target))
+        else:
+            data = target.read_bytes()
+        header = f"blob {len(data)}\0".encode()
+        if hashlib.sha1(header + data).hexdigest() != blob:
+            changed.add(path)
+    cleanup = []
+    for relative in _INTERRUPTED_SPLIT_RUNTIME_RELATIVES:
+        target = root / relative
+        if _unsafe_existing_parent(root, relative) is None and not target.is_symlink():
+            if target.is_file() or target.is_dir():
+                cleanup.append(relative)
+    tracked_cleanup = [path for path in entries if any(path == item or path.startswith(item + "/") for item in cleanup)]
+    return {
+        "operation": "rollback-interrupted-split",
+        "backup_tag": tag,
+        "backup_commit": commit,
+        "head": head,
+        "changed_tracked_paths": sorted(changed),
+        "delete_paths_and_all_their_contents": cleanup,
+        "tracked_paths_inside_cleanup": sorted(tracked_cleanup),
+        "allowed": head == commit and not changed and not tracked_cleanup,
+    }
+
+
+def _rollback_from_cli(root: Path, *, dry_run: bool) -> Mapping[str, Any]:
+    preview = _rollback_preview(root)
+    if dry_run:
+        return preview
+    if not preview["allowed"]:
+        print(json.dumps(preview, indent=2, sort_keys=True))
+        raise BridgeError(
+            "rollback refused: tracked files or commits changed since the backup, or cleanup includes tracked files; nothing was deleted"
+        )
+    _approved_preview(
+        "Rollback will permanently delete the listed leftovers, including any pre-split safety copy. "
+        "Do not approve if you need those files.",
+        preview,
+        _preview_approval_token(preview),
+        input_fn=input,
+        output_fn=print,
+    )
+    if _rollback_preview(root) != preview:
+        raise BridgeError("rollback preview changed; nothing was deleted. Run the preview again")
+    # HEAD, index and tracked bytes already match the backup. Do not reset
+    # them at all: a note edited after the check must not be overwritten.
+    for relative in preview["delete_paths_and_all_their_contents"]:
+        _remove_unfollowed_runtime_path(root, relative)
+    return {"rolled_back_to": preview["backup_tag"]}
+
+
 def _rollback_incomplete_update(
     vault_root: Path,
     service: LifecycleService,
@@ -6221,7 +6332,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--rollback",
         action="store_true",
-        help="undo a half-finished conversion using the Git backup tag",
+        help="clear an interrupted P2 scan after preview and approval (never reset tracked files)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="list rollback changes and cleanup targets without deleting anything (requires --rollback)",
     )
     parser.add_argument(
         "--repair-bookkeeping",
@@ -6235,6 +6351,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.rollback and args.repair_bookkeeping:
         parser.error("--rollback and --repair-bookkeeping cannot be used together")
+    if args.dry_run and not args.rollback:
+        parser.error("--dry-run requires --rollback")
     if sys.platform.startswith("win"):
         parser.error(
             "this one-time bridge is for Dex vaults created before v1.80 on macOS or Linux. "
@@ -6245,6 +6363,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _trusted_git_binary()
         vault = _validate_vault(args.vault)
+        if args.rollback:
+            result = _rollback_from_cli(vault, dry_run=args.dry_run)
+            if not args.dry_run:
+                print("The interrupted split leftovers listed in the preview were cleared.")
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0
         # Put a moved vault's recorded location right before anything reads it:
         # the resume check below and the pinned foundation both compare it, and
         # both shipped before relocation was understood as routine.
@@ -6258,9 +6382,7 @@ def main(argv: list[str] | None = None) -> int:
                 sys.argv[1:] if argv is None else argv,
             )
             loaded = _load_lifecycle_service(vault)
-            if args.rollback:
-                result = _rollback_incomplete_update(vault, loaded)
-            elif args.repair_bookkeeping:
+            if args.repair_bookkeeping:
                 result = _repair_foundation_bookkeeping(vault, FOUNDATION)
             else:
                 result = run_bridge(vault, loaded)
@@ -6269,9 +6391,7 @@ def main(argv: list[str] | None = None) -> int:
             temporary, source = acquire_foundation_source()
             try:
                 loaded = _load_lifecycle_service(source)
-                if args.rollback:
-                    result = _rollback_incomplete_update(vault, loaded)
-                elif args.repair_bookkeeping:
+                if args.repair_bookkeeping:
                     result = _repair_foundation_bookkeeping(vault, FOUNDATION)
                 else:
                     result = run_bridge(vault, loaded)
@@ -6283,13 +6403,8 @@ def main(argv: list[str] | None = None) -> int:
         # reach the user as a traceback instead.
         print(f"Dex update bridge stopped safely: {error}", file=sys.stderr)
         return 1
-    if args.rollback:
-        print("The half-finished conversion was rolled back. Nothing else was changed.")
-    elif args.repair_bookkeeping:
-        print(
-            "Bookkeeping repair finished. Run /dex-update next using "
-            ".venv/bin/python — not system python3."
-        )
+    if args.repair_bookkeeping:
+        print("Bookkeeping repair finished. Run /dex-update next using .venv/bin/python — not system python3.")
     else:
         print(
             "Stage one of two is complete: this Dex install is now on foundation "

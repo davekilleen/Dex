@@ -2724,6 +2724,82 @@ def test_bridge_rolls_back_p2_starting_state_behind_apply(tmp_path: Path) -> Non
     assert ".claude/worktrees stay on the user side" in preview
 
 
+def test_cli_rollback_refuses_completed_split(tmp_path: Path, capsys) -> None:
+    vault, note, _skill, journal = _p2_starting_vault(tmp_path)
+    journal.write_text('{"status":"complete","phase":"P9","lastCompleted":"P9"}')
+    archive = vault / ".dex/pre-split-archive.git"
+    archive.mkdir(parents=True)
+    (archive / "saved").write_text("keep history")
+    note.write_text("recent note")
+    subprocess.run(["git", "-C", str(vault), "commit", "-am", "recent note"], check=True)
+
+    assert bridge.main(["--vault", str(vault), "--rollback"]) == 1
+    assert "only for a split interrupted at P2" in capsys.readouterr().err
+    assert note.read_text() == "recent note"
+    assert (archive / "saved").read_text() == "keep history"
+    assert journal.exists()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_cli_rollback_refuses_changed_notes(tmp_path: Path, committed: bool, capsys) -> None:
+    vault, note, _skill, journal = _p2_starting_vault(tmp_path)
+    snapshot = vault / "System/backups/pre-split/CLAUDE.md"
+    note.write_text("recent note")
+    if committed:
+        subprocess.run(["git", "-C", str(vault), "commit", "-am", "recent note"], check=True)
+    assert bridge.main(["--vault", str(vault), "--rollback", "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["allowed"] is False
+    assert "00-Inbox/keep-me.md" in preview["changed_tracked_paths"]
+    assert "System/backups/pre-split" in preview["delete_paths_and_all_their_contents"]
+    assert bridge.main(["--vault", str(vault), "--rollback"]) == 1
+    assert note.read_text() == "recent note"
+    assert snapshot.exists() and journal.exists()
+
+
+def test_cli_rollback_lists_cleanup_and_requires_apply(tmp_path: Path, monkeypatch, capsys) -> None:
+    vault, note, _skill, journal = _p2_starting_vault(tmp_path)
+    snapshot = vault / "System/backups/pre-split/CLAUDE.md"
+    archive = vault / ".dex/pre-split-archive.git"
+    archive.mkdir(parents=True)
+    (archive / "saved").write_text("keep history")
+    untracked = vault / "00-Inbox/new.md"
+    untracked.write_text("new note")
+    args = ["--vault", str(vault), "--rollback"]
+    assert bridge.main([*args, "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["allowed"] is True
+    assert set(preview["delete_paths_and_all_their_contents"]) == {
+        "System/.dex/migration-v2-state.json",
+        "System/backups/pre-split",
+        ".dex/pre-split-archive.git",
+    }
+    assert snapshot.exists() and archive.exists() and journal.exists()
+    monkeypatch.setattr("builtins.input", lambda _prompt: "no")
+    assert bridge.main(args) == 1
+    assert snapshot.exists() and archive.exists() and journal.exists()
+    assert "pre-split-archive.git" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda _prompt: "APPLY")
+    assert bridge.main(args) == 0
+    assert not snapshot.exists() and not archive.exists() and not journal.exists()
+    assert note.read_text() == "keep me\n"
+    assert untracked.read_text() == "new note"
+
+
+def test_cli_rollback_refuses_changes_during_confirmation(tmp_path: Path, monkeypatch, capsys) -> None:
+    vault, note, _skill, journal = _p2_starting_vault(tmp_path)
+
+    def answer(_prompt):
+        note.write_text("typed while preview was open")
+        return "APPLY"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert bridge.main(["--vault", str(vault), "--rollback"]) == 1
+    assert "preview changed" in capsys.readouterr().err
+    assert journal.exists()
+    assert note.read_text() == "typed while preview was open"
+
+
 def test_rollback_does_not_call_unsupported_restore(tmp_path: Path) -> None:
     vault, note, skill, journal = _p2_starting_vault(tmp_path)
     snapshot = vault / "System" / "backups" / "pre-split" / "CLAUDE.md"

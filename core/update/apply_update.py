@@ -612,8 +612,24 @@ def _compose_json_settings(template: bytes, vault_root: Path, relative: str) -> 
     return (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def _compose_package_json(template: bytes, vault_root: Path) -> bytes:
-    return _compose_json_settings(template, vault_root, "package.json")
+def _compose_package_json(release_blob: bytes, vault_root: Path) -> bytes:
+    """Keep user additions but let the release own every key it defines."""
+    live = vault_root / "package.json"
+    if not live.is_file() or live.is_symlink():
+        return release_blob
+    try:
+        existing = json.loads(live.read_text(encoding="utf-8"))
+        release = json.loads(release_blob)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise CompositionError("package.json is not JSON") from error
+    if not isinstance(existing, dict) or not isinstance(release, dict):
+        raise CompositionError("package.json is not an object")
+    for key, value in existing.items():
+        if key not in release:
+            release[key] = value
+        elif isinstance(value, dict) and isinstance(release[key], dict):
+            release[key].update({name: extra for name, extra in value.items() if name not in release[key]})
+    return (json.dumps(release, indent=2) + "\n").encode("utf-8")
 
 
 def _compose_claude_settings(template: bytes, vault_root: Path) -> bytes:

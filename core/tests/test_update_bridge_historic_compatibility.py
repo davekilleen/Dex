@@ -2129,6 +2129,17 @@ def test_merge_package_json_keeps_user_additions_and_takes_new_version() -> None
     assert merged["dexLocal"] is True
 
 
+def test_package_rule_agrees_across_bridge_and_current_planner(tmp_path: Path) -> None:
+    foundation = b'{"version":"1.97.37","name":"dex-pkm","scripts":{"shared":"dex"}}'
+    user = b'{"version":"1.18.1","name":"custom","scripts":{"shared":"user","extra":"local"},"extra":true}'
+    (tmp_path / "package.json").write_bytes(user)
+    expected = {"version": "1.97.37", "name": "dex-pkm", "scripts": {"shared": "dex", "extra": "local"}, "extra": True}
+    bridged = bridge._merge_package_json(foundation, user, b"{}")
+    current = apply_update._compose_package_json(foundation, tmp_path)
+    assert bridged == current
+    assert json.loads(current) == expected
+
+
 def test_v1181_downloaded_copy_with_unrelated_git_and_custom_package_json(
     tmp_path: Path,
 ) -> None:
@@ -3484,6 +3495,20 @@ def test_repaired_v18116_vault_plans_the_real_v19737_update(
     agents_bytes = b"# Dave's Vault\n"
     (vault / "CLAUDE.md").write_bytes(claude_bytes)
     (vault / "AGENTS.md").write_bytes(agents_bytes)
+    package = vault / "package.json"
+    metadata = json.loads(package.read_bytes())
+    assert metadata["version"] == "1.81.16"
+    metadata["name"] = "custom"
+    metadata["scripts"]["meeting-sync"] = "local override"
+    metadata["scripts"]["local-script"] = "echo local"
+    metadata["local-key"] = True
+    package.write_text(json.dumps(metadata))
+    settings = vault / ".claude/settings.json"
+    settings_payload = json.loads(settings.read_bytes())
+    custom_hook = {"hooks": [{"type": "command", "command": "echo local"}]}
+    settings_payload["hooks"]["SessionStart"].append(custom_hook)
+    settings_payload["local-key"] = True
+    settings.write_text(json.dumps(settings_payload))
     contract = vault / "packages" / "dex-contracts" / "dist" / "paths.contract.json"
     assert contract.is_file()
     contract_bytes = contract.read_bytes() + b"\n"
@@ -3514,9 +3539,7 @@ def test_repaired_v18116_vault_plans_the_real_v19737_update(
     follow_commit = _git(remote, "rev-parse", f"{_FOLLOW_UP_RELEASE_TAG}^{{commit}}")
     _git(remote, "branch", "-f", "release", follow_commit)
     monkeypatch.setattr(bridge, "_closest_historic_release", lambda *_args, **_kwargs: None)
-    with _real_v18116_lifecycle_service(
-        tmp_path / "after", patch_keep_policy=True
-    ) as service:
+    with _real_v18116_lifecycle_service(tmp_path / "after", patch_keep_policy=True) as service:
         planned = service._service.build_inventory_and_plan(vault)
         assert "plan" in planned
         inventory = planned.get("inventory")
@@ -3528,17 +3551,11 @@ def test_repaired_v18116_vault_plans_the_real_v19737_update(
             allow_test_transport=True,
         )
         assert delivered.get("status") == "delivered", delivered
-        previewed = service.build_and_preview_delivered_release(
-            vault, delivered["release"]
-        )
+        previewed = service.build_and_preview_delivered_release(vault, delivered["release"])
         assert previewed.get("approval_token")
         writes = previewed["preview"]["writes"]
         assert isinstance(writes, list) and writes
-        write_paths = {
-            item["path"]
-            for item in writes
-            if isinstance(item, dict) and isinstance(item.get("path"), str)
-        }
+        write_paths = {item["path"] for item in writes if isinstance(item, dict) and isinstance(item.get("path"), str)}
         overwrites = {
             item["path"]
             for item in writes
@@ -3550,9 +3567,28 @@ def test_repaired_v18116_vault_plans_the_real_v19737_update(
             and not str(item.get("path", "")).endswith(".dex-new")
         }
         assert "System/.installed-files.manifest" in write_paths
+        assert "package.json" in overwrites
+        assert ".claude/settings.json" in overwrites
         assert "CLAUDE.md" not in overwrites
         assert "AGENTS.md" not in overwrites
         assert "packages/dex-contracts/dist/paths.contract.json" not in overwrites
         assert (vault / "CLAUDE.md").read_bytes() == claude_bytes
         assert (vault / "AGENTS.md").read_bytes() == agents_bytes
         assert contract.read_bytes() == contract_bytes
+        service.execute_approved_delivered_release(vault, previewed["preview"], previewed["approval_token"])
+        installed_package = json.loads(package.read_bytes())
+        assert installed_package["version"] == "1.97.37"
+        assert installed_package["name"] == "dex-pkm"
+        assert installed_package["scripts"]["meeting-sync"] != "local override"
+        assert installed_package["scripts"]["local-script"] == "echo local"
+        assert installed_package["local-key"] is True
+        installed_settings = json.loads(settings.read_bytes())
+        assert installed_settings["local-key"] is True
+        assert custom_hook in installed_settings["hooks"]["SessionStart"]
+        assert any(
+            "feedback_sweep.py" in hook["command"]
+            for group in installed_settings["hooks"]["SessionStart"]
+            for hook in group["hooks"]
+        )
+        assert (vault / "CLAUDE.md").read_bytes() == claude_bytes
+        assert (vault / "AGENTS.md").read_bytes() == agents_bytes

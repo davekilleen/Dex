@@ -26,7 +26,9 @@ is the normal shape of a real notes folder.
 * **A customised notes folder can still update.** Dex picks the closest known
   copy and prints the match score. Files you did not touch update as usual.
   Files you changed are kept. Files you deleted are reported and not put back.
-  Settings files keep your additions. The preview lists each group in plain
+  Settings files keep your additions while taking Dex's new settings, including
+  newly shipped hooks. The version file takes Dex's current version and keys,
+  preserving your extra keys and scripts. The preview lists each group in plain
   English before you type APPLY.
 * **Your notes, tasks, and personal instructions stay put.** The rescue still
   refuses to guess on a copy it does not recognise, and it never deletes or
@@ -43,8 +45,10 @@ is the normal shape of a real notes folder.
   against Dex history, it says so instead of claiming that zero shipped files
   have your edits while also listing the files you customised.
 * **A conversion that stopped halfway can continue or be undone.** Run the
-  rescue again to resume, or run it with `--rollback` to return to the Git
-  backup tag it made before the first write.
+  rescue again to resume, or run with `--rollback --dry-run` to list the
+  leftover files. `--rollback` then requires APPLY before deleting the
+  listed safety copies and scan files. It refuses completed splits and
+  vaults with tracked changes since the backup.
 * **A leftover scan step is no longer a dead end.** If the last attempt
   stopped at the scan (status `starting`, step P2, snapshot P1 done) and the
   backup tag is still there, the rescue shows a preview and waits for APPLY.
@@ -100,8 +104,9 @@ is the normal shape of a real notes folder.
 * **Checking which Dex copy you have cannot run commands from the notes
   folder.** The rescue hashes files as they sit on disk, the same way a
   checkup does, before you type APPLY. The backup after APPLY saves files
-  the same way. Returning to that backup — leftover-scan undo and
-  `--rollback` — writes files the same way and does not run Git filters.
+  the same way. Returning to that backup during leftover-scan undo does not
+  run Git filters; `--rollback` checks tracked bytes without Git filters
+  and leaves them alone.
 
 ### Claude can't copy, download or write into your private or system folders
 
