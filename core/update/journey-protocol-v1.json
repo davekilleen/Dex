@@ -35,7 +35,7 @@
       "word": "APPLY"
     },
     "artifact": {
-      "sha256": "949fe6917bcbb58ae2feaf6ad1accc28cc8d4650a1b5f7e14d0be43b86627ef9",
+      "sha256": "6e7c90ba842a7bf2c673226e49b7bf3c2eb8ca4cd965ef1d790d5b5387720158",
       "source_path": "scripts/dex_update_bridge.py"
     },
     "foundation": {
