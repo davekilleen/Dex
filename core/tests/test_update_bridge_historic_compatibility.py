@@ -2662,6 +2662,44 @@ def test_downloaded_bridge_does_not_treat_temp_parent_as_dex_checkout(
     assert bridge._current_migrator_bytes() is None
 
 
+def test_downloaded_bridge_named_scripts_does_not_use_a_planted_migrator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rescue saved as scripts/dex_update_bridge.py under a fake .git is not Dex."""
+
+    root = tmp_path / "plant"
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True)
+    script = scripts / "dex_update_bridge.py"
+    script.write_text("# downloaded rescue\n", encoding="utf-8")
+    (root / ".git").mkdir()
+    planted = root / "core" / "migrations" / "v1-to-v2-brain-vault-split.cjs"
+    planted.parent.mkdir(parents=True)
+    planted.write_text(
+        "P2 refused symlinked vault entries\n"
+        "// symlink kept; Dex will not follow or write through it\n"
+        "process.exit(42);\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bridge, "__file__", str(script))
+    assert bridge._bridge_checkout_root() is None
+    assert bridge._current_migrator_bytes() is None
+    original = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._TOPOLOGY_MIGRATOR_RELATIVE.as_posix()}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched = bridge._patch_foundation_migrator(original)
+    assert b"process.exit(42);" not in patched
+    assert b"symlink kept; Dex will not follow or write through it" in patched
+
+
 def test_in_repo_bridge_still_finds_the_dex_checkout() -> None:
     root = bridge._bridge_checkout_root()
     assert root is not None

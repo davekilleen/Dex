@@ -1915,8 +1915,9 @@ def _bridge_checkout_root() -> Path | None:
 
     A downloaded rescue file lives in a temp folder named anything except
     ``scripts``. Only treat the parent as Dex when this file is the in-repo
-    ``scripts/dex_update_bridge.py``, so a planted ``/tmp/.git`` cannot supply
-    the topology migrator.
+    ``scripts/dex_update_bridge.py`` and that Git store actually contains the
+    pinned foundation release, so a planted ``/tmp/scripts`` plus an empty
+    ``/tmp/.git`` cannot supply the topology migrator.
     """
 
     script = Path(__file__).resolve()
@@ -1926,9 +1927,19 @@ def _bridge_checkout_root() -> Path | None:
     git_directory = root / ".git"
     if git_directory.is_symlink():
         return None
-    if git_directory.is_dir() or git_directory.is_file():
-        return root
-    return None
+    if not (git_directory.is_dir() or git_directory.is_file()):
+        return None
+    try:
+        if _run_git(root, "cat-file", "-t", FOUNDATION.commit) != "commit":
+            return None
+        if (
+            _run_git(root, "rev-parse", "--verify", f"{FOUNDATION.commit}^{{tree}}")
+            != FOUNDATION.tree
+        ):
+            return None
+    except BridgeError:
+        return None
+    return root
 
 
 def _git_dir_has_pin(object_root: Path, pin: HistoricReleasePin) -> bool:

@@ -91,6 +91,10 @@ is the normal shape of a real notes folder.
   Dex lists enough files to finish a vault with well over a hundred
   thousand notes. If it still cannot finish the list, it refuses to apply
   rather than asking you to approve an incomplete plan.
+* **A downloaded rescue file cannot pretend to be inside Dex.** Saving the
+  rescue as `scripts/dex_update_bridge.py` next to a fake Git folder does
+  not make Dex treat that folder as the Dex checkout. Only a real Dex
+  copy that already holds the pinned v1.81.16 release is used that way.
 * **Checking which Dex copy you have cannot run commands from the notes
   folder.** The rescue hashes files as they sit on disk, the same way a
   checkup does, before you type APPLY. The backup after APPLY saves files
