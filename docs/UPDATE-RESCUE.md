@@ -171,14 +171,16 @@ what you added.
 If the conversion stops after you have typed APPLY, run the same bridge again.
 If the leftover state is the scan step (status `starting`, phase P2, with P1
 done) and the Git backup tag is still there, the bridge shows a preview and
-waits for APPLY: that returns the notes folder to the backup tag and then
-shows the usual split preview. Shortcuts stay in place. Skills, hooks, and
-`.claude/worktrees` stay on the user side. To undo without continuing, run
-the same command with `--rollback --dry-run` first. Dex lists the leftover
-paths (including the pre-split safety copy) that rollback would permanently
-delete. Run with `--rollback` and type `APPLY` only if you no longer need
-those files. Rollback refuses a completed split or a vault with tracked
-changes since its backup; it never resets your recent notes.
+waits for APPLY: that clears leftover scan files only when that backup still
+matches this notes folder, then shows the usual split preview. If you kept
+working after the backup, Dex refuses instead of rewinding those notes.
+Shortcuts stay in place. Skills, hooks, and `.claude/worktrees` stay on the
+user side. To undo without continuing, run the same command with
+`--rollback --dry-run` first. Dex lists the leftover paths (including the
+pre-split safety copy) that rollback would permanently delete. Run with
+`--rollback` and type `APPLY` only if you no longer need those files.
+Rollback refuses a completed split or a vault with tracked changes since
+its backup; it never resets your recent notes.
 
 If the first check stops with `not one of the historic layouts this bridge
 knows how to start from`, the install is older than that list, or is a copy the

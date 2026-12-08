@@ -5280,14 +5280,14 @@ def _preview_approval_token(preview: Mapping[str, Any]) -> str:
     ).hexdigest()
 
 
-def _interrupted_p2_starting_state(vault_root: Path) -> dict[str, Any] | None:
-    """Return the leftover P2-starting journal when it is safe to undo.
+def _leftover_p2_journal_shape(vault_root: Path) -> dict[str, Any] | None:
+    """Return the leftover P2-starting journal without checking notes.
 
     The real 1.18 rescue that typed APPLY, made a backup tag, finished the
     snapshot (P1), and then stopped at the scan (P2) leaves exactly this
-    shape: status ``starting``, phase ``P2``, lastCompleted ``P1``, with
-    ``backup-before-dex-update-*`` still pointing at HEAD. Anything else is
-    left to the existing closed refusal.
+    shape: status ``starting``, phase ``P2``, lastCompleted ``P1``, with a
+    ``backup-before-dex-update-*`` tag present. Whether that tag still
+    matches HEAD is a separate check — see ``_interrupted_p2_starting_state``.
     """
 
     root = Path(vault_root)
@@ -5317,6 +5317,25 @@ def _interrupted_p2_starting_state(vault_root: Path) -> dict[str, Any] | None:
     }
 
 
+def _interrupted_p2_starting_state(vault_root: Path) -> dict[str, Any] | None:
+    """Return leftover P2 only when undoing it cannot change notes.
+
+    Explicit ``--rollback`` already refuses a changed HEAD or tracked files.
+    Automatic leftover-scan recovery must use the same gate: a preview that
+    says notes are not changed cannot then rewind them.
+    """
+
+    state = _leftover_p2_journal_shape(vault_root)
+    if state is None:
+        return None
+    try:
+        if not _rollback_preview(vault_root)["allowed"]:
+            return None
+    except BridgeError:
+        return None
+    return state
+
+
 def _recover_interrupted_split_preview(state: Mapping[str, Any]) -> dict[str, Any]:
     """Describe the APPLY-gated undo of a leftover P2-starting split."""
 
@@ -5329,11 +5348,13 @@ def _recover_interrupted_split_preview(state: Mapping[str, Any]) -> dict[str, An
         "lastCompleted": state["lastCompleted"],
         "backup_tag": tag,
         "apply_will": (
-            f"Return this notes folder to the Git backup tag {tag}, then "
-            "show the usual split preview and wait for APPLY again. "
-            "Shortcuts stay in place; Dex will not follow them or write "
-            "through them. Skills, hooks, and .claude/worktrees stay on the "
-            "user side. Your notes are not changed by this undo."
+            f"Clear leftover scan files from the attempt that made backup "
+            f"tag {tag}, then show the usual split preview and wait for "
+            "APPLY again. This undo only runs when that backup still matches "
+            "HEAD and tracked files are unchanged. Shortcuts stay in place; "
+            "Dex will not follow them or write through them. Skills, hooks, "
+            "and .claude/worktrees stay on the user side. Your notes are not "
+            "changed by this undo."
         ),
     }
 
@@ -5545,47 +5566,9 @@ def _write_worktree_blob_unfollowed(
             pass
 
 
-def _reset_worktree_to_commit_without_filters(root: Path, commit: str) -> None:
-    """Make HEAD, the index, and tracked files match a commit without filters.
-
-    ``git reset --hard`` writes the worktree through smudge filters, and
-    ``read-tree --reset`` still runs clean filters against this folder's
-    ``.gitattributes``. Move HEAD, replace the index from the commit tree,
-    then copy blob bytes with ``cat-file``.
-    """
-
-    if not _HEX.fullmatch(commit):
-        raise BridgeError("backup tag does not name a safe commit")
-    old_tracked = set(_nul_paths(_run_git(root, "ls-files", "-z")))
-    entries = _tree_blob_entries(root, commit)
-    new_paths = {relative for _mode, _blob, relative in entries}
-    # A single-tree read-tree replaces the index and does not update the
-    # worktree. Do not pass --reset or -u: both consult worktree filters.
-    _run_git(root, "read-tree", commit)
-    _run_git(root, "update-ref", "-m", "Dex leftover-split undo", "HEAD", commit)
-    for relative in old_tracked - new_paths:
-        _unlink_worktree_leaf_unfollowed(root, relative)
-    for mode, blob, relative in entries:
-        if _symlinked_parent_reason(root, relative) is not None:
-            continue
-        current_mode = _git_index_mode(root / relative)
-        if current_mode == mode:
-            try:
-                if _hash_worktree_path_without_filters(root, relative, mode) == blob:
-                    continue
-            except BridgeError:
-                pass
-        _write_worktree_blob_unfollowed(
-            root,
-            relative,
-            mode,
-            _git_blob_bytes(root, blob),
-        )
-
-
 def _rollback_preview(root: Path) -> dict[str, Any]:
     """Only the scan-before-conversion state is eligible for CLI rollback."""
-    state = _interrupted_p2_starting_state(root)
+    state = _leftover_p2_journal_shape(root)
     vault_marker = root / ".git/dex-vault-v2"
     if state is None or vault_marker.exists() or vault_marker.is_symlink():
         raise BridgeError("rollback is only for a split interrupted at P2 before converting the vault")
@@ -5664,26 +5647,30 @@ def _rollback_incomplete_update(
     *,
     output_fn: Callable[[str], None] = print,
 ) -> Mapping[str, Any]:
-    """Return a half-finished conversion to the Git backup tag.
+    """Clear leftover scan files when the backup still matches this folder.
 
     The pinned v1.81.16 lifecycle refuses ``--restore``, and a leftover scan
     (status starting, step P2) has no pre-split Git archive — that archive
-    is only created later. This undo is the bridge's: reset to the backup
-    tag, delete leftover Dex scan and snapshot files, and leave notes,
-    skills, hooks, and shortcuts untouched.
+    is only created later. This undo is the bridge's. It uses the same
+    dirty-tree check as explicit ``--rollback``: if HEAD or tracked files
+    changed since the backup, it refuses instead of rewinding notes.
     """
 
     # v1.81.16 cannot restore. Callers still pass the lifecycle service so
-    # this signature stays stable; the Git backup tag is the undo archive.
+    # this signature stays stable; leftover Dex scan files are the undo.
     _ = service
     root = Path(vault_root)
-    tag = _latest_backup_tag(root)
-    if tag is None:
-        raise BridgeError("there is no Git backup tag to roll back to")
-    commit = _run_git(root, "rev-parse", "--verify", f"{tag}^{{commit}}")
-    _reset_worktree_to_commit_without_filters(root, commit)
+    preview = _rollback_preview(root)
+    if not preview["allowed"]:
+        raise BridgeError(
+            "leftover-scan undo refused: tracked files or commits changed "
+            "since the backup; nothing was changed"
+        )
+    # HEAD, index and tracked bytes already match the backup. Do not reset
+    # them: a note edited after the check must not be overwritten.
     _clear_interrupted_split_runtime(root)
-    output_fn(f"Restored the notes folder to Git tag {tag}.")
+    tag = preview["backup_tag"]
+    output_fn(f"Cleared leftover scan files. The backup tag {tag} is unchanged.")
     return {"rolled_back_to": tag}
 
 
@@ -6209,18 +6196,31 @@ def run_bridge(
 
     authorization = _legacy_topology_authorization(root)
     _emit_customisation_register(root, authorization, output_fn)
-    interrupted = _interrupted_p2_starting_state(root)
-    if interrupted is not None:
-        recovery_preview = _recover_interrupted_split_preview(interrupted)
+    leftover = _leftover_p2_journal_shape(root)
+    if leftover is not None:
+        rollback = _rollback_preview(root)
+        if not rollback["allowed"]:
+            raise BridgeError(
+                "the last split stopped at the scan step, but tracked files "
+                "or commits changed since the backup. Nothing was changed. "
+                "Run with --rollback --dry-run to see the list."
+            )
+        recovery_preview = _recover_interrupted_split_preview(leftover)
         _approved_preview(
             "The last split stopped at the scan step after the snapshot. "
-            "Typing APPLY returns this notes folder to the backup made "
-            "before that attempt, then continues with a fresh split preview.",
+            "Typing APPLY clears leftover scan files from that attempt "
+            "(only because the backup still matches this notes folder), "
+            "then continues with a fresh split preview.",
             recovery_preview,
             _preview_approval_token(recovery_preview),
             input_fn=input_fn,
             output_fn=output_fn,
         )
+        if _rollback_preview(root) != rollback:
+            raise BridgeError(
+                "leftover-scan preview changed; nothing was changed. "
+                "Run the rescue again"
+            )
         _rollback_incomplete_update(root, service, output_fn=output_fn)
         if _interrupted_p2_starting_state(root) is not None:
             raise BridgeError(

@@ -2674,6 +2674,19 @@ def test_interrupted_p2_starting_state_ignores_other_leftovers(tmp_path: Path) -
     payload["status"] = "staging"
     journal.write_text(json.dumps(payload) + "\n", encoding="utf-8")
     assert bridge._interrupted_p2_starting_state(vault) is None
+    assert bridge._leftover_p2_journal_shape(vault) is None
+
+
+def test_interrupted_p2_starting_state_ignores_changed_notes(tmp_path: Path) -> None:
+    vault, note, _skill, _journal = _p2_starting_vault(tmp_path)
+    note.write_text("worked after the backup\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "commit", "--quiet", "-m", "after backup"],
+        check=True,
+    )
+    assert bridge._leftover_p2_journal_shape(vault) is not None
+    assert bridge._interrupted_p2_starting_state(vault) is None
 
 
 def test_bridge_rolls_back_p2_starting_state_behind_apply(tmp_path: Path) -> None:
@@ -2800,6 +2813,31 @@ def test_cli_rollback_refuses_changes_during_confirmation(tmp_path: Path, monkey
     assert note.read_text() == "typed while preview was open"
 
 
+def test_run_bridge_refuses_dirty_leftover_scan_without_apply(tmp_path: Path) -> None:
+    vault, note, skill, journal = _p2_starting_vault(tmp_path)
+    note.write_text("worked after the backup\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "commit", "-am", "after backup"], check=True)
+    snapshot = vault / "System" / "backups" / "pre-split" / "CLAUDE.md"
+    service = _Service()
+
+    with pytest.raises(bridge.BridgeError, match="changed since the backup"):
+        bridge.run_bridge(
+            vault,
+            service,
+            fetch_foundation=lambda _vault, _pin: pytest.fail(
+                "release fetch must not happen"
+            ),
+            input_fn=lambda _prompt: pytest.fail("APPLY must not be requested"),
+            output_fn=lambda _line: None,
+        )
+
+    assert service.calls == []
+    assert json.loads(journal.read_text(encoding="utf-8")) == _P2_STARTING_JOURNAL
+    assert snapshot.exists()
+    assert note.read_text(encoding="utf-8") == "worked after the backup\n"
+    assert skill.read_text(encoding="utf-8") == "user skill stays\n"
+
+
 def test_rollback_does_not_call_unsupported_restore(tmp_path: Path) -> None:
     vault, note, skill, journal = _p2_starting_vault(tmp_path)
     snapshot = vault / "System" / "backups" / "pre-split" / "CLAUDE.md"
@@ -2826,20 +2864,9 @@ def test_rollback_does_not_call_unsupported_restore(tmp_path: Path) -> None:
 def test_leftover_undo_does_not_follow_parent_shortcuts(tmp_path: Path) -> None:
     """A parent shortcut must not be followed on leftover-scan undo."""
 
-    vault, _note, _skill, journal = _p2_starting_vault(tmp_path)
+    vault, note, _skill, journal = _p2_starting_vault(tmp_path)
     extra = vault / "00-Inbox" / "after-backup.md"
     extra.write_text("added after the backup tag\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
-    subprocess.run(
-        ["git", "-C", str(vault), "commit", "--quiet", "-m", "track extra inbox file"],
-        check=True,
-    )
-    outside_inbox = tmp_path / "outside-inbox"
-    shutil.copytree(vault / "00-Inbox", outside_inbox, symlinks=True)
-    shutil.rmtree(vault / "00-Inbox")
-    (vault / "00-Inbox").symlink_to(outside_inbox)
-    far_note = outside_inbox / "keep-me.md"
-    extra = outside_inbox / "after-backup.md"
 
     outside_backups = tmp_path / "outside-backups"
     shutil.copytree(vault / "System" / "backups", outside_backups, symlinks=True)
@@ -2847,7 +2874,6 @@ def test_leftover_undo_does_not_follow_parent_shortcuts(tmp_path: Path) -> None:
     (vault / "System" / "backups").symlink_to(outside_backups)
     far_snapshot = outside_backups / "pre-split"
     live_backups = vault / "System" / "backups"
-    live_inbox = vault / "00-Inbox"
 
     class RefusingRestore:
         def restore_topology_migration(self, root: Path) -> dict[str, object]:
@@ -2866,7 +2892,40 @@ def test_leftover_undo_does_not_follow_parent_shortcuts(tmp_path: Path) -> None:
     assert live_backups.is_symlink()
     assert far_snapshot.is_dir()
     assert (far_snapshot / "CLAUDE.md").read_text(encoding="utf-8") == "p1 snapshot\n"
-    assert live_inbox.is_symlink()
+    assert note.read_text(encoding="utf-8") == "keep me\n"
+    assert extra.read_text(encoding="utf-8") == "added after the backup tag\n"
+
+
+def test_leftover_undo_refuses_inbox_parent_shortcut(tmp_path: Path) -> None:
+    """A notes-folder shortcut is treated as a dirty tree, so leftover undo stops."""
+
+    vault, _note, _skill, journal = _p2_starting_vault(tmp_path)
+    extra = vault / "00-Inbox" / "after-backup.md"
+    extra.write_text("added after the backup tag\n", encoding="utf-8")
+    snapshot = vault / "System" / "backups" / "pre-split" / "CLAUDE.md"
+    outside_inbox = tmp_path / "outside-inbox"
+    shutil.copytree(vault / "00-Inbox", outside_inbox, symlinks=True)
+    shutil.rmtree(vault / "00-Inbox")
+    (vault / "00-Inbox").symlink_to(outside_inbox)
+    far_note = outside_inbox / "keep-me.md"
+    extra = outside_inbox / "after-backup.md"
+
+    class RefusingRestore:
+        def restore_topology_migration(self, root: Path) -> dict[str, object]:
+            raise RuntimeError(
+                "topology migration refused: unsupported migrator mode --restore"
+            )
+
+    with pytest.raises(bridge.BridgeError, match="changed since the backup"):
+        bridge._rollback_incomplete_update(
+            vault,
+            RefusingRestore(),  # type: ignore[arg-type]
+            output_fn=lambda _message: None,
+        )
+
+    assert journal.exists()
+    assert snapshot.exists()
+    assert (vault / "00-Inbox").is_symlink()
     assert far_note.read_text(encoding="utf-8") == "keep me\n"
     assert extra.read_text(encoding="utf-8") == "added after the backup tag\n"
 
@@ -3040,18 +3099,21 @@ def test_rollback_does_not_run_worktree_filters(tmp_path: Path) -> None:
     (vault / "TRAP_RAN").unlink(missing_ok=True)
     journal = vault / "System" / ".dex" / "migration-v2-state.json"
     journal.parent.mkdir(parents=True)
-    journal.write_text("{}\n", encoding="utf-8")
-
-    result = bridge._rollback_incomplete_update(
-        vault,
-        object(),  # type: ignore[arg-type]
-        output_fn=lambda _message: None,
+    journal.write_text(
+        json.dumps(_P2_STARTING_JOURNAL, indent=2) + "\n",
+        encoding="utf-8",
     )
 
-    assert result["rolled_back_to"] == "backup-before-dex-update-20261207-120000"
-    assert (vault / "CLAUDE.md").read_text(encoding="utf-8") == "hello\n"
-    assert not extra.exists()
-    assert not journal.exists()
+    with pytest.raises(bridge.BridgeError, match="changed since the backup"):
+        bridge._rollback_incomplete_update(
+            vault,
+            object(),  # type: ignore[arg-type]
+            output_fn=lambda _message: None,
+        )
+
+    assert (vault / "CLAUDE.md").read_text(encoding="utf-8") == "after the backup\n"
+    assert extra.exists()
+    assert journal.exists()
     assert not (vault / "TRAP_RAN").exists()
     _assert_trap_is_live(vault)
     _assert_smudge_trap_is_live(vault)

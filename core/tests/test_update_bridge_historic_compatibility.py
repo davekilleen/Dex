@@ -2768,7 +2768,7 @@ def test_in_repo_bridge_still_finds_the_dex_checkout() -> None:
     assert (root / bridge._TOPOLOGY_MIGRATOR_RELATIVE).is_file()
 
 
-def test_rollback_resets_to_the_backup_tag(tmp_path: Path) -> None:
+def test_rollback_incomplete_update_refuses_changed_notes(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
     subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
@@ -2784,7 +2784,21 @@ def test_rollback_resets_to_the_backup_tag(tmp_path: Path) -> None:
     _git(vault, "commit", "--quiet", "-m", "after")
     journal = vault / "System" / ".dex" / "migration-v2-state.json"
     journal.parent.mkdir(parents=True)
-    journal.write_text("{}\n", encoding="utf-8")
+    journal.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "auto",
+                "status": "starting",
+                "phase": "P2",
+                "lastCompleted": "P1",
+                "nextPhase": 2,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     class _Service:
         def restore_topology_migration(self, root: Path) -> dict[str, object]:
@@ -2792,14 +2806,14 @@ def test_rollback_resets_to_the_backup_tag(tmp_path: Path) -> None:
                 "topology migration refused: unsupported migrator mode --restore"
             )
 
-    result = bridge._rollback_incomplete_update(
-        vault,
-        _Service(),  # type: ignore[arg-type]
-        output_fn=lambda _message: None,
-    )
-    assert result["rolled_back_to"] == "backup-before-dex-update-20260101-010101"
-    assert note.read_text(encoding="utf-8") == "before\n"
-    assert not journal.exists()
+    with pytest.raises(bridge.BridgeError, match="changed since the backup"):
+        bridge._rollback_incomplete_update(
+            vault,
+            _Service(),  # type: ignore[arg-type]
+            output_fn=lambda _message: None,
+        )
+    assert note.read_text(encoding="utf-8") == "after\n"
+    assert journal.exists()
 
 
 def test_historic_release_paths_are_the_closed_tree(tmp_path: Path) -> None:
@@ -2944,7 +2958,7 @@ def _run_leftover_p2_undo_then_split_preview(
     outputs: list[str] = []
 
     def answers(prompt: str) -> str:
-        if "returns this notes folder to the backup" in prompt:
+        if "scan step after the snapshot" in prompt:
             return bridge._APPROVAL_WORD
         return "no"
 
