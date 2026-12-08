@@ -2327,6 +2327,35 @@ def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
     assert b"not in the installed Dex release; left in place" in patched
     assert b"symlink kept; Dex will not follow or write through it" in patched
     assert b"symlinked parent " in patched
+    assert b"System/.installed-files.manifest" in patched
+    assert b".dex-new" in patched
+    foundation_walker = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._FILESYSTEM_RELATIVE}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched_walker = bridge._patch_foundation_filesystem(foundation_walker)
+    assert b"DEFAULT_MAX_ENTRIES = 2_000_000" in patched_walker
+    foundation_service = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._SERVICE_RELATIVE}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched_service = bridge._patch_foundation_service(foundation_service)
+    assert b"so Dex will not apply an update from a partial list" in patched_service
+    assert b"vault_file_entries_omitted" in patched_service
 
     plan = apply_update.UpdatePlan(
         (
@@ -2334,12 +2363,16 @@ def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
             apply_update.PlanEntry(missing[0].relative_to(vault).as_posix(), b"recreated\n", 0o644),
             apply_update.PlanEntry("core/brand-new.py", b"NEW = True\n", 0o644),
             apply_update.PlanEntry(bridge._APPLY_UPDATE_RELATIVE, foundation_planner, 0o644),
+            apply_update.PlanEntry(bridge._FILESYSTEM_RELATIVE, foundation_walker, 0o644),
+            apply_update.PlanEntry(bridge._SERVICE_RELATIVE, foundation_service, 0o644),
         ),
         (
             edited[0].relative_to(vault).as_posix(),
             missing[0].relative_to(vault).as_posix(),
             "core/brand-new.py",
             bridge._APPLY_UPDATE_RELATIVE,
+            bridge._FILESYSTEM_RELATIVE,
+            bridge._SERVICE_RELATIVE,
         ),
         (),
         (),
@@ -2359,6 +2392,8 @@ def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
     assert missing[0].relative_to(vault).as_posix() not in relatives
     assert relatives["core/brand-new.py"] == b"NEW = True\n"
     assert relatives[bridge._APPLY_UPDATE_RELATIVE] == patched
+    assert relatives[bridge._FILESYSTEM_RELATIVE] == patched_walker
+    assert relatives[bridge._SERVICE_RELATIVE] == patched_service
     assert edited_relative in filtered.kept
     assert missing[0].relative_to(vault).as_posix() in filtered.kept
     assert hook.read_text(encoding="utf-8") == "module.exports = { keep: true };\n"
@@ -2584,11 +2619,27 @@ def test_split_preview_keeps_shortcuts_and_puts_user_extensions_on_the_user_side
     assert b".claude/worktrees" in patched
     assert b"does not share Dex Git history" in patched
     assert b"Customised Dex files are listed in the rescue preview" in patched
-    keep_patch = bridge._FOUNDATION_KEEP_PATCH.encode()
-    assert b".agents/skills/" in keep_patch
-    assert b".claude/skills/" in keep_patch
-    assert b".claude/hooks/" in keep_patch
-    assert b".claude/worktrees/" in keep_patch
+    assert bridge._USER_CONTENT_KEEP_PREFIXES == (
+        ".agents/skills/",
+        ".claude/skills/",
+        ".claude/hooks/",
+        ".claude/worktrees/",
+    )
+    patched_planner = bridge._patch_foundation_apply_update(
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(Path(__file__).resolve().parents[2]),
+                "show",
+                f"{bridge.FOUNDATION.commit}:{bridge._APPLY_UPDATE_RELATIVE}",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+    assert b"customised relative to the installed release" in patched_planner
+    assert b"not in the installed Dex release; left in place" in patched_planner
 
 
 def test_downloaded_bridge_does_not_treat_temp_parent_as_dex_checkout(
@@ -2672,7 +2723,7 @@ _P2_STARTING_JOURNAL = {
 
 
 @contextmanager
-def _real_v18116_lifecycle_service(tmp_path: Path):
+def _real_v18116_lifecycle_service(tmp_path: Path, *, patch_keep_policy: bool = False):
     """Load the pinned v1.81.16 lifecycle for one test, then restore this process's core."""
 
     source = tmp_path / "foundation-v18116"
@@ -2689,6 +2740,19 @@ def _real_v18116_lifecycle_service(tmp_path: Path):
         check=True,
     )
     _git(source, "checkout", "--quiet", "--detach", bridge.FOUNDATION.commit)
+    if patch_keep_policy:
+        apply_path = source / bridge._APPLY_UPDATE_RELATIVE
+        apply_path.write_bytes(
+            bridge._patch_foundation_apply_update(apply_path.read_bytes())
+        )
+        walker_path = source / bridge._FILESYSTEM_RELATIVE
+        walker_path.write_bytes(
+            bridge._patch_foundation_filesystem(walker_path.read_bytes())
+        )
+        service_path = source / bridge._SERVICE_RELATIVE
+        service_path.write_bytes(
+            bridge._patch_foundation_service(service_path.read_bytes())
+        )
     saved_modules = {
         name: module
         for name, module in sys.modules.items()
@@ -3278,6 +3342,24 @@ def _post_split_v18116_vault_with_stale_bookkeeping(tmp_path: Path) -> Path:
         json.dumps({"event": "COMMITTED"}) + "\n",
         encoding="utf-8",
     )
+    rolled = vault / "System" / ".dex" / "tx" / "preview-refused"
+    rolled.mkdir(parents=True)
+    (rolled / "journal.jsonl").write_text(
+        json.dumps({"event": "BEGIN", "payload": {"operation": "delivered-release"}})
+        + "\n"
+        + json.dumps({"event": "ROLLED-BACK"})
+        + "\n",
+        encoding="utf-8",
+    )
+    rewindable = vault / "System" / ".dex" / "tx" / "rewindable-update"
+    rewindable.mkdir(parents=True)
+    (rewindable / "journal.jsonl").write_text(
+        json.dumps({"event": "BEGIN", "payload": {"operation": "delivered-release"}})
+        + "\n"
+        + json.dumps({"event": "COMMITTED"})
+        + "\n",
+        encoding="utf-8",
+    )
     return vault
 
 
@@ -3302,14 +3384,42 @@ def test_repair_bookkeeping_rewrites_stale_manifest_and_moves_interrupted_tx(
     preview_text = "\n".join(outputs)
     assert result["repair"] == "applied"
     assert "System/.installed-files.manifest" in preview_text
+    assert "core/update/apply_update.py" in preview_text
+    assert "core/lifecycle/filesystem.py" in preview_text
+    assert "core/lifecycle/service.py" in preview_text
     assert "System/.dex/tx/interrupted-update" in preview_text
+    assert "System/.dex/tx/preview-refused" in preview_text
     assert (vault / "System" / ".installed-files.manifest").read_bytes() == shipped
+    patched_planner = bridge._patch_foundation_apply_update(
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(brain),
+                "show",
+                f"{bridge.FOUNDATION.commit}:{bridge._APPLY_UPDATE_RELATIVE}",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+    assert (vault / "core" / "update" / "apply_update.py").read_bytes() == patched_planner
+    assert b"DEFAULT_MAX_ENTRIES = 2_000_000" in (
+        vault / "core" / "lifecycle" / "filesystem.py"
+    ).read_bytes()
+    assert b"so Dex will not apply an update from a partial list" in (
+        vault / "core" / "lifecycle" / "service.py"
+    ).read_bytes()
     interrupted = vault / "System" / ".dex" / "tx" / "interrupted-update"
     assert not interrupted.exists()
+    assert not (vault / "System" / ".dex" / "tx" / "preview-refused").exists()
+    assert not (vault / "System" / ".dex" / "tx" / "finished-update").exists()
     aside_matches = list((vault / "System" / ".dex" / "tx-aside").glob("*/interrupted-update"))
     assert len(aside_matches) == 1
     assert (aside_matches[0] / "journal.jsonl").is_file()
-    assert (vault / "System" / ".dex" / "tx" / "finished-update" / "journal.jsonl").is_file()
+    assert (
+        vault / "System" / ".dex" / "tx" / "rewindable-update" / "journal.jsonl"
+    ).is_file()
     second = bridge._repair_foundation_bookkeeping(
         vault,
         bridge.FOUNDATION,
@@ -3321,10 +3431,24 @@ def test_repair_bookkeeping_rewrites_stale_manifest_and_moves_interrupted_tx(
 
 def test_repaired_v18116_vault_plans_the_real_v19737_update(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After bookkeeping repair, v1.81.16 inventory/plan and 1.97.37 delivery succeed."""
+    """After bookkeeping repair, v1.81.16 inventory/plan and 1.97.37 delivery succeed.
+
+    Customised CLAUDE.md, a user AGENTS.md that 1.81.16 did not ship, and a
+    generated contract file that differs from 1.81.16 must stay kept. The
+    1.97.37 preview must not overwrite them.
+    """
 
     vault = _post_split_v18116_vault_with_stale_bookkeeping(tmp_path)
+    claude_bytes = b"# Dave's short CLAUDE.md\nKeep this.\n"
+    agents_bytes = b"# Dave's Vault\n"
+    (vault / "CLAUDE.md").write_bytes(claude_bytes)
+    (vault / "AGENTS.md").write_bytes(agents_bytes)
+    contract = vault / "packages" / "dex-contracts" / "dist" / "paths.contract.json"
+    assert contract.is_file()
+    contract_bytes = contract.read_bytes() + b"\n"
+    contract.write_bytes(contract_bytes)
     with pytest.raises(Exception, match="release information|manifest"):
         with _real_v18116_lifecycle_service(tmp_path / "before") as service:
             service._service.build_inventory_and_plan(vault)
@@ -3350,9 +3474,15 @@ def test_repaired_v18116_vault_plans_the_real_v19737_update(
     )
     follow_commit = _git(remote, "rev-parse", f"{_FOLLOW_UP_RELEASE_TAG}^{{commit}}")
     _git(remote, "branch", "-f", "release", follow_commit)
-    with _real_v18116_lifecycle_service(tmp_path / "after") as service:
+    monkeypatch.setattr(bridge, "_closest_historic_release", lambda *_args, **_kwargs: None)
+    with _real_v18116_lifecycle_service(
+        tmp_path / "after", patch_keep_policy=True
+    ) as service:
         planned = service._service.build_inventory_and_plan(vault)
         assert "plan" in planned
+        inventory = planned.get("inventory")
+        assert isinstance(inventory, dict)
+        assert inventory.get("complete") is True
         delivered = service.deliver_latest_release(
             vault,
             remote_url=str(remote),
@@ -3365,8 +3495,25 @@ def test_repaired_v18116_vault_plans_the_real_v19737_update(
         assert previewed.get("approval_token")
         writes = previewed["preview"]["writes"]
         assert isinstance(writes, list) and writes
-        assert any(
-            isinstance(item, dict)
-            and item.get("path") == "System/.installed-files.manifest"
+        write_paths = {
+            item["path"]
             for item in writes
-        )
+            if isinstance(item, dict) and isinstance(item.get("path"), str)
+        }
+        overwrites = {
+            item["path"]
+            for item in writes
+            if isinstance(item, dict)
+            and item.get("action") == "write"
+            and isinstance(item.get("path"), str)
+            and isinstance(item.get("current"), dict)
+            and item["current"].get("exists") is True
+            and not str(item.get("path", "")).endswith(".dex-new")
+        }
+        assert "System/.installed-files.manifest" in write_paths
+        assert "CLAUDE.md" not in overwrites
+        assert "AGENTS.md" not in overwrites
+        assert "packages/dex-contracts/dist/paths.contract.json" not in overwrites
+        assert (vault / "CLAUDE.md").read_bytes() == claude_bytes
+        assert (vault / "AGENTS.md").read_bytes() == agents_bytes
+        assert contract.read_bytes() == contract_bytes

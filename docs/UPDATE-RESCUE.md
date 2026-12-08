@@ -241,11 +241,16 @@ install is working, but it is not yet on the current release. Run `/dex-update`
 with this notes folder's own Python at `.venv/bin/python`. Do not use system
 `python3` — it is missing a package Dex needs, and the update then refuses.
 
-**If this notes folder is already on v1.81.16 and `/dex-update` refuses** because
-the installed-files list does not match the catalog, run the same downloaded
-rescue with `--repair-bookkeeping`. It rewrites only Dex-owned bookkeeping
-files after checking that Dex's private code store is at v1.81.16, moves
-leftover interrupted update folders aside, and waits for `APPLY`.
+**If this notes folder is already on v1.81.16** and `/dex-update` would
+overwrite files you changed, or still has leftover preview folders, run the
+same downloaded rescue with `--repair-bookkeeping`. It rewrites Dex-owned
+bookkeeping files and the update planner after checking that Dex's private
+code store is at v1.81.16, moves leftover preview or refused update folders
+aside, and waits for `APPLY`. Then run `/dex-update` with
+`.venv/bin/python`. Files you changed, and files v1.81.16 did not ship
+(including your `CLAUDE.md` and your own `AGENTS.md`), stay as they are.
+If this notes folder is too large to list completely, Dex refuses to
+apply rather than asking you to approve a partial plan.
 
 ```bash
 python3 "$BRIDGE_DIR/dex-update-bridge.py" --vault "$PWD" --repair-bookkeeping

@@ -2010,6 +2010,74 @@ def test_update_plan_does_not_prune_user_agents_skills(
     assert (vault / relative).read_bytes() == content
 
 
+def test_update_plan_keeps_user_file_occupying_a_new_agents_md(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    relative = "AGENTS.md"
+    current = b"# Dave's Vault\n"
+    _write(vault, relative, current)
+    _retarget_release(split_release_fixture, relative, b"# Dex product bootstrap\n")
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative: entry.content for entry in plan.entries}
+    assert relative not in relatives
+    assert relative in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "not in the installed Dex release" in reasons[relative]
+    assert (vault / relative).read_bytes() == current
+
+
+def test_update_plan_keeps_customised_generated_file_when_composer_succeeds(
+    split_release_fixture: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A customised generated file stays when no composer is rewriting it.
+
+    The current CLAUDE.md composer regenerates from the template when that
+    would not drop unique lines. This test removes that composer to cover
+    the keep rule the v1.81.16 hop uses for generated files such as
+    ``packages/dex-contracts/dist/paths.contract.json``.
+    """
+
+    monkeypatch.setattr(
+        apply_update,
+        "COMPOSERS",
+        {key: value for key, value in apply_update.COMPOSERS.items() if key != "CLAUDE.md"},
+    )
+    vault = split_release_fixture["vault"]
+    current = b"# Dave's short CLAUDE.md\nKeep this.\n"
+    _write(vault, "CLAUDE.md", current)
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert "CLAUDE.md" not in relatives
+    assert "CLAUDE.md" in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "customised relative to the installed release" in reasons["CLAUDE.md"]
+    assert (vault / "CLAUDE.md").read_bytes() == current
+
+
+def test_update_plan_overwrites_catalog_bookkeeping_even_when_live_bytes_differ(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    relative = "System/.installed-files.manifest"
+    _write(vault, relative, b"# stale user-side installed-files list\n")
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative: entry.content for entry in plan.entries}
+    assert relative in relatives
+    assert relatives[relative] is not None
+    assert relative not in plan.kept
+
+
 def test_update_plan_does_not_recreate_deleted_brain_files(
     split_release_fixture: dict[str, object],
 ) -> None:

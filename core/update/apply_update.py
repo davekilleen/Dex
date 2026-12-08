@@ -53,6 +53,16 @@ USER_EXTENSION_BRAIN_PREFIXES = (
     ".claude/hooks/",
     ".claude/worktrees/",
 )
+# Catalog-bound Dex files. An update always writes the shipped copy; they are
+# never treated as a user customisation even when the live bytes differ.
+BOOKKEEPING_RELATIVES = frozenset(
+    {
+        "System/.installed-files.manifest",
+        "System/.release-catalog.json",
+        "core/lifecycle/catalog/bridge-release.json",
+        "core/lifecycle/catalog/release-hashes.json",
+    }
+)
 DEX_NEW_SUFFIX = ".dex-new"
 FINAL_FETCH_ATTEMPT_BUDGET_SECONDS = 5.0
 FINAL_FETCH_RETRY_BACKOFF_SECONDS = 0.1
@@ -921,6 +931,28 @@ def _matches_entry(vault_root: Path, entry: TreeEntry, expected: bytes) -> bool:
         return False
 
 
+def _keep_existing_with_new_version(
+    root: Path,
+    relative: str,
+    content: bytes,
+    mode: int,
+    planned: list[PlanEntry],
+    kept: list[str],
+    kept_reasons: list[tuple[str, str]],
+    reason: str,
+) -> None:
+    """Keep a live file and, when allowed, save Dex's new bytes as ``.dex-new``."""
+
+    sidecar = _maybe_plan_dex_new(root, relative, content, mode, planned)
+    kept.append(relative)
+    kept_reasons.append(
+        (
+            relative,
+            reason + (f"; new version at {sidecar}" if sidecar is not None else ""),
+        )
+    )
+
+
 def _maybe_plan_dex_new(
     root: Path,
     relative: str,
@@ -1012,55 +1044,47 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
             untouched.append(entry.path)
             continue
         previous_entry = previous_by_path.get(entry.path)
-        if verdict.ownership == "brain" and composer is None:
-            if (
-                previous_entry is None
-                and target.exists()
-                and entry.path.startswith(USER_EXTENSION_BRAIN_PREFIXES)
-            ):
-                sidecar = _maybe_plan_dex_new(
-                    root, entry.path, content, entry.mode, planned
+        if entry.path not in BOOKKEEPING_RELATIVES:
+            if previous_entry is None and target.exists() and composer is None:
+                _keep_existing_with_new_version(
+                    root,
+                    entry.path,
+                    content,
+                    entry.mode,
+                    planned,
+                    kept,
+                    kept_reasons,
+                    "not in the installed Dex release; left in place",
                 )
-                kept.append(entry.path)
-                kept_reasons.append(
-                    (
-                        entry.path,
-                        "not in the installed Dex release; left in place"
-                        + (
-                            f"; new version at {sidecar}"
-                            if sidecar is not None
-                            else ""
-                        ),
+                continue
+            if previous_entry is not None:
+                previous_bytes = _blob(
+                    root, release.brain_git, previous_entry.object_id
+                )
+                if not target.exists() and verdict.ownership == "brain":
+                    kept.append(entry.path)
+                    kept_reasons.append(
+                        (entry.path, "missing from the live install; not recreated")
                     )
-                )
-                continue
-        if previous_entry is not None and verdict.ownership == "brain":
-            previous_bytes = _blob(root, release.brain_git, previous_entry.object_id)
-            if not target.exists():
-                kept.append(entry.path)
-                kept_reasons.append(
-                    (entry.path, "missing from the live install; not recreated")
-                )
-                continue
-            if composer is None and not _matches_entry(
-                root, previous_entry, previous_bytes
-            ):
-                sidecar = _maybe_plan_dex_new(
-                    root, entry.path, content, entry.mode, planned
-                )
-                kept.append(entry.path)
-                kept_reasons.append(
-                    (
+                    continue
+                if (
+                    target.exists()
+                    and composer is None
+                    and target.is_file()
+                    and not target.is_symlink()
+                    and target.read_bytes() != previous_bytes
+                ):
+                    _keep_existing_with_new_version(
+                        root,
                         entry.path,
-                        "customised relative to the installed release"
-                        + (
-                            f"; new version at {sidecar}"
-                            if sidecar is not None
-                            else ""
-                        ),
+                        content,
+                        entry.mode,
+                        planned,
+                        kept,
+                        kept_reasons,
+                        "customised relative to the installed release",
                     )
-                )
-                continue
+                    continue
         if entry.path == ".obsidian/app.json":
             live = target
             if live.is_file():

@@ -113,6 +113,71 @@ _DEX_BOOKKEEPING_RELATIVES = (
 _TX_ROOT_RELATIVE = "System/.dex/tx"
 _TX_ASIDE_PREFIX = "System/.dex/tx-aside"
 _APPLY_UPDATE_RELATIVE = "core/update/apply_update.py"
+_FILESYSTEM_RELATIVE = "core/lifecycle/filesystem.py"
+_SERVICE_RELATIVE = "core/lifecycle/service.py"
+_REWINDABLE_TX_OPERATIONS = frozenset(
+    {
+        "delivered-release",
+        "update",
+        "adoption",
+        "brain-vault-topology-migration",
+        "mcp-registration",
+        "conflict-resolution",
+    }
+)
+_FOUNDATION_MAX_ENTRIES_NEEDLE = "DEFAULT_MAX_ENTRIES = 200_000\n"
+_FOUNDATION_MAX_ENTRIES_PATCH = "DEFAULT_MAX_ENTRIES = 2_000_000\n"
+_FOUNDATION_INVENTORY_RETURN_NEEDLE = (
+    "    _catalog, inventory, plan = _inventory_and_plan_models(vault_root)\n"
+    "    return _envelope(inventory=inventory.to_dict(), plan=plan.to_dict())\n"
+)
+_FOUNDATION_INVENTORY_RETURN_PATCH = (
+    "    _catalog, inventory, plan = _inventory_and_plan_models(vault_root)\n"
+    "    if not inventory.complete:\n"
+    "        detail = \"; \".join(str(item) for item in inventory.errors) or (\n"
+    "            \"the filesystem inventory is incomplete\"\n"
+    "        )\n"
+    "        raise PlanRejected(\n"
+    "            \"this notes folder has more files than Dex can list in one pass, \"\n"
+    "            \"so Dex will not apply an update from a partial list. \"\n"
+    "            f\"({detail})\"\n"
+    "        )\n"
+    "    document = inventory.to_dict()\n"
+    "    entries = document.get(\"entries\")\n"
+    "    if isinstance(entries, list):\n"
+    "        compact = [\n"
+    "            entry\n"
+    "            for entry in entries\n"
+    "            if not (\n"
+    "                isinstance(entry, dict)\n"
+    "                and entry.get(\"ownership_class\") == \"vault\"\n"
+    "                and entry.get(\"kind\") == \"file\"\n"
+    "            )\n"
+    "        ]\n"
+    "        omitted = len(entries) - len(compact)\n"
+    "        document[\"entries\"] = compact\n"
+    "        if omitted:\n"
+    "            document[\"vault_file_entries_omitted\"] = omitted\n"
+    "    return _envelope(inventory=document, plan=plan.to_dict())\n"
+)
+_FOUNDATION_DELIVERED_PREVIEW_NEEDLE = (
+    "    previous_commit = apply_update.validated_release_apply_context(root, release)\n"
+    "    plan = _bound_release_plan(root, apply_update.build_update_plan(root, release).entries)\n"
+)
+_FOUNDATION_DELIVERED_PREVIEW_PATCH = (
+    "    previous_commit = apply_update.validated_release_apply_context(root, release)\n"
+    "    inventory = build_inventory(root)\n"
+    "    if not inventory.complete:\n"
+    "        detail = \"; \".join(str(item) for item in inventory.errors) or (\n"
+    "            \"the filesystem inventory is incomplete\"\n"
+    "        )\n"
+    "        raise PlanRejected(\n"
+    "            \"this notes folder has more files than Dex can list in one pass, \"\n"
+    "            \"so Dex will not apply an update from a partial list. \"\n"
+    "            f\"({detail})\"\n"
+    "        )\n"
+    "    plan = _bound_release_plan(root, apply_update.build_update_plan(root, release).entries)\n"
+)
 _FOUNDATION_PREVIOUS_NEEDLE = (
     "    previous_entries = _tree_entries(root, release.brain_git, installed)\n"
     "    _verify_manifest(root, release.brain_git, previous_entries)\n"
@@ -164,38 +229,79 @@ _FOUNDATION_KEEP_PATCH = (
     "            untouched.append(entry.path)\n"
     "            continue\n"
     "        previous_entry = previous_by_path.get(entry.path)\n"
-    "        if verdict.ownership == \"brain\" and composer is None:\n"
+    "        bookkeeping = entry.path in (\n"
+    "            \"System/.installed-files.manifest\",\n"
+    "            \"System/.release-catalog.json\",\n"
+    "            \"core/lifecycle/catalog/bridge-release.json\",\n"
+    "            \"core/lifecycle/catalog/release-hashes.json\",\n"
+    "        )\n"
+    "        if not bookkeeping:\n"
+    "            sidecar = None\n"
+    "            sidecar_relative = entry.path + \".dex-new\"\n"
+    "            sidecar_path = Path(sidecar_relative)\n"
     "            if (\n"
-    "                previous_entry is None\n"
-    "                and target.exists()\n"
-    "                and entry.path.startswith(\n"
-    "                    (\".agents/skills/\", \".claude/skills/\", \".claude/hooks/\", \".claude/worktrees/\")\n"
-    "                )\n"
+    "                sidecar_relative\n"
+    "                and not sidecar_path.is_absolute()\n"
+    "                and sidecar_path.as_posix() == sidecar_relative\n"
+    "                and not any(part in {\"\", \".\", \"..\"} for part in sidecar_path.parts)\n"
     "            ):\n"
+    "                sidecar_target = root / sidecar_relative\n"
+    "                if not sidecar_target.exists() and not sidecar_target.is_symlink():\n"
+    "                    sidecar_verdict = portable_contract.update_write_verdict(\n"
+    "                        sidecar_relative, exists=False\n"
+    "                    )\n"
+    "                    if sidecar_verdict.allowed:\n"
+    "                        sidecar = sidecar_relative\n"
+    "            if previous_entry is None and target.exists() and composer is None:\n"
+    "                if sidecar is not None:\n"
+    "                    planned.append(\n"
+    "                        PlanEntry(sidecar, content, entry.mode, expected_absent=True)\n"
+    "                    )\n"
     "                kept.append(entry.path)\n"
     "                kept_reasons.append(\n"
     "                    (\n"
     "                        entry.path,\n"
-    "                        \"not in the installed Dex release; left in place\",\n"
+    "                        \"not in the installed Dex release; left in place\"\n"
+    "                        + (\"; new version at \" + sidecar if sidecar else \"\"),\n"
     "                    )\n"
     "                )\n"
     "                continue\n"
-    "        if previous_entry is not None and verdict.ownership == \"brain\":\n"
-    "            previous_bytes = _blob(root, release.brain_git, previous_entry.object_id)\n"
-    "            if not target.exists():\n"
-    "                kept.append(entry.path)\n"
-    "                kept_reasons.append(\n"
-    "                    (entry.path, \"missing from the live install; not recreated\")\n"
+    "            if previous_entry is not None:\n"
+    "                previous_bytes = _blob(\n"
+    "                    root, release.brain_git, previous_entry.object_id\n"
     "                )\n"
-    "                continue\n"
-    "            if composer is None and not _matches_entry(\n"
-    "                root, previous_entry, previous_bytes\n"
-    "            ):\n"
-    "                kept.append(entry.path)\n"
-    "                kept_reasons.append(\n"
-    "                    (entry.path, \"customised relative to the installed release\")\n"
+    "                if not target.exists() and verdict.ownership == \"brain\":\n"
+    "                    kept.append(entry.path)\n"
+    "                    kept_reasons.append(\n"
+    "                        (entry.path, \"missing from the live install; not recreated\")\n"
+    "                    )\n"
+    "                    continue\n"
+    "                live_customised = (\n"
+    "                    target.exists()\n"
+    "                    and target.is_file()\n"
+    "                    and not target.is_symlink()\n"
+    "                    and target.read_bytes() != previous_bytes\n"
     "                )\n"
-    "                continue\n"
+    "                if live_customised and (\n"
+    "                    composer is None or entry.path != \".obsidian/app.json\"\n"
+    "                ):\n"
+    "                    if sidecar is not None:\n"
+    "                        planned.append(\n"
+    "                            PlanEntry(\n"
+    "                                sidecar, content, entry.mode, expected_absent=True\n"
+    "                            )\n"
+    "                        )\n"
+    "                    kept.append(entry.path)\n"
+    "                    kept_reasons.append(\n"
+    "                        (\n"
+    "                            entry.path,\n"
+    "                            \"customised relative to the installed release\"\n"
+    "                            + (\n"
+    "                                \"; new version at \" + sidecar if sidecar else \"\"\n"
+    "                            ),\n"
+    "                        )\n"
+    "                    )\n"
+    "                    continue\n"
     "        planned.append(PlanEntry(entry.path, content, entry.mode))\n"
 )
 _historic_fetch_store: Path | None = None
@@ -2717,6 +2823,52 @@ def _patch_foundation_migrator(content: bytes) -> bytes:
     return _rewrite_pinned_migrator(content)
 
 
+def _patch_foundation_filesystem(content: bytes) -> bytes:
+    """Raise the pinned 1.81.16 inventory ceiling so a large notes folder can finish."""
+
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise BridgeError("foundation inventory walker is not UTF-8") from error
+    if _FOUNDATION_MAX_ENTRIES_NEEDLE not in text:
+        if _FOUNDATION_MAX_ENTRIES_PATCH in text:
+            return content
+        raise BridgeError(
+            "foundation inventory walker no longer has the entry-bound insertion point"
+        )
+    if text.count(_FOUNDATION_MAX_ENTRIES_NEEDLE) != 1:
+        raise BridgeError("foundation inventory walker entry-bound insertion point is ambiguous")
+    return text.replace(
+        _FOUNDATION_MAX_ENTRIES_NEEDLE, _FOUNDATION_MAX_ENTRIES_PATCH, 1
+    ).encode("utf-8")
+
+
+def _patch_foundation_service(content: bytes) -> bytes:
+    """Refuse a partial inventory on the pinned 1.81.16 update preview and APPLY."""
+
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise BridgeError("foundation update service is not UTF-8") from error
+    replacements = (
+        (_FOUNDATION_INVENTORY_RETURN_NEEDLE, _FOUNDATION_INVENTORY_RETURN_PATCH),
+        (_FOUNDATION_DELIVERED_PREVIEW_NEEDLE, _FOUNDATION_DELIVERED_PREVIEW_PATCH),
+    )
+    for needle, patch in replacements:
+        if needle not in text:
+            if patch in text:
+                continue
+            raise BridgeError(
+                "foundation update service no longer has the incomplete-inventory insertion point"
+            )
+        if text.count(needle) != 1:
+            raise BridgeError(
+                "foundation update service incomplete-inventory insertion point is ambiguous"
+            )
+        text = text.replace(needle, patch, 1)
+    return text.encode("utf-8")
+
+
 def _patch_foundation_apply_update(content: bytes) -> bytes:
     """Teach the pinned 1.81.16 planner to keep customised and missing files."""
 
@@ -2977,6 +3129,16 @@ def _filter_customised_delivery_plan(
         if relative == _APPLY_UPDATE_RELATIVE and entry.content is not None:
             planned.append(
                 replace(entry, content=_patch_foundation_apply_update(entry.content))
+            )
+            continue
+        if relative == _FILESYSTEM_RELATIVE and entry.content is not None:
+            planned.append(
+                replace(entry, content=_patch_foundation_filesystem(entry.content))
+            )
+            continue
+        if relative == _SERVICE_RELATIVE and entry.content is not None:
+            planned.append(
+                replace(entry, content=_patch_foundation_service(entry.content))
             )
             continue
         if relative in _DEX_BOOKKEEPING_RELATIVES and entry.content is not None:
@@ -5551,19 +5713,45 @@ def _regular_file_bytes(path: Path) -> bytes | None:
         return None
 
 
+def _repair_shipped_bytes(
+    vault_root: Path,
+    pin: ReleasePin,
+    relative: str,
+) -> bytes | None:
+    """Return the bytes this repair will write for one Dex-owned path."""
+
+    brain = Path(vault_root) / ".dex" / "brain.git"
+    shipped = _pin_blob_bytes(brain, pin.commit, relative)
+    if shipped is None:
+        return None
+    if relative == _APPLY_UPDATE_RELATIVE:
+        return _patch_foundation_apply_update(shipped)
+    if relative == _FILESYSTEM_RELATIVE:
+        return _patch_foundation_filesystem(shipped)
+    if relative == _SERVICE_RELATIVE:
+        return _patch_foundation_service(shipped)
+    return shipped
+
+
+_DEX_REPAIR_RELATIVES = _DEX_BOOKKEEPING_RELATIVES + (
+    _APPLY_UPDATE_RELATIVE,
+    _FILESYSTEM_RELATIVE,
+    _SERVICE_RELATIVE,
+)
+
+
 def _bookkeeping_overwrite_items(
     vault_root: Path,
     pin: ReleasePin,
 ) -> tuple[dict[str, str], ...]:
-    """Return Dex bookkeeping files whose live bytes are not the shipped pin."""
+    """Return Dex bookkeeping and planner files whose live bytes are not the shipped pin."""
 
     root = Path(vault_root)
-    brain = root / ".dex" / "brain.git"
     items: list[dict[str, str]] = []
-    for relative in _DEX_BOOKKEEPING_RELATIVES:
+    for relative in _DEX_REPAIR_RELATIVES:
         if _symlinked_parent_reason(root, relative) is not None:
             continue
-        shipped = _pin_blob_bytes(brain, pin.commit, relative)
+        shipped = _repair_shipped_bytes(root, pin, relative)
         if shipped is None:
             continue
         live = _regular_file_bytes(root / relative)
@@ -5594,6 +5782,34 @@ def _tx_journal_is_finished(journal: Path) -> bool:
             return False
         last = record.get("event")
     return last in {"COMMITTED", "ROLLED-BACK"}
+
+
+def _tx_should_move_aside(journal: Path) -> bool:
+    """Move leftover preview, refused, and bookkeeping folders. Keep rewind receipts."""
+
+    last = None
+    operation = None
+    try:
+        raw = journal.read_bytes()
+    except OSError:
+        return True
+    for line in raw.splitlines():
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            return True
+        if not isinstance(record, dict):
+            return True
+        event = record.get("event")
+        payload = record.get("payload")
+        if event == "BEGIN" and isinstance(payload, dict):
+            named = payload.get("operation")
+            if isinstance(named, str) and named:
+                operation = named
+        last = event
+    if last == "COMMITTED" and operation in _REWINDABLE_TX_OPERATIONS:
+        return False
+    return True
 
 
 def _interrupted_tx_names(vault_root: Path) -> tuple[str, ...]:
@@ -5636,7 +5852,7 @@ def _interrupted_tx_names(vault_root: Path) -> tuple[str, ...]:
         if stat.S_ISLNK(journal_info.st_mode) or not stat.S_ISREG(journal_info.st_mode):
             names.append(child.name)
             continue
-        if not _tx_journal_is_finished(journal):
+        if _tx_should_move_aside(journal):
             names.append(child.name)
     return tuple(names)
 
@@ -5703,14 +5919,13 @@ def _apply_bookkeeping_repair(
     preview: Mapping[str, Any],
 ) -> None:
     root = Path(vault_root)
-    brain = root / ".dex" / "brain.git"
     for item in preview.get("overwrites", ()):
         if not isinstance(item, Mapping):
             raise BridgeError("bookkeeping repair preview is malformed")
         relative = item.get("path")
-        if not isinstance(relative, str) or relative not in _DEX_BOOKKEEPING_RELATIVES:
+        if not isinstance(relative, str) or relative not in _DEX_REPAIR_RELATIVES:
             raise BridgeError("bookkeeping repair preview names an unsafe path")
-        shipped = _pin_blob_bytes(brain, pin.commit, relative)
+        shipped = _repair_shipped_bytes(root, pin, relative)
         if shipped is None or _sha256_hex(shipped) != item.get("shipped_sha256"):
             raise BridgeError(
                 f"shipped Dex bookkeeping for {relative} changed after the preview"
@@ -5750,15 +5965,17 @@ def _emit_bookkeeping_repair_report(
     output_fn(
         "This notes folder is already on Dex "
         + str(preview.get("foundation", {}).get("version", FOUNDATION.version))
-        + ". Dex will now put its own bookkeeping files back to that shipped copy."
+        + ". Dex will now put its own bookkeeping files and update planner "
+        "back to the copy that keeps your customised files."
     )
     _emit_file_group(
-        f"Dex-owned bookkeeping files this repair will overwrite ({len(overwrites)}):",
+        "Dex-owned bookkeeping and update-planner files this repair will overwrite"
+        f" ({len(overwrites)}):",
         overwrites,
         output_fn,
     )
     _emit_file_group(
-        "Leftover interrupted update folders Dex will move aside, not delete"
+        "Leftover preview or refused update folders Dex will move aside, not delete"
         f" ({len(tx_aside)}):",
         tx_aside,
         output_fn,
@@ -5787,16 +6004,16 @@ def _repair_foundation_bookkeeping(
     if not preview["overwrites"] and not preview["tx_aside"]:
         if not quiet_if_current:
             output_fn(
-                "Dex-owned bookkeeping already matches v"
+                "Dex-owned bookkeeping and the update planner already match v"
                 + pin.version
                 + ". Nothing to repair."
             )
         return {"repair": "already-current", "preview": preview}
     _emit_bookkeeping_repair_report(preview, output_fn)
     preview, _token = _approved_preview(
-        "Dex will overwrite only those Dex-owned bookkeeping files and move "
-        "leftover interrupted update folders aside. Notes, skills, hooks, and "
-        "shortcuts stay where they are.",
+        "Dex will overwrite only those Dex-owned bookkeeping and update-planner "
+        "files and move leftover preview or refused update folders aside. Notes, "
+        "skills, hooks, and shortcuts stay where they are.",
         preview,
         _preview_approval_token(preview),
         input_fn=input_fn,
@@ -5805,7 +6022,7 @@ def _repair_foundation_bookkeeping(
     _backup_vault_before_write(root, output_fn)
     _apply_bookkeeping_repair(root, pin, preview)
     output_fn(
-        "Dex-owned bookkeeping now matches v"
+        "Dex-owned bookkeeping and the update planner now match v"
         + pin.version
         + ". The previous copies are in the Git backup tag. "
         "Run /dex-update next using this notes folder's own Python at "

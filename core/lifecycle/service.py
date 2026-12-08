@@ -1158,11 +1158,58 @@ def execute_approved_archive_removal(
     return _envelope(receipt=receipt)
 
 
+def _incomplete_inventory_message(inventory: object) -> str:
+    errors = getattr(inventory, "errors", ())
+    detail = "; ".join(str(item) for item in errors if item) or (
+        "the filesystem inventory is incomplete"
+    )
+    return (
+        "this notes folder has more files than Dex can list in one pass, "
+        "so Dex will not apply an update from a partial list. "
+        f"({detail})"
+    )
+
+
+def _compact_inventory_document(inventory: object) -> dict[str, object]:
+    """Drop vault note files from the returned inventory so a large notes folder
+    cannot turn the update preview into a hundreds-of-megabytes JSON blob.
+
+    Counts and completeness stay intact. Adoption APPLY still uses the full
+    in-memory inventory.
+    """
+
+    document = inventory.to_dict()
+    entries = document.get("entries")
+    if not isinstance(entries, list):
+        return document
+    compact = [
+        entry
+        for entry in entries
+        if not (
+            isinstance(entry, dict)
+            and entry.get("ownership_class") == "vault"
+            and entry.get("kind") == "file"
+        )
+    ]
+    omitted = len(entries) - len(compact)
+    document["entries"] = compact
+    if omitted:
+        document["vault_file_entries_omitted"] = omitted
+    return document
+
+
+def _refuse_incomplete_inventory(inventory: object) -> None:
+    if getattr(inventory, "complete", False):
+        return
+    raise PlanRejected(_incomplete_inventory_message(inventory))
+
+
 def build_inventory_and_plan(vault_root: str | Path) -> dict[str, object]:
     """Return the current verified inventory and ledger-aware adoption plan."""
     _prepare(vault_root)
     _catalog, inventory, plan = _inventory_and_plan_models(vault_root)
-    return _envelope(inventory=inventory.to_dict(), plan=plan.to_dict())
+    _refuse_incomplete_inventory(inventory)
+    return _envelope(inventory=_compact_inventory_document(inventory), plan=plan.to_dict())
 
 
 def build_and_preview_adoption(
@@ -1173,6 +1220,7 @@ def build_and_preview_adoption(
     """Build the exact preview and approval token for requested catalog items."""
     _prepare(vault_root, release_root)
     catalog, inventory, plan = _inventory_and_plan_models(vault_root)
+    _refuse_incomplete_inventory(inventory)
     preview = build_adoption_preview(
         catalog,
         inventory,
@@ -1292,6 +1340,7 @@ def _delivered_release_preview(
     if apply_update._release_identity(release) != identity:
         raise PlanRejected("delivered release identity changed during verification")
     previous_commit = apply_update.validated_release_apply_context(root, release)
+    _refuse_incomplete_inventory(build_inventory(root))
     plan = _bound_release_plan(root, apply_update.build_update_plan(root, release).entries)
     transaction = _transaction_preview_document(
         root,

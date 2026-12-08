@@ -1256,6 +1256,15 @@ def execute_adoption(
         root,
         catalog=_catalog_inventory_scope(current_catalog, requested),
     )
+    if not current_inventory.complete:
+        detail = "; ".join(current_inventory.errors) or (
+            "the filesystem inventory is incomplete"
+        )
+        raise _refuse(
+            "this notes folder has more files than Dex can list in one pass, "
+            "so Dex will not apply an update from a partial list. "
+            f"({detail})"
+        )
     current_plan = _rebuild_requested_plan(current_catalog, current_inventory, requested)
     payload_cache: dict[str, bytes] = {}
 

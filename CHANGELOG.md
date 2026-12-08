@@ -80,6 +80,17 @@ is the normal shape of a real notes folder.
   `System/.dex/tx/` are moved aside, not deleted. `/dex-update` must use
   the notes folder's own Python at `.venv/bin/python`; a system `python3`
   is refused with a clear message.
+* **Your customised files stay through the next update after v1.81.16 too.**
+  Files you changed, and files the installed copy did not ship — including
+  your `CLAUDE.md` and your own `AGENTS.md` — stay as they are. Dex's new
+  version is saved beside them as `.dex-new` when that is allowed. The
+  same `--repair-bookkeeping` step also installs that keep rule into a
+  notes folder already on v1.81.16. Leftover preview or refused update
+  folders are moved aside; the last successful update's undo folder stays.
+* **A huge notes folder cannot silently produce a partial update plan.**
+  Dex lists enough files to finish a vault with well over a hundred
+  thousand notes. If it still cannot finish the list, it refuses to apply
+  rather than asking you to approve an incomplete plan.
 * **Checking which Dex copy you have cannot run commands from the notes
   folder.** The rescue hashes files as they sit on disk, the same way a
   checkup does, before you type APPLY. The backup after APPLY saves files
