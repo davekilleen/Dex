@@ -4118,6 +4118,55 @@ def test_post_split_core_drift_accepts_only_installer_normalized_package_metadat
     assert "package.json" in result.detail
 
 
+def test_post_split_core_drift_accepts_retained_package_metadata(context) -> None:
+    from core.update import apply_update
+
+    brain = _write_split_topology(context)
+    package_path = context.vault_root / "package.json"
+    baseline_package = {
+        "name": "dex-pkm",
+        "version": "1.97.37",
+        "scripts": {"meeting-sync": "node sync.cjs"},
+        "dependencies": {"js-yaml": "^4.1.0"},
+    }
+    release_blob = (json.dumps(baseline_package, indent=2) + "\n").encode()
+    package_path.write_bytes(release_blob)
+    (context.vault_root / "System/.installed-files.manifest").write_text(
+        "package.json\n", encoding="utf-8"
+    )
+    _git(context.vault_root, "add", "package.json", "System/.installed-files.manifest")
+    _git(context.vault_root, "commit", "-m", "release package metadata")
+    installed = _git(context.vault_root, "rev-parse", "HEAD").stdout.strip()
+    subprocess.run(
+        [
+            "git",
+            f"--git-dir={brain}",
+            "fetch",
+            "--quiet",
+            str(context.vault_root),
+            f"+{installed}:refs/dex/installed",
+        ],
+        check=True,
+    )
+    package_path.write_text(
+        json.dumps({**baseline_package, "keywords": ["notes"], "license": "UNLICENSED"}),
+        encoding="utf-8",
+    )
+    package_path.write_bytes(
+        apply_update.COMPOSERS["package.json"](release_blob, context.vault_root)
+    )
+    assert json.loads(package_path.read_text()) == {
+        **baseline_package,
+        "keywords": ["notes"],
+        "license": "UNLICENSED",
+    }
+
+    result = doctor._probe_core_drift(context)
+
+    assert result.verdict == "OK"
+    assert "package.json" not in result.detail
+
+
 def test_post_split_core_drift_accepts_the_composed_vault_mode_gitignore(
     context,
 ) -> None:

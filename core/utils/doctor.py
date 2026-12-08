@@ -40,7 +40,6 @@ from core.lifecycle.plan import PlannedAction, ReasonCode, build_adoption_plan
 from core.transaction.engine import TX_ROOT_RELATIVE, PlanEntry, PlanRejected
 from core.transaction.fsync import fchmod
 from core.transaction.journal import Journal, JournalCorruptError
-from core.utils.installed_version import installed_dex_version
 from core.utils import (
     apple_mail_health,
     automation_ownership,
@@ -51,6 +50,7 @@ from core.utils import (
     release_channel,
     text_io,
 )
+from core.utils.installed_version import installed_dex_version
 
 VERDICTS = frozenset({"OK", "OFF", "BROKEN", "UNKNOWN"})
 DOCTOR_GIT_CANDIDATES = (Path("/usr/bin/git"), Path("/bin/git"))
@@ -94,6 +94,19 @@ INSTALLER_STRIPPED_PACKAGE_SCRIPTS = {
         "core/integrations/connection-manager/connections-contract.test.cjs"
     ),
 }
+RETAINED_PACKAGE_METADATA_KEYS = frozenset(
+    {
+        "author",
+        "bugs",
+        "contributors",
+        "description",
+        "funding",
+        "homepage",
+        "keywords",
+        "license",
+        "repository",
+    }
+)
 
 
 def _validate_authority_item(item_id: object, item_version: object) -> None:
@@ -4997,7 +5010,7 @@ def _installer_normalized_package_metadata(
     baseline: str,
     brain: Path,
 ) -> bool:
-    """Recognize only npm/release-builder changes that cannot alter runtime deps."""
+    """Recognize installer normalization and retained non-runtime metadata."""
 
     if relative not in {"package.json", "package-lock.json"}:
         return False
@@ -5031,13 +5044,20 @@ def _installer_normalized_package_metadata(
             if current_scripts.get(name) != command:
                 return False
         extra_names = set(current_scripts) - set(baseline_scripts)
-        if not extra_names or any(
+        retained_keys = (current_value.keys() - baseline_value.keys()) & RETAINED_PACKAGE_METADATA_KEYS
+        if not (extra_names or retained_keys) or any(
             name not in INSTALLER_STRIPPED_PACKAGE_SCRIPTS
             or current_scripts[name] != INSTALLER_STRIPPED_PACKAGE_SCRIPTS[name]
             for name in extra_names
         ):
             return False
-        normalized = dict(current_value)
+        # The updater preserves additional descriptive metadata. Do not
+        # hide additions that can change script execution or dependencies.
+        normalized = {
+            key: value
+            for key, value in current_value.items()
+            if key not in retained_keys
+        }
         normalized["scripts"] = dict(baseline_scripts)
         return normalized == baseline_value
 
