@@ -11,6 +11,8 @@ actually live at ``<vault>/core/mcp``. These tests pin the corrected path so the
 import json
 from pathlib import Path
 
+import pytest
+
 from core.utils import preflight
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -108,3 +110,77 @@ def test_preflight_creates_runtime_health_cache_on_demand(tmp_path, monkeypatch)
     health_path = tmp_path / ".logs" / "mcp-health.json"
     assert health_path.is_file()
     assert json.loads(health_path.read_text()) == health
+
+@pytest.mark.parametrize(
+    "script, contents, expected",
+    [
+        ("core/mcp/beta_server.py", "# valid", "ok"),
+        ("core/mcp/custom.py", "invalid syntax!", "error"),
+        ("core/mcp/missing.py", None, "error"),
+        ("outside/core/mcp/custom.py", "# valid", "unknown"),
+    ],
+)
+def test_additional_python_servers(tmp_path, monkeypatch, script, contents, expected):
+    monkeypatch.setenv("VAULT_PATH", str(tmp_path))
+    monkeypatch.setattr(preflight.importlib.util, "find_spec", lambda _name: object())
+    if contents is not None:
+        path = tmp_path / script
+        path.parent.mkdir(parents=True)
+        path.write_text(contents)
+    (tmp_path / ".mcp.json").write_text(json.dumps({
+        "mcpServers": {"custom": {"command": "python", "args": [script]}}
+    }))
+
+    result = preflight.check_server("custom")
+    assert result["status"] == expected
+    if expected != "unknown":
+        assert result["userServer"] is True
+        assert result["label"] == "custom"
+
+
+def test_additional_server_requires_mcp_package(tmp_path, monkeypatch):
+    monkeypatch.setenv("VAULT_PATH", str(tmp_path))
+    monkeypatch.setattr(preflight.importlib.util, "find_spec", lambda _name: None)
+    script = tmp_path / "core/mcp/custom.py"
+    script.parent.mkdir(parents=True)
+    script.touch()
+    (tmp_path / ".mcp.json").write_text(json.dumps({
+        "mcpServers": {"custom": {"command": "python", "args": [str(script)]}}
+    }))
+
+    result = preflight.check_server("custom")
+    assert result["status"] == "error"
+    assert result["userServer"] is True
+    assert result["error"] == "mcp package not found"
+
+
+def test_non_local_servers_remain_unknown(tmp_path, monkeypatch):
+    monkeypatch.setenv("VAULT_PATH", str(tmp_path))
+    (tmp_path / ".mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "node": {"command": "npx", "args": ["some-package"]},
+            "remote": {"type": "http", "url": "https://example.com/mcp"},
+        }
+    }))
+    assert preflight.check_server("node")["status"] == "unknown"
+    assert preflight.check_server("remote")["status"] == "unknown"
+
+
+def test_health_cache_rechecks_when_checker_changes(tmp_path, monkeypatch):
+    monkeypatch.setenv("VAULT_PATH", str(tmp_path))
+    package = tmp_path / "package.json"
+    package.write_text(json.dumps({"version": "1.0.0"}))
+    health = preflight.run_preflight()
+    assert not preflight.needs_recheck(health)
+    legacy = {key: value for key, value in health.items() if key != "checkerFingerprint"}
+    assert preflight.needs_recheck(legacy)
+
+    package.write_text(json.dumps({"version": "1.0.1"}))
+    assert preflight.needs_recheck(health)
+    refreshed = preflight.run_preflight()
+    assert refreshed["checkerFingerprint"] != health["checkerFingerprint"]
+    assert refreshed["configHash"] == health["configHash"]
+    assert not preflight.needs_recheck(refreshed)
+
+    monkeypatch.setitem(preflight.SERVER_MODULES, "custom", "custom.py")
+    assert preflight.needs_recheck(refreshed)

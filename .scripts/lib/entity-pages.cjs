@@ -3,10 +3,16 @@
 const fs = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
+const { loadPaths } = require('../../.claude/hooks/paths.cjs');
+
+const _paths = loadPaths();
+const PEOPLE_REL = path.relative(_paths.VAULT_ROOT, _paths.PEOPLE_DIR);
+const COMPANIES_REL = path.relative(_paths.VAULT_ROOT, _paths.COMPANIES_DIR);
 
 const CANONICAL_FIELDS = new Set([
   'type', 'name', 'role', 'company', 'company_page', 'emails', 'aliases',
-  'location', 'last_interaction', 'domains', 'website', 'status',
+  'location', 'last_interaction', 'i_owe_date', 'waiting_on_date',
+  'domains', 'website', 'status',
 ]);
 const RELATIONSHIP_TYPES = [
   'works_at', 'reports_to', 'part_of', 'stakeholder_on', 'deal_with', 'related_to',
@@ -19,19 +25,41 @@ const V2_FIELDS = new Set([
 ]);
 const LIST_FIELDS = new Set(['emails', 'aliases', 'domains']);
 const LABELS = {
-  type: 'type', name: 'name', role: 'role', company: 'company',
+  type: 'type', name: 'name', role: 'role', title: 'role', 'job title': 'role',
+  company: 'company', organization: 'company', organisation: 'company',
+  'works at': 'company',
   'company page': 'company_page', email: 'emails', emails: 'emails', aliases: 'aliases',
   location: 'location', 'last interaction': 'last_interaction',
-  'last interaction date': 'last_interaction', website: 'website', domain: 'domains',
+  'last interaction date': 'last_interaction',
+  'i owe date': 'i_owe_date', 'i owe this': 'i_owe_date', 'i owe this by': 'i_owe_date',
+  'waiting on date': 'waiting_on_date', 'waiting on them': 'waiting_on_date',
+  'waiting on until': 'waiting_on_date', 'waiting on them until': 'waiting_on_date',
+  website: 'website', domain: 'domains',
   domains: 'domains', status: 'status', stage: 'status',
 };
+const DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})/;
+const PERSON_SECTION_RE = /^##\s+(Notes|Overview|Relationship Context|What They Care About|Working Style Notes|Meeting History|Meetings|Recent Interactions|Action Items Involving Them)\s*$/i;
+const HEADING_RE = /^#\s+(.+?)\s*$/m;
+const PERSON_TYPE_ALIASES = new Set(['internal', 'external', 'cpo_network']);
+const PERSON_TYPE_ALIAS_LOCATIONS = {
+  internal: 'internal',
+  external: 'external',
+};
+const INBOX_ROOT = ['00', 'Inbox'].join('-');
+const ARCHIVES_ROOT = ['07', 'Archives'].join('-');
+const BROKEN_RELATIVE_VAULT_PATH_RE = new RegExp(
+  `(?:\\.\\.[\\\\/])+(?=(?:${INBOX_ROOT}|${ARCHIVES_ROOT})/)`,
+  'g',
+);
 
 function emptyResult() {
   return {
     type: null, name: null, role: null, company: null, company_page: null,
     emails: [], aliases: [], location: null, last_interaction: null,
+    i_owe_date: null, waiting_on_date: null,
     domains: [], website: null, status: null, touches: [], last_touched: null,
-    quarantined: false, source_formats: [],
+    quarantined: false, exclude_from_matching: false, declared_non_entity: false,
+    source_formats: [],
   };
 }
 
@@ -40,6 +68,36 @@ function normaliseScalar(value) {
   if (value === null || value === undefined || Array.isArray(value) || typeof value === 'object') return null;
   const text = String(value).trim();
   return text || null;
+}
+
+function personTypeAlias(value) {
+  if (!value) return null;
+  const folded = String(value).toLowerCase();
+  return PERSON_TYPE_ALIASES.has(folded) ? folded : null;
+}
+
+function locationFromPersonTypeAlias(value) {
+  const alias = personTypeAlias(value);
+  return alias ? (PERSON_TYPE_ALIAS_LOCATIONS[alias] || null) : null;
+}
+
+function declaredNonEntity(declared) {
+  return Boolean(
+    declared
+    && declared !== 'person'
+    && declared !== 'company'
+    && !personTypeAlias(declared),
+  );
+}
+
+function rewriteRelativeMeetingLinks(text) {
+  return String(text).replace(BROKEN_RELATIVE_VAULT_PATH_RE, '');
+}
+
+function hasBrokenRelativeMeetingLink(text, vaultRelativePath) {
+  if (!vaultRelativePath) return false;
+  const escaped = String(vaultRelativePath).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:\\.\\.[\\\\/])+${escaped}`).test(String(text));
 }
 
 function normaliseList(value, lowercase = false) {
@@ -52,6 +110,29 @@ function fold(value) {
   return String(value).normalize('NFC').toLowerCase();
 }
 
+function canonicalRelationshipTarget(value) {
+  const text = String(value || '').trim();
+  const match = /^\[\[([\s\S]+)\]\]$/.exec(text);
+  if (!match) return text;
+  let inner = match[1].split('|', 1)[0].trim().replace(/\\/g, '/');
+  let stem = inner.split('/').pop() || '';
+  if (stem.toLowerCase().endsWith('.md')) stem = stem.slice(0, -3);
+  stem = stem.replace(/\s+/g, '_').replace(/^_+|_+$/g, '');
+  return stem ? `[[${stem}]]` : text;
+}
+
+function wikilinkFromEntityPath(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  let name = path.basename(value.replace(/\\/g, '/'));
+  if (name.toLowerCase().endsWith('.md')) name = name.slice(0, -3);
+  name = name.trim();
+  return name ? `[[${name}]]` : null;
+}
+
+function relationshipTargetFromIntent(targetRef, targetId) {
+  return wikilinkFromEntityPath(targetId) || canonicalRelationshipTarget(targetRef);
+}
+
 function localIsoDate() {
   const today = new Date();
   const year = today.getFullYear();
@@ -61,7 +142,7 @@ function localIsoDate() {
 }
 
 function relationshipEdgeKey(relationship) {
-  return `${relationship.type}::${fold(relationship.target)}`;
+  return `${relationship.type}::${fold(canonicalRelationshipTarget(relationship.target))}`;
 }
 
 function normaliseDismissedRelationships(value, strict = false) {
@@ -97,7 +178,7 @@ function normaliseDismissedRelationships(value, strict = false) {
       invalid('dismissed relationship date must be YYYY-MM-DD');
       continue;
     }
-    const key = `${type}::${fold(target)}`;
+    const key = `${type}::${fold(canonicalRelationshipTarget(target))}`;
     if (!seen.has(key)) {
       seen.add(key);
       result.push({ key, date });
@@ -110,9 +191,16 @@ function normaliseField(key, value) {
   if (key === 'relationships') return normaliseRelationships(value);
   if (LIST_FIELDS.has(key)) return normaliseList(value, key === 'emails' || key === 'domains');
   value = normaliseScalar(value);
-  if (key === 'type') return value === 'person' || value === 'company' ? value : null;
+  if (key === 'type') {
+    if (value === 'person' || value === 'company') return value;
+    return personTypeAlias(value) ? 'person' : null;
+  }
   if (key === 'location') return ['internal', 'external', 'unknown'].includes(value) ? value : null;
-  if (key === 'last_interaction' && value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  if (['last_interaction', 'i_owe_date', 'waiting_on_date'].includes(key) && value) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+    const prefix = DATE_PREFIX_RE.exec(value);
+    return prefix ? prefix[1] : null;
+  }
   return value;
 }
 
@@ -134,7 +222,7 @@ function normaliseRelationships(value, strict = false) {
       invalid(`unknown relationship type: ${type || '<missing>'}`);
       continue;
     }
-    const target = normaliseScalar(entry.target);
+    const target = canonicalRelationshipTarget(normaliseScalar(entry.target));
     if (!target) {
       invalid('relationship target must be a non-empty string');
       continue;
@@ -217,7 +305,7 @@ function legacyFields(body) {
   const inline = {};
   const formats = [];
   for (const line of body.split(/\r?\n/)) {
-    let match = /^\s*\|\s*(?:\*\*)?([^|*]+?)(?:\*\*)?\s*\|\s*(.*?)\s*\|\s*$/.exec(line);
+    let match = /^\s*\|\s*(?:\*\*)?([^|*]+?)(?:\*\*)?\s*\|\s*(.*?)\s*\|?\s*$/.exec(line);
     if (match) {
       const key = LABELS[match[1].replace(/\s+/g, ' ').trim().toLowerCase().replace(/:$/, '')];
       if (key && match[2].trim() && !(key in pipe)) {
@@ -226,9 +314,9 @@ function legacyFields(body) {
       }
       continue;
     }
-    match = /^\s*\*\*([^*:\n]+):\*\*\s*(.*?)\s*$/.exec(line);
+    match = /^\s*(?:[-*]\s+)?(?:\*\*)?([^*:\n]+?)(?:\*\*)?\s*:\s*(?:\*\*)?(.*?)\s*(?:\*\*)?\s*$/.exec(line);
     if (match) {
-      const key = LABELS[match[1].replace(/\s+/g, ' ').trim().toLowerCase()];
+      const key = LABELS[match[1].replace(/\s+/g, ' ').trim().toLowerCase().replace(/:$/, '')];
       if (key && match[2].trim() && !(key in inline)) {
         inline[key] = match[2].trim();
         if (!formats.includes('inline_bold')) formats.push('inline_bold');
@@ -238,12 +326,31 @@ function legacyFields(body) {
   return { pipe, inline, formats };
 }
 
-function inferType(filePath, values) {
+function hasLegacyPersonLayout(body) {
+  if (!HEADING_RE.test(body)) return false;
+  return body.split(/\r?\n/).some((line) => PERSON_SECTION_RE.test(line));
+}
+
+function unreadablePersonPageWarning(name, relativePath) {
+  const label = String(name || '').trim() || 'this person';
+  const page = String(relativePath || '').trim() || 'the person page';
+  return `Dex could not update the person page for ${label} (${page}). `
+    + 'The page is unreadable, so this meeting was not added.';
+}
+
+function skippedPersonPageWarning(name, relativePath) {
+  const label = String(name || '').trim() || 'this person';
+  const page = String(relativePath || '').trim() || 'the person page';
+  return `Dex could not update the person page for ${label} (${page}). `
+    + 'The page was skipped, so this meeting was not added.';
+}
+
+function inferType(_filePath, values) {
   if (values.type === 'person' || values.type === 'company') return values.type;
-  const parts = filePath.split(path.sep).map(part => part.toLowerCase());
-  if (parts.includes('people')) return 'person';
-  if (parts.includes('companies')) return 'company';
-  if (['role', 'company', 'company_page', 'emails', 'last_interaction'].some(key => values[key] && values[key].length !== 0)) return 'person';
+  if (values.declared_non_entity) return null;
+  // Folder location is not person-hood. A note under People/ stays a note
+  // unless the page itself declares a person/company record or fields.
+  if (['role', 'company', 'company_page', 'emails', 'last_interaction', 'i_owe_date', 'waiting_on_date'].some(key => values[key] && values[key].length !== 0)) return 'person';
   if (['domains', 'website', 'status'].some(key => values[key] && values[key].length !== 0)) return 'company';
   return null;
 }
@@ -255,6 +362,14 @@ function parseEntityPage(filePath) {
   const legacy = legacyFields(split.body);
   const result = emptyResult();
   result.quarantined = split.quarantined;
+  if (split.frontmatter && !split.quarantined) {
+    result.exclude_from_matching = split.frontmatter.exclude_from_matching === true;
+    if (Object.hasOwn(split.frontmatter, 'type')) {
+      result.declared_non_entity = declaredNonEntity(
+        normaliseScalar(split.frontmatter.type),
+      );
+    }
+  }
   if (split.had) result.source_formats.push('frontmatter');
   result.source_formats.push(...legacy.formats);
   for (const key of CANONICAL_FIELDS) {
@@ -276,8 +391,18 @@ function parseEntityPage(filePath) {
     if (relationships !== null) result.relationships = relationships;
   }
   result.type = inferType(filePath, result);
+  if (!result.type && !result.declared_non_entity && hasLegacyPersonLayout(split.body)) {
+    result.type = 'person';
+    if (!result.source_formats.includes('legacy_sections')) {
+      result.source_formats.push('legacy_sections');
+    }
+  }
+  if (result.type === 'person' && !result.location && split.frontmatter && !split.quarantined) {
+    const location = locationFromPersonTypeAlias(normaliseScalar(split.frontmatter.type));
+    if (location) result.location = location;
+  }
   if (result.type && !result.name) {
-    const heading = /^#\s+(.+?)\s*$/m.exec(split.body);
+    const heading = HEADING_RE.exec(split.body);
     result.name = heading ? heading[1].trim() : path.basename(filePath, path.extname(filePath)).replace(/_/g, ' ');
   }
   return result;
@@ -485,7 +610,16 @@ function mergeFrontmatterText(
   effectiveCurrent.relationships = normaliseRelationships(
     split.frontmatter?.relationships,
   ) || [];
+  if (split.frontmatter && Object.hasOwn(split.frontmatter, 'type')) {
+    effectiveCurrent.declared_non_entity = declaredNonEntity(
+      normaliseScalar(split.frontmatter.type),
+    );
+  }
   effectiveCurrent.type = inferType(filePath, effectiveCurrent);
+  if (effectiveCurrent.type === 'person' && !effectiveCurrent.location && split.frontmatter) {
+    const location = locationFromPersonTypeAlias(normaliseScalar(split.frontmatter.type));
+    if (location) effectiveCurrent.location = location;
+  }
   if (effectiveCurrent.type && !effectiveCurrent.name) {
     const heading = /^#\s+(.+?)\s*$/m.exec(split.body);
     effectiveCurrent.name = heading
@@ -660,11 +794,13 @@ function renderPersonPage(name, role = null, company = null, emails = null, alia
     '---', 'type: person', `name: ${quoted(name)}`, `role: ${role ? quoted(role) : 'null'}`,
     `company: ${company ? quoted(company) : 'null'}`, 'company_page: null',
     `emails: ${cleanEmails}`, `aliases: ${cleanAliases}`,
-    `location: ${location}`, 'last_interaction: null', 'dex_pinned: {}', 'dex_last_written:',
+    `location: ${location}`, 'last_interaction: null', 'i_owe_date: null',
+    'waiting_on_date: null', 'dex_pinned: {}', 'dex_last_written:',
     '  type: person', `  name: ${quoted(name)}`, `  role: ${role ? quoted(role) : 'null'}`,
     `  company: ${company ? quoted(company) : 'null'}`, '  company_page: null',
     `  emails: ${cleanEmails}`, `  aliases: ${cleanAliases}`, `  location: ${location}`,
-    '  last_interaction: null', '---', `# ${name}`, '', '## Notes', '',
+    '  last_interaction: null', '  i_owe_date: null', '  waiting_on_date: null',
+    '---', `# ${name}`, '', '## Notes', '',
   ];
   if (notes) lines.push(notes, '');
   lines.push('## Recent Interactions', '', '<!-- dex:auto:recent-interactions -->',
@@ -716,13 +852,120 @@ function replaceMachineRegionInFile(filePath, slug, newContent) {
   return true;
 }
 
+function walkMarkdownFiles(rootDirectory, files = []) {
+  if (!rootDirectory || !fs.existsSync(rootDirectory)) return files;
+  let entries;
+  try {
+    entries = fs.readdirSync(rootDirectory, { withFileTypes: true });
+  } catch (_) {
+    return files;
+  }
+  entries.sort((left, right) => left.name.localeCompare(right.name));
+  for (const entry of entries) {
+    const entryPath = path.join(rootDirectory, entry.name);
+    if (entry.isDirectory()) {
+      walkMarkdownFiles(entryPath, files);
+    } else if (
+      entry.isFile()
+      && path.extname(entry.name).toLowerCase() === '.md'
+      && entry.name.toLowerCase() !== 'readme.md'
+    ) {
+      files.push(entryPath);
+    }
+  }
+  return files;
+}
+
+function regionContent(text, slug) {
+  const start = `<!-- dex:auto:${slug} -->`;
+  const end = '<!-- /dex:auto -->';
+  const startIndex = text.indexOf(start);
+  if (startIndex < 0) return '';
+  const contentStart = startIndex + start.length;
+  const endIndex = text.indexOf(end, contentStart);
+  if (endIndex < 0) return '';
+  return text.slice(contentStart, endIndex).replace(/^[\r\n]+|[\r\n]+$/g, '');
+}
+
+function rewriteWikilinks(text) {
+  return String(text || '').replace(/\[\[[^\]]+\]\]/g, canonicalRelationshipTarget);
+}
+
+function repairRelationshipWikilinksInPage(filePath) {
+  let original;
+  try {
+    original = fs.readFileSync(filePath, 'utf8');
+  } catch (_) {
+    return false;
+  }
+  const split = splitFrontmatter(original);
+  if (split.quarantined) return false;
+  const current = normaliseRelationships(split.frontmatter?.relationships);
+  const dismissed = normaliseDismissedRelationships(
+    split.frontmatter?.dex_dismissed_relationships,
+  );
+  if ((!current || current.length === 0) && (!dismissed || dismissed.length === 0)) {
+    return false;
+  }
+  const fields = {};
+  if (current && current.length) fields.relationships = current;
+  if (dismissed && dismissed.length) fields.dex_dismissed_relationships = dismissed;
+  let updated = mergeFrontmatterText(filePath, original, fields);
+  if (updated == null) return false;
+  if (current && current.length) {
+    try {
+      updated = replaceMachineRegion(
+        updated,
+        'relationships',
+        renderRelationships(current),
+      );
+    } catch (_) {
+      /* page has no machine region yet */
+    }
+  }
+  try {
+    const log = regionContent(updated, 'update-log');
+    const rewritten = rewriteWikilinks(log);
+    if (log && rewritten !== log) {
+      updated = replaceMachineRegion(updated, 'update-log', rewritten);
+    }
+  } catch (_) {
+    /* update log region missing or malformed */
+  }
+  if (updated === original) return false;
+  atomicWrite(filePath, updated);
+  return true;
+}
+
+function repairRelationshipWikilinks(vaultRoot) {
+  const roots = [
+    path.join(vaultRoot, PEOPLE_REL),
+    path.join(vaultRoot, COMPANIES_REL),
+  ];
+  let updated = 0;
+  for (const root of roots) {
+    for (const filePath of walkMarkdownFiles(root)) {
+      if (repairRelationshipWikilinksInPage(filePath)) updated += 1;
+    }
+  }
+  return { updated };
+}
+
 module.exports = {
   RELATIONSHIP_TYPES,
   atomicWrite,
+  canonicalRelationshipTarget,
   fold,
   mergeFrontmatterText, parseEntityPage, readFrontmatterField, renderUpdateLog,
   relationshipEdgeKey,
+  relationshipTargetFromIntent,
   renderRelationships,
+  repairRelationshipWikilinks,
+  rewriteRelativeMeetingLinks,
+  hasBrokenRelativeMeetingLink,
+  skippedPersonPageWarning,
+  unreadablePersonPageWarning,
   upsertFrontmatter, renderPersonPage, renderCompanyPage,
   replaceMachineRegion, replaceMachineRegionInFile,
+  wikilinkFromEntityPath,
 };

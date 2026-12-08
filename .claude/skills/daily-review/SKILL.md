@@ -36,8 +36,10 @@ Agent tool, using the self-contained prompt in this skill's
 1. Read `.claude/skills/daily-review/AGENT_INSTRUCTIONS.md`.
 2. Substitute its placeholders (`{{TARGET_DATE}}`, `{{TOMORROW_DATE}}`,
    `{{TOMORROW_DATE_PLUS_1}}`, `{{DAY_NAME}}`, `{{MONTH}}`, `{{DD}}`, `{{YYYY}}`).
-3. Call the Agent tool with `subagent_type: "general-purpose"`, that prompt, and
-   a short description.
+3. Call the Agent tool with `subagent_type: "general-purpose"`,
+   `model: "sonnet"`, that prompt, and a short description. The brief is
+   mechanical gathering, so it runs on the fast tier; the judgement calls stay
+   in this conversation on the default model.
 4. Verify it wrote the draft to `07-Archives/Reviews/Daily_Review_YYYY-MM-DD.md`,
    then run the interactive steps from its findings and complete the placeholder
    sections.
@@ -91,13 +93,20 @@ find . -type f -name "*.md" -newermt "$TODAY 00:00:00" ! -newermt "$TODAY 23:59:
 
 ---
 
-## Step 1.5: Process Today's Meetings
+## Step 1.5: Today's Meetings Are Already Processed
 
-Before gathering context, ensure today's meetings are in the vault by running `/process-meetings today`. This pulls any unprocessed meetings from the meeting source (Otter.ai, Granola, etc.), creates meeting notes, updates person/company pages, and extracts tasks — so the rest of the review has complete data.
+Meeting catch-up happens once, inside the gathering helper (its Step 0 processes
+every unprocessed meeting since the last one that was, following
+`process-meetings/AGENT_INSTRUCTIONS.md`). Do NOT also run `/process-meetings`
+from this conversation: that ran the whole meeting pass twice per evening, and
+the second pass found nothing new.
 
-- If no new meetings are found, continue silently
-- If meetings are processed, note the count for the review summary
-- Do NOT ask for a skill rating after this sub-step — save that for the end of the full review
+- Read the helper's "Meetings processed in catch-up" line and carry the count
+  into the review summary
+- If the helper reported meetings left unstamped or an older backlog, surface
+  those lines; do not re-run the pass to check them
+- Only if the helper failed and the inline fallback is running does this
+  conversation process meetings itself, following the same brief
 
 ---
 
@@ -158,7 +167,7 @@ Check for tasks added from phone during the day that weren't triaged in the morn
 Use: reminders_list_items(list_name="Dex Inbox")
 ```
 
-**If the tool is unavailable or errors** (Apple Reminders phone-capture is optional and may not be set up on this machine): skip this step silently — do not surface an error for a feature the user never enabled. Note: Reminders access never works when Claude Code runs inside the VS Code extension (macOS never shows the permission dialog to that process) — see the known limitation in `06-Resources/Dex_System/Calendar_Setup.md`. Do not advise reinstalling or reconfiguring; skip silently.
+**If the tool is unavailable or errors** (Apple Reminders phone-capture is optional and may not be set up on this machine): skip this step silently — do not surface an error for a feature the user never enabled. Exception: if the tool says Reminders can't be switched on from inside VS Code, tell the user that one calm line (use the Claude app or Terminal for Reminders). Do not skip that case silently, do not advise reinstalling, and do not raise it again this session. If Reminders works because Dex Helper is installed, continue as usual.
 
 If items found:
 - Surface them: "📱 **Phone captures not yet triaged** (X items in Dex Inbox)"
@@ -179,7 +188,7 @@ Check if tasks were completed on phone since the morning plan:
 Use: reminders_list_completed(list_name="Dex Today")
 ```
 
-**If the tool is unavailable or errors** (Apple Reminders sync is optional and may not be set up on this machine): skip this step silently — do not surface an error for a feature the user never enabled. Note: Reminders access never works when Claude Code runs inside the VS Code extension (macOS never shows the permission dialog to that process) — see the known limitation in `06-Resources/Dex_System/Calendar_Setup.md`. Do not advise reinstalling or reconfiguring; skip silently.
+**If the tool is unavailable or errors** (Apple Reminders sync is optional and may not be set up on this machine): skip this step silently — do not surface an error for a feature the user never enabled. Exception: if the tool says Reminders can't be switched on from inside VS Code, tell the user that one calm line (use the Claude app or Terminal for Reminders). Do not skip that case silently, do not advise reinstalling, and do not raise it again this session. If Reminders works because Dex Helper is installed, continue as usual.
 
 For each completed item:
 - Match to a Dex task by title
@@ -211,7 +220,7 @@ Use: reminders_clear_completed(list_name="Dex Today")
 
 ### 3.1 Find Today's Plan
 
-Look for `07-Archives/Plans/YYYY-MM-DD.md` (today's date).
+Look for today's plan in the resolved daily-plan folder: `System/folder-paths.yaml` `daily_plans` if set, otherwise the folder that already holds dated daily plans, otherwise `00-Inbox/Daily_Plans/YYYY-MM-DD.md`. Do not treat a leftover `next_action_date` as overdue; only `i_owe_date` can be overdue.
 
 ### 3.2 Extract Planned Focus
 
@@ -253,6 +262,14 @@ If tracking completion rates:
 ### 4.1 Identify Today's Meetings
 
 From calendar or meeting notes, list meetings that happened today.
+
+Apply CLAUDE.md's Date Accuracy Protocol: verify each event's date field against
+today before listing it. Adjacent-day bleed is not today's meeting.
+
+Treat cancelled, canceled, or declined calendar events as cancelled, not missed.
+If a meeting on today's plan was moved (same title, a later date or a different
+time on the calendar), list it as **rescheduled**, not missing. Do not ask for
+follow-ups on a meeting that did not happen.
 
 ### 4.2 For Each Meeting, Ask:
 
@@ -316,16 +333,20 @@ Show how today's work moved weekly priorities:
 
 ## Step 7: Auto-Extract Session Learnings
 
-Scan today's conversation for learnings:
+Read `System/Session_Learnings/YYYY-MM-DD.md` first. Corrections said during
+the day, and obvious corrections/preferences spotted when a session closed,
+may already be there as pending entries. Do not write a second copy.
+
+Then scan today's conversation for anything those passes missed:
 
 1. **Mistakes or corrections** — Did something not work as expected?
 2. **Preferences mentioned** — Did you express how you like to work?
 3. **Documentation gaps** — Were there questions about how the system works?
 4. **Workflow inefficiencies** — Did any task take longer than it should?
 
-Write to `System/Session_Learnings/YYYY-MM-DD.md`.
+Write new entries to `System/Session_Learnings/YYYY-MM-DD.md`.
 
-Then ask: "I captured [N] learnings from today's session. Anything else you'd like to add?"
+Then ask: "I captured [N] learnings from today's session (including any already waiting). Anything else you'd like to add?"
 
 ---
 
@@ -385,7 +406,7 @@ At the end of the review, check if there's a relevant backlog idea to surface:
 
 ## Step 10: Track Usage (Silent)
 
-Update `System/usage_log.md` to mark daily review as used.
+Call the `mark_feature_used` tool on the `dex-analytics` MCP server with `daily-review`. This ticks the feature's box in `System/usage_log.md`, which is what `/dex-level-up` reads to recommend features that have not been tried. It writes locally and sends nothing, so it runs whether or not analytics is enabled.
 
 **Analytics (Silent):**
 
@@ -549,7 +570,7 @@ Add one line at the end of the review output:
 
 | Integration | MCP Server | Tools Used |
 |-------------|------------|------------|
-| Meetings | Meeting source MCP (via `/process-meetings today`) | Fetches and processes unprocessed meetings |
+| Meetings | Local meeting notes (helper Step 0 catch-up, following `process-meetings/AGENT_INSTRUCTIONS.md`) | Processes unprocessed meetings once per review |
 | Work | work-mcp | `list_tasks`, `get_week_progress`, `get_commitments_due`, `analyze_calendar_capacity` |
 | Calendar | calendar-mcp | `calendar_get_today` |
 | Reminders | calendar-mcp | `reminders_list_completed`, `reminders_find_and_complete`, `reminders_clear_completed`, `reminders_list_items` |

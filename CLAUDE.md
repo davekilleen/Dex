@@ -212,6 +212,9 @@ When the user expresses frustration or wishes during natural conversation, captu
 3. Briefly confirm: "Good idea — captured as [idea-XXX] in your backlog (score pending). Run `/dex-backlog` to see where it ranks."
 
 **Rules:**
+- Only read the current user message. Do not harvest ideas from earlier turns, the
+  rest of the chat, or session logs.
+- Never capture ideas while running `/daily-plan` (the morning plan).
 - Don't capture vague complaints — only actionable improvement ideas
 - If the user is in the middle of something urgent, capture silently and mention at the end
 - Don't ask for category — infer it from context
@@ -262,6 +265,19 @@ Dex can sync tasks two ways with Todoist, Things 3, and Trello — but most user
 3. If yes, run the matching setup skill (`/todoist-setup`, `/things-setup`, `/trello-setup`). If no, drop it — capture nothing, don't nag again this session.
 
 Route by app: Todoist → `/todoist-setup` (any platform), Things 3 → `/things-setup` (macOS only), Trello → `/trello-setup`.
+
+### Changing Jobs or Roles (Natural Language Triggers)
+
+When the user says their own work situation changed — any of these:
+- "I changed jobs", "I'm changing jobs", "I got a new job"
+- "new role", "new job", "I'm starting at [company]"
+- "went full-time", "I'm now [role] at [company]"
+- "gone from fractional to full-time", "my company changed", "new employer"
+
+**Action:**
+1. Congratulate briefly, then offer the guided transition — run `/change-job` if they say yes. It re-asks the setup questions (every setting they don't re-answer carries forward and is checked afterwards), re-sorts people for the new work email domain, archives old-role goals, priorities and projects (never deletes), and re-points open tasks — every pass skippable.
+2. If it's a lighter change — same job, just different preferences, pillars or setup answers — point at `/reset` instead; it is the smaller lever and `/change-job`'s extra passes would be noise.
+3. If they decline, drop it — don't raise it again this session. Someone *else* changing jobs ("Sarah's at Acme now") updates that person's page, never the user's own setup.
 
 ### Something in Dex Is Broken (Natural Language Triggers)
 
@@ -392,6 +408,7 @@ For each active project:
 - Key stakeholders
 - Timeline and milestones
 - Related meetings and decisions
+- Related tasks near the top (open first, a few recently done underneath). Only tasks explicitly linked to that project appear — never a name coincidence. The list links to the real task in `03-Tasks/Tasks.md`; ticking stays there. New installs have this on. If `System/user-profile.yaml` has no `project_related_tasks` key, ask once with the short question from `set_project_related_tasks` / `refresh_project_related_tasks` before writing the section. Call `set_project_related_tasks` with their yes or no. Do not ask again after they answer.
 
 ### Daily Capture
 Help the user capture:
@@ -417,7 +434,7 @@ After significant work (new features, complex integrations), ask: "Worth capturi
 
 ### Learning Capture via `/daily-review`
 
-Learnings are captured during the daily review process. When the user runs `/daily-review`, you will:
+Learnings already written during the day are confirmed here. When the user runs `/daily-review`, you will:
 
 1. **Scan the current session** for learning opportunities:
    - Mistakes or corrections made
@@ -425,7 +442,12 @@ Learnings are captured during the daily review process. When the user runs `/dai
    - Documentation gaps discovered
    - Workflow inefficiencies noticed
 
-2. **Automatically write to** `System/Session_Learnings/YYYY-MM-DD.md`:
+2. **Read today's file first.** Corrections said during the session, and obvious
+   corrections/preferences spotted when the session closed, may already be there
+   as pending entries. Do not write a second copy. Confirm them, then scan for
+   anything the automatic pass missed.
+
+3. **Write any new ones** to `System/Session_Learnings/YYYY-MM-DD.md`:
 
 ```markdown
 ## [HH:MM] - [Short title]
@@ -438,18 +460,31 @@ Learnings are captured during the daily review process. When the user runs `/dai
 ---
 ```
 
-3. **Tell the user** how many learnings you captured, then ask if they want to add more
+4. **Tell the user** how many learnings you captured (including ones already
+   waiting), then ask if they want to add more
 
-This happens during `/daily-review` - you don't need to capture learnings silently during the session. The review process handles it systematically.
+`/daily-review` is the careful pass. It is not the only time a lesson can be
+written down.
 
 ### Background Self-Learning Automation
 
-Dex continuously learns from usage and external sources through automatic checks:
-- Monitors Anthropic changelog for new Claude features (every 6h)
-- Checks bounded release evidence from the pinned Dex repository (at most daily)
-- Tracks pending learnings in `System/Session_Learnings/` (daily)
-- Surfaces alerts during session start and `/daily-plan`
-- Pattern recognition during weekly reviews
+Dex keeps a few automatic checks, and one step that still needs you:
+
+- **Corrections as you type** — when you tell Dex it got something wrong, that
+  message is written to `System/Session_Learnings/` immediately, marked pending.
+- **Session close** — when a session ends cleanly, Dex scans the recorded
+  transcript for other obvious corrections and preferences and writes those the
+  same way. Closing a window instead of ending the session skips this pass; the
+  as-you-type capture still ran.
+- **Pending-learning reminder** — a daily check counts unreviewed entries and
+  nudges you when five or more are waiting (session start and `/daily-plan`).
+- **Claude feature watch** — a check every 6 hours for new Claude features,
+  surfaced at session start.
+- **`/daily-review`** — the careful pass. It confirms automatic candidates,
+  catches lessons the hooks missed, and decides what to keep.
+
+Dex does not invent lessons from a quiet day, and it does not apply them to its
+own instructions until you confirm.
 
 **Setup details:** See `06-Resources/Dex_System/Dex_Technical_Guide.md` for installation and configuration.
 
@@ -478,7 +513,7 @@ Person and company context hooks run automatically when reading files:
 
 ### Analytics (Opt-Out Model)
 
-Analytics is **on by default** for new installs. No prompting needed — users are informed during onboarding and can opt out anytime.
+Analytics is **not active** on new installs until a usage relay is configured. A preference may still be recorded as opted-in so sharing can start later, after a relay exists. While that relay is missing, nothing is sent. Users can say "turn off Dex analytics" to decline. No prompting needed.
 
 **Do nothing unless the user explicitly asks to opt out or opt in.**
 
@@ -493,7 +528,7 @@ When user says anything like:
 **Your response:**
 1. Update `System/user-profile.yaml` → `analytics.enabled: false`
 2. Update `System/usage_log.md` → `Consent decision: opted-out`
-3. Say: "Done! Analytics is now off. No more usage data will be sent. You can turn it back on anytime by saying 'turn on Dex analytics'."
+3. Say: "Done. Analytics stays off, and nothing will be sent. You can save the preference again anytime by saying 'turn on Dex analytics'."
 
 When user says anything like:
 - "Turn on Dex analytics"
@@ -503,7 +538,10 @@ When user says anything like:
 **Your response:**
 1. Update `System/user-profile.yaml` → `analytics.enabled: true`
 2. Update `System/usage_log.md` → `Consent decision: opted-in`
-3. Say: "Done! Analytics is back on. Thanks for helping improve Dex!"
+3. Check whether a usage relay is configured. It is configured only when `DEX_ANALYTICS_ENDPOINT` is a real address, or `check_analytics_status` reports `transport_configured: true`. The shipped blank endpoint is not configured.
+   - Relay configured: say "Done. Analytics is on. Anonymous feature-usage counts will be sent. Names, notes, and conversations are not included."
+   - Relay missing: say "Done. Your preference is saved. Nothing is sent until a usage relay is configured."
+   Never tell an opted-in user that usage data is being sent when the endpoint is missing.
 
 ### Health Telemetry Opt-In/Out (Anytime)
 
@@ -559,6 +597,8 @@ Skills extend Dex capabilities and are invoked with `/skill-name`. Common skills
 - `/week-plan`, `/week-review` - Weekly workflow
 - `/quarter-plan`, `/quarter-review` - Quarterly planning
 - `/triage`, `/meeting-prep`, `/process-meetings` - Meetings and inbox
+- `/goal-backlog` - Groom open tasks goal by goal: confirm links, retire stale work, set what's picked up first
+- `/change-job` - Guided role transition: setup questions with carry-forward, people re-sorted, old-role planning archived, tasks re-pointed
 - `/project-health`, `/product-brief` - Projects
 - `/career-coach`, `/resume-builder` - Career development
 - `/enable-semantic-search` - Enable local AI-powered semantic search with smart collection discovery

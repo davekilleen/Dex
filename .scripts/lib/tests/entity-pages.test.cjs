@@ -7,12 +7,15 @@ const os = require('os');
 const path = require('path');
 const yaml = require('js-yaml');
 const {
+  canonicalRelationshipTarget,
   mergeFrontmatterText,
   parseEntityPage,
   readFrontmatterField,
   relationshipEdgeKey,
   renderRelationships,
+  repairRelationshipWikilinks,
   renderUpdateLog,
+  unreadablePersonPageWarning,
   upsertFrontmatter,
   renderPersonPage,
   renderCompanyPage,
@@ -21,6 +24,87 @@ const {
 } = require('../entity-pages.cjs');
 
 const FIXTURES = path.resolve(__dirname, '../../../core/tests/fixtures/entity_pages');
+
+test('location type labels are people, notes stay notes', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entity-pages-type-alias-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const person = path.join(dir, 'Alice_Smith.md');
+  fs.writeFileSync(person, [
+    '---',
+    'type: internal',
+    'name: Alice Smith',
+    '---',
+    '# Alice Smith',
+    '',
+    '## Notes',
+    '',
+    'Kept as written.',
+    '',
+  ].join('\n'));
+  const parsed = parseEntityPage(person);
+  assert.equal(parsed.type, 'person');
+  assert.equal(parsed.name, 'Alice Smith');
+  assert.equal(parsed.declared_non_entity, false);
+  assert.equal(parsed.location, 'internal');
+
+  const note = path.join(dir, 'Playbook.md');
+  fs.writeFileSync(note, '---\ntype: note\nname: Weekly Standup\n---\n# Playbook\n');
+  const skipped = parseEntityPage(note);
+  assert.equal(skipped.type, null);
+  assert.equal(skipped.declared_non_entity, true);
+});
+
+test('rewriteRelativeMeetingLinks strips broken parent prefixes', () => {
+  const {
+    rewriteRelativeMeetingLinks,
+    hasBrokenRelativeMeetingLink,
+  } = require('../entity-pages.cjs');
+  const text = [
+    '- [Roadmap](../../00-Inbox/Meetings/roadmap.md) — 2026-07-10',
+    '- [Archive](../../../07-Archives/Meetings/old.md) — 2026-06-01',
+    '- [Current](00-Inbox/Meetings/today.md) — 2026-07-11',
+    '',
+  ].join('\n');
+  assert.equal(hasBrokenRelativeMeetingLink(text, '00-Inbox/Meetings/roadmap.md'), true);
+  const rewritten = rewriteRelativeMeetingLinks(text);
+  assert.match(rewritten, /\(00-Inbox\/Meetings\/roadmap\.md\)/);
+  assert.match(rewritten, /\(07-Archives\/Meetings\/old\.md\)/);
+  assert.equal(rewritten.includes('../'), false);
+  assert.equal(hasBrokenRelativeMeetingLink(rewritten, '00-Inbox/Meetings/roadmap.md'), false);
+});
+
+test('skipped person page warning names the page', () => {
+  const { skippedPersonPageWarning } = require('../entity-pages.cjs');
+  const warning = skippedPersonPageWarning(
+    'Alice Smith',
+    '05-Areas/People/External/Alice_Smith.md',
+  );
+  assert.match(warning, /Alice Smith/);
+  assert.match(warning, /05-Areas\/People\/External\/Alice_Smith\.md/);
+  assert.match(warning, /skipped/);
+});
+
+test('unreadable person page warning names the page', () => {
+  const warning = unreadablePersonPageWarning(
+    'Alice Smith',
+    '05-Areas/People/External/Alice_Smith.md',
+  );
+  assert.match(warning, /Alice Smith/);
+  assert.match(warning, /05-Areas\/People\/External\/Alice_Smith\.md/);
+  assert.match(warning, /unreadable/);
+});
+
+test('unmarked markdown under People is not inferred as a person', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entity-pages-people-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const note = path.join(dir, '05-Areas', 'People', 'External', 'Team_Process.md');
+  fs.mkdirSync(path.dirname(note), { recursive: true });
+  fs.writeFileSync(note, '# Alex Smith\n\nStandup reminder, not a person record.\n');
+  const parsed = parseEntityPage(note);
+  assert.equal(parsed.type, null);
+  assert.equal(parsed.name, null);
+  assert.equal(parsed.declared_non_entity, false);
+});
 
 test('parse golden fixtures', () => {
   const pages = fs.readdirSync(FIXTURES).filter(name => /^\d\d-.*\.md$/.test(name)).sort();
@@ -140,7 +224,7 @@ test('renderRelationships matches the canonical grouped bytes deterministically'
   const expected = [
     '### works_at',
     '- [[Acme]] (suggested)',
-    '- [[Beta Co]]',
+    '- [[Beta_Co]]',
     '',
     '### related_to',
     '- [[Zoe]] (suggested)',
@@ -545,4 +629,59 @@ test('replaces machine region in text and atomically on disk', t => {
   assert.equal(replaceMachineRegionInFile(page, 'items', 'new\nvalue'), true);
   assert.equal(fs.readFileSync(page, 'utf8'), expected);
   assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
+});
+
+test('relationship wikilinks use the page filename, not the display name', () => {
+  assert.equal(canonicalRelationshipTarget('[[Jane Doe]]'), '[[Jane_Doe]]');
+  assert.equal(canonicalRelationshipTarget('[[Jane_Doe|Jane Doe]]'), '[[Jane_Doe]]');
+  assert.equal(canonicalRelationshipTarget('jane@example.com'), 'jane@example.com');
+  assert.equal(canonicalRelationshipTarget('[[Cafe\u0301]]'), '[[Cafe\u0301]]');
+  assert.equal(
+    relationshipEdgeKey({ type: 'related_to', target: '[[Jane Doe]]' }),
+    relationshipEdgeKey({ type: 'related_to', target: '[[Jane_Doe]]' }),
+  );
+});
+
+test('repair rewrites spaced relationship links on existing person pages', t => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'entity-wikilinks-'));
+  t.after(() => fs.rmSync(vault, { recursive: true, force: true }));
+  const page = path.join(vault, '05-Areas', 'People', 'External', 'Related_Person.md');
+  fs.mkdirSync(path.dirname(page), { recursive: true });
+  fs.writeFileSync(page, [
+    '---',
+    'type: person',
+    'name: Related Person',
+    'relationships:',
+    '- type: related_to',
+    "  target: '[[Jane Doe]]'",
+    '  status: suggested',
+    '  source: {kind: co-attendance, id: meeting-1}',
+    "  date: '2026-07-23'",
+    'dex_pinned: {}',
+    'dex_last_written:',
+    '  relationships:',
+    '  - type: related_to',
+    "    target: '[[Jane Doe]]'",
+    '    status: suggested',
+    '    source: {kind: co-attendance, id: meeting-1}',
+    "    date: '2026-07-23'",
+    '---',
+    '# Related Person',
+    '',
+    '## Relationships',
+    '',
+    '<!-- dex:auto:relationships -->',
+    '### related_to',
+    '- [[Jane Doe]] (suggested)',
+    '<!-- /dex:auto -->',
+    '',
+  ].join('\n'));
+
+  const first = repairRelationshipWikilinks(vault);
+  assert.equal(first.updated, 1);
+  const text = fs.readFileSync(page, 'utf8');
+  assert.match(text, /\[\[Jane_Doe\]\]/);
+  assert.doesNotMatch(text, /\[\[Jane Doe\]\]/);
+  const second = repairRelationshipWikilinks(vault);
+  assert.equal(second.updated, 0);
 });

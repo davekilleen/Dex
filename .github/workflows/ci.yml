@@ -34,6 +34,153 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
+  # DEX-245: Python 3.11 rejects MappingProxyType as a frozen-dataclass field
+  # default while 3.12 accepts it. The sharded suite runs 3.12, so this job is
+  # the import path that actually crashed (lifecycle → eight MCP servers).
+  py311-mcp-import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VAULT_PATH: core/tests/fixtures/vault
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.11'
+      - name: Import the 3.11 crash site and affected MCP servers
+        run: |
+          python -m pip install -q "mcp>=1.0.0,<2.0.0" pyyaml python-dateutil requests
+          python -c "
+          import importlib
+          from core.lifecycle.customizations import ReleaseBaseline
+          assert ReleaseBaseline is not None
+          for module in (
+              'core.mcp.work_server',
+              'core.mcp.calendar_server',
+              'core.mcp.career_server',
+              'core.mcp.resume_server',
+              'core.mcp.onboarding_server',
+              'core.mcp.analytics_server',
+              'core.mcp.dex_improvements_server',
+              'core.mcp.customization_migration_server',
+          ):
+              importlib.import_module(module)
+          print('python', __import__('sys').version.split()[0], 'imports ok')
+          "
+
+  # DEX-245: the nightly check still exited 78 on a real Mac after the 3.11
+  # import fix. This job installs/renders the Launch Agent definition on
+  # macos-latest and runs the worker with launchd's minimal environment.
+  nightly-smoke-launchd:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      VAULT_PATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: setup-python
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+      - name: Install a vault venv the worker will resolve first
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -q "mcp>=1.0.0,<2.0.0" pyyaml python-dateutil requests
+          test -x .venv/bin/python
+      - name: Run nightly smoke exactly as launchd would
+        run: |
+          chmod +x .scripts/nightly-smoke.sh scripts/run-nightly-smoke-as-launchd.sh
+          bash scripts/run-nightly-smoke-as-launchd.sh \
+            --vault "$GITHUB_WORKSPACE" \
+            --home "$HOME"
+
+  dex-helper:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      VAULT_PATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Probe x86_64 cross-compile
+        id: x86
+        working-directory: core/macos/dex-helper
+        run: |
+          if swift build -c release --arch x86_64 --product DexHelper; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "This runner cannot compile DexHelper for x86_64; the helper job will keep an arm64-only build."
+          fi
+      - name: Build Dex Helper (unsigned)
+        run: |
+          mkdir -p "$RUNNER_TEMP/helper-build"
+          if [[ "${{ steps.x86.outputs.ok }}" == "true" ]]; then
+            export DEX_HELPER_REQUIRE_UNIVERSAL=1
+          else
+            export DEX_HELPER_REQUIRE_UNIVERSAL=0
+          fi
+          DEX_HELPER_BUILD_DIR="$RUNNER_TEMP/helper-build" \
+            bash core/macos/dex-helper/build.sh
+      - name: Assert the helper is a compiled app
+        run: |
+          APP="$RUNNER_TEMP/helper-build/Dex Helper.app"
+          EXE="$APP/Contents/MacOS/DexHelper"
+          test -x "$EXE"
+          MAGIC="$(xxd -p -l 2 "$EXE")"
+          test "$MAGIC" != "2321"
+          file "$EXE"
+          INFO="$(lipo -info "$EXE")"
+          echo "$INFO"
+          echo "$INFO" | grep -F arm64
+          if [[ "${{ steps.x86.outputs.ok }}" == "true" ]]; then
+            echo "$INFO" | grep -F x86_64
+          fi
+      - name: Swift helper tests
+        run: swift test --package-path core/macos/dex-helper
+      - name: Direct-invoke version and unknown op
+        run: |
+          APP="$RUNNER_TEMP/helper-build/Dex Helper.app"
+          EXE="$APP/Contents/MacOS/DexHelper"
+          TMP="$HOME/Library/Application Support/Dex/helper/tmp"
+          mkdir -p "$TMP"
+          export OUT="$TMP/ci-out.json"
+          "$EXE" version "$OUT"
+          python3 - <<'PY'
+          import json, pathlib, os
+          text = pathlib.Path(os.environ["OUT"]).read_text()
+          payload = json.loads(text)
+          version = pathlib.Path("core/macos/dex-helper/VERSION").read_text().strip()
+          assert payload == {"version": version}, payload
+          PY
+          "$EXE" unknown.thing "$OUT" || true
+          python3 - <<'PY'
+          import json, pathlib, os
+          payload = json.loads(pathlib.Path(os.environ["OUT"]).read_text())
+          assert payload.get("code") == "unknown_op", payload
+          assert "Unknown helper op: unknown.thing" in payload.get("error", "")
+          PY
+      - name: Python helper contract tests
+        run: |
+          python3 -m pip install -q pytest
+          python3 -m pytest core/tests/test_macos_privacy_helper.py core/tests/test_helper_json_contract.py core/tests/test_helper_release_install.py core/tests/test_helper_universal_build.py -q
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+
   # Gates, JS suites, lint, and static checks. The Python test suite runs in the
   # sharded `tests` matrix below; its thresholds are enforced by `test-results`.
   quality:
@@ -126,6 +273,38 @@ jobs:
       - name: Path consistency check
         run: bash scripts/check-path-consistency.sh
 
+  # Full Dex Everywhere ships only when the same relocatable runtime completes
+  # real MCP and hook round trips on both release operating systems. Linux is
+  # deliberately absent from this matrix and remains marked deferred in the
+  # versioned harness registry.
+  portable-plugin-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: setup-python
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install pinned artifact tooling
+        run: npm ci --ignore-scripts
+      - name: Build and validate installable harness artifacts
+        run: python scripts/build-portable-harness-artifacts.py --output-dir build/portable-artifacts
+      - name: Verify portable plugin runtime and release boundary
+        env:
+          DEX_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          python scripts/verify-portable-plugin-runtime.py --require-release-ready
+          python scripts/verify-portable-plugin-runtime.py --require-release-ready --plugin-root build/portable-artifacts/dex-gemini-extension
+          python scripts/verify-portable-plugin-runtime.py --require-release-ready --plugin-root build/portable-artifacts/dex-claude-desktop --skip-hooks
+
   # The Python suite, dealt across three runners by recorded test durations
   # (.ci/test-durations.json, regenerated from CI's own junit output when balance
   # drifts). Within each runner, pytest-xdist spreads tests across cores and
@@ -197,6 +376,27 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Optional Windows run of the trusted-git policy tests, including a real
+  # `git rev-parse` with no mocks. Not a required check: a red runner must not
+  # block merge or release jobs, which depend on `test-results` only.
+  windows-trusted-git:
+    runs-on: windows-latest
+    env:
+      VAULT_PATH: core/tests/fixtures/vault
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install Python dependencies
+        run: |
+          pip install -r requirements-dev.txt
+          pip install "mcp>=1.0.0,<2.0.0" pyyaml python-dateutil requests
+      - name: Trusted Git on Windows (real rev-parse)
+        run: python -m pytest core/tests/test_local_git.py --tb=short -rA
+
   # Recombines the three shards and enforces the whole-suite gates: total
   # coverage threshold, touched-file coverage threshold, and the merged junit
   # report that feeds release health. This is the single required verdict for
@@ -262,7 +462,10 @@ jobs:
           echo "collected=$COLLECTED merged=$MERGED"
           [ "$COLLECTED" = "$MERGED" ] || { echo "Shards ran $MERGED tests but this commit collects $COLLECTED — tests were dropped or duplicated." >&2; exit 1; }
       - name: Upload release health inputs
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        # Tag pushes included: when the release publishes from the tag run
+        # (the main run lost the tag race), deploy-health runs there too and
+        # needs these inputs.
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: release-health-inputs
@@ -355,7 +558,8 @@ jobs:
           .lens-venv/bin/python -m pip install --quiet 'cryptography>=42' jsonschema
           .lens-venv/bin/python scripts/generate-dex-lens-catalog.py \
             --release-root "$PWD" \
-            --output-dir "$OUTPUT_DIR"
+            --output-dir "$OUTPUT_DIR" \
+            --enriched
           VERSION="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
           test -f "$OUTPUT_DIR/dex-lens-catalog-v$VERSION.json"
           test -f "$OUTPUT_DIR/dex-lens-catalog-v$VERSION.json.sha256"
@@ -363,8 +567,16 @@ jobs:
           test -f "$OUTPUT_DIR/dex-lens-catalog-latest.json.sha256"
 
   build-release:
-    needs: [quality, test-results]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [quality, test-results, portable-plugin-platforms]
+    # Runs on the release merge to main AND on the v* tag push. The main run
+    # can only publish once the tag exists (the release-tree gate refuses to
+    # label assets no tag vouches for), and the tag is pushed by a person some
+    # minutes after the merge — so whichever push arrives second is the one
+    # that actually publishes. The already-published guard plus the serialized
+    # concurrency group make the other run a safe no-op. Before the tag
+    # trigger existed, a tag arriving after the main run's gate had given up
+    # meant no publish until someone re-ran the failed job by hand (v1.97.8).
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: macos-latest
     concurrency:
       group: stable-public-route
@@ -432,7 +644,16 @@ jobs:
         if: steps.release_guard.outputs.already_published != 'true'
         run: |
           set -euo pipefail
-          bash scripts/build-release.sh
+          # A tag run checks out detached at the tag commit with no local main,
+          # and main may have moved on since the tag. Build from the tag's own
+          # commit so the assets are provably the tag's tree — the release-tree
+          # gate above already proved HEAD's tree is the tag's tree.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            git branch -f tag-release-source "$GITHUB_SHA"
+            bash scripts/build-release.sh --source tag-release-source
+          else
+            bash scripts/build-release.sh
+          fi
           echo "release_sha=$(git rev-parse release)" >> "$GITHUB_OUTPUT"
           RELEASE_TAG="$(python3 scripts/check-release-catalog-tag-identity.py --release-ref release --print-release-tag)"
           test -n "$RELEASE_TAG"
@@ -441,11 +662,17 @@ jobs:
       - name: Build self-contained vault bundle
         if: steps.release_guard.outputs.already_published != 'true'
         run: bash scripts/build-vault-bundle.sh
+      - name: Build portable harness release assets
+        if: steps.release_guard.outputs.already_published != 'true'
+        run: |
+          python3 scripts/build-portable-harness-artifacts.py \
+            --output-dir dist/portable-harness \
+            --release-status stable
       - name: Generate signed Dex Lens catalog
         if: steps.release_guard.outputs.already_published != 'true' && vars.DEX_LENS_CATALOG_RELEASE_GATE_ENABLED == 'true'
         env:
-          # Front Desk release review and Lens M1 verifier confirmation are required before
-          # setting DEX_LENS_CATALOG_RELEASE_GATE_ENABLED=true for a live release.
+          # Dex Lens v0.1.9 release verification and Front Desk release review are required
+          # before setting DEX_LENS_CATALOG_RELEASE_GATE_ENABLED=true for a live release.
           # The value must be a base64-encoded Ed25519 PEM private key stored as an
           # environment secret; no generated private key belongs in the repo.
           DEX_LENS_CATALOG_ED25519_PRIVATE_KEY_B64: ${{ secrets.DEX_LENS_CATALOG_ED25519_PRIVATE_KEY_B64 }}
@@ -463,6 +690,7 @@ jobs:
           .lens-venv/bin/python scripts/generate-dex-lens-catalog.py \
             --release-root "$PWD" \
             --output-dir dist \
+            --enriched \
             --sign \
             --key-id dex-core-lens-1
       - name: Upload Dex Lens catalog for Pages
@@ -503,6 +731,9 @@ jobs:
             EXTRA+=(--extra-asset "dist/dex-lens-catalog-v$VERSION.json")
             EXTRA+=(--extra-asset "dist/dex-lens-catalog-v$VERSION.json.sha256")
           fi
+          EXTRA+=(--extra-asset "dist/portable-harness/dex-claude-desktop.mcpb")
+          EXTRA+=(--extra-asset "dist/portable-harness/dex-gemini-extension.tar.gz")
+          EXTRA+=(--extra-asset "dist/portable-harness/artifacts.json")
           python3 scripts/release_publish.py publish \
             --version "$VERSION" \
             --channel stable \
@@ -511,7 +742,7 @@ jobs:
             "${EXTRA[@]}"
 
   build-release-beta:
-    needs: [quality, test-results]
+    needs: [quality, test-results, portable-plugin-platforms]
     if: github.ref == 'refs/heads/beta' && github.event_name == 'push'
     runs-on: macos-latest
     permissions:
@@ -546,6 +777,11 @@ jobs:
           git push origin "${{ steps.release_build.outputs.release_tag }}"
       - name: Build self-contained vault bundle
         run: bash scripts/build-vault-bundle.sh
+      - name: Build portable harness release assets
+        run: |
+          python3 scripts/build-portable-harness-artifacts.py \
+            --output-dir dist/portable-harness \
+            --release-status beta
       # Same draft-first path as the stable lane, staying marked as a prerelease
       # when it goes live. Both of this lane's long-standing safety guards now live
       # in scripts/release_publish.py, where they are unit-tested rather than only
@@ -558,15 +794,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="$(node -p "require('./package.json').version")"
+          EXTRA=(
+            --extra-asset "dist/portable-harness/dex-claude-desktop.mcpb"
+            --extra-asset "dist/portable-harness/dex-gemini-extension.tar.gz"
+            --extra-asset "dist/portable-harness/artifacts.json"
+          )
           python3 scripts/release_publish.py publish \
             --version "$VERSION" \
             --channel beta \
             --dist dist \
-            --target "$GITHUB_SHA"
+            --target "$GITHUB_SHA" \
+            "${EXTRA[@]}"
 
   deploy-health:
     needs: [quality, build-release]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.quality.result == 'success' && needs['build-release'].result == 'success'
+    # Tag pushes included so the health page still deploys when the release
+    # publishes from the tag run rather than the main run (the tag race).
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && needs.quality.result == 'success' && needs['build-release'].result == 'success'
     runs-on: ubuntu-latest
     permissions:
       pages: write

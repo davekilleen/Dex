@@ -10,6 +10,8 @@ Usage (generate JSON for CJS/TS consumers):
     # Writes core/paths.json
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import os
@@ -49,6 +51,12 @@ MEETINGS_DIR = INBOX_DIR / 'Meetings'
 IDEAS_DIR = INBOX_DIR / 'Ideas'
 DAILY_PLANS_DIR = INBOX_DIR / 'Daily_Plans'
 
+# --- Derived: Archives ---
+# Readers look here after notes/plans move out of the inbox. Writers still
+# target the live inbox folders until the archive pass exists.
+ARCHIVED_MEETINGS_DIR = ARCHIVES_DIR / 'Meetings'
+ARCHIVED_DAILY_PLANS_DIR = ARCHIVES_DIR / 'Plans' / 'Daily'
+
 # --- Derived: Meetings ---
 TRACKED_MEETINGS_DIR = AREAS_DIR / 'Meetings'
 MEETING_DAILY_LOGS_DIR = TRACKED_MEETINGS_DIR / 'Daily_Log'
@@ -87,6 +95,8 @@ LIFECYCLE_DIR = DEX_RUNTIME_DIR / 'lifecycle'
 LEDGER_DIR = LIFECYCLE_DIR / 'ledger'
 LEDGER_EVENTS_DIR = LEDGER_DIR / 'events'
 LIFECYCLE_STATE_FILE = LIFECYCLE_DIR / 'state.json'
+RITUAL_TIMING_EVENTS_FILE = DEX_RUNTIME_DIR / 'ritual-timings.jsonl'
+RITUAL_TIMING_ACTIVE_FILE = DEX_RUNTIME_DIR / 'ritual-timing-active.json'
 
 
 HISTORY_BACKUPS_RELATIVE_PARTS = ('System', '.dex', 'adoption', 'history-backups')
@@ -113,6 +123,12 @@ GARDENER_STATE_FILE = DEX_RUNTIME_DIR / 'gardener.json'
 ENTITY_SUGGESTIONS_FILE = DEX_RUNTIME_DIR / 'entity-suggestions.json'
 ENTITY_PENDING_FILE = DEX_RUNTIME_DIR / 'entity-pending.json'
 ENTITY_VERIFICATION_FILE = DEX_RUNTIME_DIR / 'entity-verification.json'
+
+
+def resolve_for_vault(vault_root: str | Path, contract_path: Path) -> Path:
+    """Rebase one canonical path constant onto an explicitly selected vault."""
+    root = Path(vault_root).expanduser()
+    return root / contract_path.relative_to(VAULT_ROOT)
 
 
 def export_json(output_path: str | Path | None = None) -> dict:

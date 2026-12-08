@@ -11,7 +11,7 @@ from typing import Any, Iterable, Mapping
 
 import yaml
 
-from core.paths import COMPANIES_DIR, PEOPLE_DIR
+from core.paths import ARCHIVES_DIR, INBOX_DIR, VAULT_ROOT
 
 PERSON_FIELDS = (
     "type",
@@ -23,6 +23,8 @@ PERSON_FIELDS = (
     "aliases",
     "location",
     "last_interaction",
+    "i_owe_date",
+    "waiting_on_date",
 )
 COMPANY_FIELDS = ("type", "name", "domains", "website", "status")
 CANONICAL_FIELD_ORDER = tuple(dict.fromkeys(PERSON_FIELDS + COMPANY_FIELDS))
@@ -54,7 +56,12 @@ _FIELD_LABELS = {
     "type": "type",
     "name": "name",
     "role": "role",
+    "title": "role",
+    "job title": "role",
     "company": "company",
+    "organization": "company",
+    "organisation": "company",
+    "works at": "company",
     "company page": "company_page",
     "email": "emails",
     "emails": "emails",
@@ -62,6 +69,13 @@ _FIELD_LABELS = {
     "location": "location",
     "last interaction": "last_interaction",
     "last interaction date": "last_interaction",
+    "i owe date": "i_owe_date",
+    "i owe this": "i_owe_date",
+    "i owe this by": "i_owe_date",
+    "waiting on date": "waiting_on_date",
+    "waiting on them": "waiting_on_date",
+    "waiting on until": "waiting_on_date",
+    "waiting on them until": "waiting_on_date",
     "website": "website",
     "domain": "domains",
     "domains": "domains",
@@ -73,9 +87,37 @@ _FRONTMATTER_RE = re.compile(
     re.MULTILINE | re.DOTALL,
 )
 _PIPE_ROW_RE = re.compile(
-    r"^\s*\|\s*(?:\*\*)?([^|*]+?)(?:\*\*)?\s*\|\s*(.*?)\s*\|\s*$"
+    r"^\s*\|\s*(?:\*\*)?([^|*]+?)(?:\*\*)?\s*\|\s*(.*?)\s*\|?\s*$"
 )
-_INLINE_RE = re.compile(r"^\s*\*\*([^*:\n]+):\*\*\s*(.*?)\s*$")
+_INLINE_RE = re.compile(
+    r"^\s*(?:[-*]\s+)?(?:\*\*)?([^*:\n]+?)(?:\*\*)?\s*:\s*(?:\*\*)?(.*?)\s*(?:\*\*)?\s*$"
+)
+_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+_PERSON_SECTION_RE = re.compile(
+    r"(?im)^##\s+("
+    r"Notes|Overview|Relationship Context|What They Care About|"
+    r"Working Style Notes|Meeting History|Meetings|Recent Interactions|"
+    r"Action Items Involving Them"
+    r")\s*$"
+)
+_HEADING_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
+# Older people pages labelled location in `type:` (internal/external/cpo_network)
+# instead of `type: person`. Those are people, not notes.
+PERSON_TYPE_ALIASES = frozenset({"internal", "external", "cpo_network"})
+_PERSON_TYPE_ALIAS_LOCATIONS = {
+    "internal": "internal",
+    "external": "external",
+}
+_VAULT_RELATIVE_ROOTS = (
+    INBOX_DIR.relative_to(VAULT_ROOT).as_posix(),
+    ARCHIVES_DIR.relative_to(VAULT_ROOT).as_posix(),
+)
+# From Internal/ or External/, two parent hops miss the vault root.
+_BROKEN_RELATIVE_VAULT_PATH_RE = re.compile(
+    r"(?:\.\.[\\/])+(?=(?:"
+    + "|".join(re.escape(root) for root in _VAULT_RELATIVE_ROOTS)
+    + r")/)"
+)
 
 _REGION_HEADINGS = {
     "recent-interactions": "Recent Interactions",
@@ -116,12 +158,16 @@ def _empty_result() -> dict[str, Any]:
         "aliases": [],
         "location": None,
         "last_interaction": None,
+        "i_owe_date": None,
+        "waiting_on_date": None,
         "domains": [],
         "website": None,
         "status": None,
         "touches": [],
         "last_touched": None,
         "quarantined": False,
+        "exclude_from_matching": False,
+        "declared_non_entity": False,
         "source_formats": [],
     }
 
@@ -147,18 +193,46 @@ def _normalise_list(value: Any, *, lowercase: bool = False) -> list[str] | None:
     return result
 
 
+def _person_type_alias(value: str | None) -> str | None:
+    if not value:
+        return None
+    folded = value.casefold()
+    return folded if folded in PERSON_TYPE_ALIASES else None
+
+
+def _location_from_person_type_alias(value: str | None) -> str | None:
+    alias = _person_type_alias(value)
+    return _PERSON_TYPE_ALIAS_LOCATIONS.get(alias or "")
+
+
+def _declared_non_entity(declared: str | None) -> bool:
+    return bool(
+        declared
+        and declared not in {"person", "company"}
+        and _person_type_alias(declared) is None
+    )
+
+
+def rewrite_relative_meeting_links(text: str) -> str:
+    """Turn two-folder-up inbox and archive links into vault-relative paths."""
+    return _BROKEN_RELATIVE_VAULT_PATH_RE.sub("", text)
+
+
 def _normalise_field(key: str, value: Any) -> Any:
     if key in _LIST_FIELDS:
         return _normalise_list(value, lowercase=key in {"emails", "domains"})
     value = _normalise_scalar(value)
     if key == "type":
-        return value if value in {"person", "company"} else None
+        if value in {"person", "company"}:
+            return value
+        return "person" if _person_type_alias(value) else None
     if key == "location":
         return value if value in {"internal", "external", "unknown"} else None
-    if key == "last_interaction" and value and not re.fullmatch(
-        r"\d{4}-\d{2}-\d{2}", value
-    ):
-        return None
+    if key in {"last_interaction", "i_owe_date", "waiting_on_date"} and value:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return value
+        prefix = _DATE_PREFIX_RE.match(value)
+        return prefix.group(1) if prefix else None
     return value
 
 
@@ -172,9 +246,59 @@ def fold(value: Any) -> str:
     return unicodedata.normalize("NFC", str(value)).casefold()
 
 
+_WIKILINK_WRAP_RE = re.compile(r"^\[\[(.+)\]\]$", re.DOTALL)
+
+
+def canonical_relationship_target(value: Any) -> str:
+    """Return a wikilink that matches Dex person and company filenames.
+
+    Person pages are ``First_Last.md``. A spaced name such as ``[[Jane Doe]]``
+    or an alias such as ``[[Jane_Doe|Jane Doe]]`` becomes ``[[Jane_Doe]]`` so
+    Obsidian opens the real page. Emails and other non-wikilink targets stay
+    as they are.
+    """
+    text = str(value or "").strip()
+    match = _WIKILINK_WRAP_RE.fullmatch(text)
+    if match is None:
+        return text
+    inner = match.group(1).split("|", 1)[0].strip().replace("\\", "/")
+    stem = inner.rsplit("/", 1)[-1]
+    if stem.casefold().endswith(".md"):
+        stem = stem[:-3]
+    stem = re.sub(r"\s+", "_", stem).strip("_")
+    return f"[[{stem}]]" if stem else text
+
+
+def wikilink_from_entity_path(value: Any) -> str | None:
+    """Build ``[[File_Stem]]`` from a vault-relative entity path."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    name = Path(value.replace("\\", "/")).name
+    if name.casefold().endswith(".md"):
+        name = name[:-3]
+    name = name.strip()
+    return f"[[{name}]]" if name else None
+
+
+def relationship_target_from_intent(target_ref: Any, target_id: Any = None) -> str:
+    """Prefer the real page filename when the intent names a vault path."""
+    path_link = wikilink_from_entity_path(target_id)
+    if path_link is not None:
+        return path_link
+    return canonical_relationship_target(target_ref)
+
+
+def relationship_edge_identity(relation_type: str, target: Any) -> str:
+    """Stable edge key: type plus the filename-form wikilink."""
+    return f"{relation_type}::{fold(canonical_relationship_target(target))}"
+
+
 def relationship_edge_key(relationship: Mapping[str, Any]) -> str:
     """Derive the stable identity for one relationship entry."""
-    return f"{relationship['type']}::{fold(relationship['target'])}"
+    return relationship_edge_identity(
+        str(relationship["type"]),
+        relationship["target"],
+    )
 
 
 def _normalise_dismissed_relationships(
@@ -223,7 +347,7 @@ def _normalise_dismissed_relationships(
                 strict=strict,
             )
             continue
-        key = f"{relation_type}::{fold(target)}"
+        key = relationship_edge_identity(relation_type, target)
         if key not in seen:
             seen.add(key)
             result.append({"key": key, "date": dismissed_date})
@@ -256,8 +380,10 @@ def _normalise_relationships(
                 strict=strict,
             )
             continue
-        target = _normalise_scalar(entry.get("target"))
-        if target is None:
+        target = canonical_relationship_target(
+            _normalise_scalar(entry.get("target"))
+        )
+        if not target:
             _relationship_error(
                 "relationship target must be a non-empty string",
                 strict=strict,
@@ -348,13 +474,40 @@ def _legacy_fields(
             continue
         match = _INLINE_RE.match(raw_line)
         if match:
-            label = re.sub(r"\s+", " ", match.group(1)).strip().lower()
+            label = re.sub(r"\s+", " ", match.group(1)).strip().lower().rstrip(":")
             field = _FIELD_LABELS.get(label)
             if field and match.group(2).strip() and field not in inline:
                 inline[field] = match.group(2).strip()
                 if "inline_bold" not in formats:
                     formats.append("inline_bold")
     return pipe, inline, formats
+
+
+def _has_legacy_person_layout(body: str) -> bool:
+    """True for the pre-frontmatter person template and the ## Notes layout."""
+    if not _HEADING_RE.search(body):
+        return False
+    return _PERSON_SECTION_RE.search(body) is not None
+
+
+def unreadable_person_page_warning(name: str, relative_path: str) -> str:
+    """Visible meeting-processing warning when a found person page cannot be used."""
+    label = name.strip() or "this person"
+    page = relative_path.strip() or "the person page"
+    return (
+        f"Dex could not update the person page for {label} ({page}). "
+        "The page is unreadable, so this meeting was not added."
+    )
+
+
+def skipped_person_page_warning(name: str, relative_path: str) -> str:
+    """Visible warning when a found page exists but must be left untouched."""
+    label = name.strip() or "this person"
+    page = relative_path.strip() or "the person page"
+    return (
+        f"Dex could not update the person page for {label} ({page}). "
+        "The page was skipped, so this meeting was not added."
+    )
 
 
 def _split_frontmatter(
@@ -383,22 +536,24 @@ def _split_frontmatter(
         return None, body, True, True
 
 
-def _infer_type(path: Path, values: dict[str, Any]) -> str | None:
+def _infer_type(values: dict[str, Any]) -> str | None:
     if values.get("type") in {"person", "company"}:
         return values["type"]
-    try:
-        path.resolve().relative_to(PEOPLE_DIR.resolve())
-        return "person"
-    except ValueError:
-        pass
-    try:
-        path.resolve().relative_to(COMPANIES_DIR.resolve())
-        return "company"
-    except ValueError:
-        pass
+    if values.get("declared_non_entity"):
+        return None
+    # Folder location is not person-hood. A note under People/ stays a note
+    # unless the page itself declares a person/company record or fields.
     if any(
         values.get(key)
-        for key in ("role", "company", "company_page", "emails", "last_interaction")
+        for key in (
+            "role",
+            "company",
+            "company_page",
+            "emails",
+            "last_interaction",
+            "i_owe_date",
+            "waiting_on_date",
+        )
     ):
         return "person"
     if any(values.get(key) for key in ("domains", "website", "status")):
@@ -414,6 +569,11 @@ def parse_entity_page(path: str | Path) -> dict[str, Any]:
     pipe, inline, legacy_formats = _legacy_fields(body)
     result = _empty_result()
     result["quarantined"] = quarantined
+    if frontmatter is not None and not quarantined:
+        result["exclude_from_matching"] = frontmatter.get("exclude_from_matching") is True
+        if "type" in frontmatter:
+            declared = _normalise_scalar(frontmatter.get("type"))
+            result["declared_non_entity"] = _declared_non_entity(declared)
     if had_frontmatter:
         result["source_formats"].append("frontmatter")
     result["source_formats"].extend(legacy_formats)
@@ -448,9 +608,25 @@ def parse_entity_page(path: str | Path) -> dict[str, Any]:
         if relationships is not None:
             result["relationships"] = relationships
 
-    result["type"] = _infer_type(page_path, result)
+    result["type"] = _infer_type(result)
+    if result["type"] is None and not result["declared_non_entity"]:
+        if _has_legacy_person_layout(body):
+            result["type"] = "person"
+            if "legacy_sections" not in result["source_formats"]:
+                result["source_formats"].append("legacy_sections")
+    if (
+        result["type"] == "person"
+        and not result["location"]
+        and frontmatter is not None
+        and not quarantined
+    ):
+        location = _location_from_person_type_alias(
+            _normalise_scalar(frontmatter.get("type"))
+        )
+        if location:
+            result["location"] = location
     if result["type"] and not result["name"]:
-        heading = re.search(r"^#\s+(.+?)\s*$", body, re.MULTILINE)
+        heading = _HEADING_RE.search(body)
         result["name"] = (
             heading.group(1).strip()
             if heading
@@ -554,7 +730,20 @@ def merge_frontmatter_text(
         )
         or []
     )
-    effective_current["type"] = _infer_type(page_path, effective_current)
+    if parsed is not None and "type" in parsed:
+        declared = _normalise_scalar(parsed.get("type"))
+        effective_current["declared_non_entity"] = _declared_non_entity(declared)
+    effective_current["type"] = _infer_type(effective_current)
+    if (
+        effective_current["type"] == "person"
+        and not effective_current.get("location")
+        and parsed is not None
+    ):
+        location = _location_from_person_type_alias(
+            _normalise_scalar(parsed.get("type"))
+        )
+        if location:
+            effective_current["location"] = location
     if effective_current["type"] and not effective_current["name"]:
         heading = re.search(r"^#\s+(.+?)\s*$", body, re.MULTILINE)
         effective_current["name"] = (
@@ -779,6 +968,8 @@ def render_person_page(
         f"aliases: {clean_aliases}",
         f"location: {clean_location}",
         "last_interaction: null",
+        "i_owe_date: null",
+        "waiting_on_date: null",
         "dex_pinned: {}",
         "dex_last_written:",
         "  type: person",
@@ -790,6 +981,8 @@ def render_person_page(
         f"  aliases: {clean_aliases}",
         f"  location: {clean_location}",
         "  last_interaction: null",
+        "  i_owe_date: null",
+        "  waiting_on_date: null",
         "---",
         f"# {name}",
         "",

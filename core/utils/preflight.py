@@ -10,7 +10,7 @@ Checks:
 2. Can core dependencies import?
 3. Is VAULT_PATH accessible?
 
-Caches results in .logs/mcp-health.json — re-checks when config changes or > 24h old.
+Caches results in .logs/mcp-health.json — re-checks when config or checker changes or > 24h old.
 Target: < 500ms total.
 """
 
@@ -18,6 +18,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -63,6 +64,14 @@ SERVER_MODULES = {
     "update-checker": "update_checker.py",
 }
 
+WORK_MCP_NAME = "work-mcp"
+# Listed-but-never-started is a host spawn miss. Name the next step; Dex
+# cannot launch the process, and reinstalling will not start it.
+NEVER_SPAWNED_HUMAN_ERROR = (
+    "Task Manager is listed but the chat app never started it. "
+    "Start a new session. Reinstalling Dex will not start it."
+)
+
 # Human-friendly names
 SERVER_LABELS = {
     "work-mcp": "Task Manager",
@@ -86,16 +95,192 @@ def config_hash() -> str:
     return hashlib.md5(config_path.read_bytes()).hexdigest()[:12]
 
 
+def checker_fingerprint() -> str:
+    """Invalidate cached checks when Dex or its known server list changes."""
+    version = None
+    try:
+        package = json.loads((Path(get_vault_path()) / "package.json").read_text())
+        if isinstance(package, dict) and isinstance(package.get("version"), str):
+            version = package["version"]
+    except (OSError, ValueError):
+        pass
+    payload = json.dumps([sorted(SERVER_MODULES.items()), version])
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
 def get_configured_servers() -> list[str]:
     """Read .mcp.json and return list of configured server names."""
+    return list(get_configured_server_entries())
+
+
+def get_configured_server_entries() -> dict[str, dict]:
+    """Read .mcp.json and return the mcpServers mapping."""
     config_path = get_mcp_config_path()
     if not config_path.exists():
-        return []
+        return {}
     try:
         config = json.loads(config_path.read_text())
-        return list(config.get("mcpServers", {}).keys())
-    except (json.JSONDecodeError, IOError):
-        return []
+    except (json.JSONDecodeError, OSError):
+        return {}
+    servers = config.get("mcpServers")
+    if not isinstance(servers, dict):
+        return {}
+    return {
+        name: entry
+        for name, entry in servers.items()
+        if isinstance(name, str) and isinstance(entry, dict)
+    }
+
+
+def script_path_for(server_name: str, entry: dict | None = None) -> Path | None:
+    """Resolve the Python script a core MCP entry should run."""
+    module_file = SERVER_MODULES.get(server_name)
+    if not module_file:
+        return None
+    args = entry.get("args") if isinstance(entry, dict) else None
+    if isinstance(args, list):
+        for argument in args:
+            if not isinstance(argument, str) or Path(argument).name != module_file:
+                continue
+            path = Path(os.path.expanduser(os.path.expandvars(argument)))
+            if not path.is_absolute():
+                path = Path(get_vault_path()) / path
+            return path
+    return Path(get_vault_path()) / "core" / "mcp" / module_file
+
+
+def list_process_cmdlines() -> list[str] | None:
+    """Best-effort process command lines, or None when the table cannot be read."""
+    proc = Path("/proc")
+    if proc.is_dir():
+        cmdlines: list[str] = []
+        try:
+            pid_dirs = list(proc.iterdir())
+        except OSError:
+            return None
+        for pid_dir in pid_dirs:
+            if not pid_dir.name.isdigit():
+                continue
+            try:
+                raw = (pid_dir / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if not raw:
+                continue
+            cmdlines.append(raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip())
+        return cmdlines
+
+    try:
+        result = subprocess.run(
+            ["ps", "-axww", "-o", "command="],
+            capture_output=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return None
+    if result.returncode != 0:
+        return None
+    raw = result.stdout
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        stdout = raw.decode("utf-8", "replace")
+    else:
+        stdout = raw
+    return [line.strip() for line in stdout.splitlines() if line.strip()]
+
+
+def script_is_live(script_path: Path, cmdlines: list[str]) -> bool:
+    """Whether any process command line is running this vault's script."""
+    candidates = {os.path.normpath(str(script_path))}
+    try:
+        candidates.add(os.path.normpath(str(script_path.resolve())))
+    except OSError:
+        pass
+    module = script_path.name
+    if module in SERVER_MODULES.values():
+        candidates.add(os.path.normpath(f"core/mcp/{module}"))
+    for cmdline in cmdlines:
+        normalized = os.path.normpath(cmdline)
+        if any(candidate and candidate in normalized for candidate in candidates):
+            return True
+    return False
+
+
+def never_spawned_work_mcp_result(
+    servers: dict,
+    *,
+    cmdlines: list[str] | None = None,
+    entries: dict | None = None,
+) -> dict | None:
+    """Error payload when work-mcp is listed, present, and has no live process.
+
+    Stays silent when no sibling core Python MCP is live, so an idle machine
+    or a checkup with no session does not look like a Task Manager failure.
+    Pass ``entries`` to use an already-read config (smoke's isolated plan);
+    otherwise read ``.mcp.json``.
+    """
+    configured = get_configured_server_entries() if entries is None else entries
+    if not isinstance(configured, dict) or WORK_MCP_NAME not in configured:
+        return None
+    work = servers.get(WORK_MCP_NAME)
+    if not isinstance(work, dict) or work.get("status") == "error":
+        return None
+    if work.get("status") == "unknown":
+        return None
+
+    observed = list_process_cmdlines() if cmdlines is None else cmdlines
+    if observed is None:
+        return None
+
+    sibling_live = False
+    for name, entry in configured.items():
+        if name == WORK_MCP_NAME or name not in SERVER_MODULES:
+            continue
+        sibling_path = script_path_for(name, entry if isinstance(entry, dict) else None)
+        if sibling_path is not None and script_is_live(sibling_path, observed):
+            sibling_live = True
+            break
+    if not sibling_live:
+        return None
+
+    work_path = script_path_for(
+        WORK_MCP_NAME,
+        configured[WORK_MCP_NAME] if isinstance(configured[WORK_MCP_NAME], dict) else None,
+    )
+    if work_path is None or script_is_live(work_path, observed):
+        return None
+
+    return {
+        "status": "error",
+        "error": NEVER_SPAWNED_HUMAN_ERROR,
+        "humanError": NEVER_SPAWNED_HUMAN_ERROR,
+    }
+
+
+def apply_never_spawned_overlay(
+    health: dict,
+    *,
+    cmdlines: list[str] | None = None,
+    entries: dict | None = None,
+) -> dict:
+    """Return health with a fresh work-mcp live-process overlay; never writes cache."""
+    servers = health.get("servers")
+    if not isinstance(servers, dict):
+        return health
+    notice = never_spawned_work_mcp_result(
+        servers, cmdlines=cmdlines, entries=entries
+    )
+    if notice is None:
+        return health
+    overlaid = dict(health)
+    overlaid_servers = dict(servers)
+    work = dict(overlaid_servers.get(WORK_MCP_NAME) or {})
+    work.update(notice)
+    overlaid_servers[WORK_MCP_NAME] = work
+    overlaid["servers"] = overlaid_servers
+    return overlaid
 
 
 def needs_recheck(health: dict) -> bool:
@@ -104,6 +289,9 @@ def needs_recheck(health: dict) -> bool:
 
     # Config changed
     if health.get("configHash") != current_hash:
+        return True
+
+    if health.get("checkerFingerprint") != checker_fingerprint():
         return True
 
     # Last check > 24 hours ago
@@ -123,7 +311,12 @@ def needs_recheck(health: dict) -> bool:
         try:
             errors = json.loads(error_queue_path.read_text())
             for err in errors:
-                if not err.get("acknowledged") and err.get("timestamp", "") > (last_check or ""):
+                if (
+                    isinstance(err, dict)
+                    and not err.get("acknowledged")
+                    and isinstance(err.get("timestamp"), str)
+                    and err["timestamp"] > (last_check or "")
+                ):
                     return True
         except (json.JSONDecodeError, IOError):
             pass
@@ -131,24 +324,55 @@ def needs_recheck(health: dict) -> bool:
     return False
 
 
+def _additional_server_path(server_name: str) -> Path | None:
+    """Find a configured local Python script inside this vault's MCP directory."""
+    entry = get_configured_server_entries().get(server_name, {})
+    if entry.get("type") in {"http", "sse", "streamable-http"} or "url" in entry:
+        return None
+    args = entry.get("args")
+    if not isinstance(args, list):
+        return None
+    root = Path(get_vault_path())
+    mcp_dir = (root / "core" / "mcp").resolve()
+    for arg in args:
+        if not isinstance(arg, str) or arg.startswith("-") or "://" in arg:
+            continue
+        arg = arg.replace("${CLAUDE_PROJECT_DIR}", str(root)).replace("$CLAUDE_PROJECT_DIR", str(root))
+        path = Path(os.path.expanduser(os.path.expandvars(arg)))
+        if path.suffix != ".py":
+            continue
+        path = root / path
+        try:
+            path.resolve().relative_to(mcp_dir)
+        except (ValueError, OSError, RuntimeError):
+            continue
+        return path
+    return None
+
+
 def check_server(server_name: str) -> dict:
     """Run fast health check for a single MCP server."""
     mcp_dir = Path(get_vault_path()) / "core" / "mcp"
     module_file = SERVER_MODULES.get(server_name)
-
-    if not module_file:
-        # Not a known dex-core server — might be user-added, skip
-        return {"status": "unknown", "note": "Not a core Dex server"}
-
-    full_path = mcp_dir / module_file
+    user_server = not module_file
+    if user_server:
+        full_path = _additional_server_path(server_name)
+        if full_path is None:
+            return {"status": "unknown", "note": "Not a core Dex server"}
+        module_file = full_path.name
+    else:
+        full_path = mcp_dir / module_file
     label = SERVER_LABELS.get(server_name, server_name)
+    metadata = {"userServer": True, "label": label} if user_server else {}
 
     # Check 1: Does the file exist?
-    if not full_path.exists():
+    if not full_path.is_file():
         return {
+            **metadata,
             "status": "error",
             "error": f"Server file not found: {module_file}",
-            "humanError": f"{label} is missing — dex-core may need reinstalling",
+            "humanError": (f"{label} is missing — check its configured script" if user_server
+                           else f"{label} is missing — dex-core may need reinstalling"),
         }
 
     # Check 2: Can Python parse it? (syntax check, no execution)
@@ -157,6 +381,7 @@ def check_server(server_name: str) -> dict:
         py_compile.compile(str(full_path), doraise=True)
     except py_compile.PyCompileError as e:
         return {
+            **metadata,
             "status": "error",
             "error": str(e),
             "humanError": f"{label} has a syntax error — may need updating",
@@ -168,18 +393,20 @@ def check_server(server_name: str) -> dict:
         spec = importlib.util.find_spec("mcp")
         if spec is None:
             return {
+                **metadata,
                 "status": "error",
                 "error": "mcp package not found",
                 "humanError": f"{label} can't start: 'mcp' package missing (pip install mcp)",
             }
     except (ModuleNotFoundError, ValueError):
         return {
+            **metadata,
             "status": "error",
             "error": "mcp package not importable",
             "humanError": f"{label} can't start: 'mcp' package broken",
         }
 
-    return {"status": "ok"}
+    return {"status": "ok", **metadata}
 
 
 def run_preflight() -> dict:
@@ -197,7 +424,7 @@ def run_preflight() -> dict:
 
     # Check if we need to re-run
     if not needs_recheck(health):
-        return health
+        return apply_never_spawned_overlay(health)
 
     # Run checks
     now = datetime.now(tz=None).astimezone().isoformat()
@@ -211,16 +438,17 @@ def run_preflight() -> dict:
     health = {
         "lastCheck": now,
         "configHash": config_hash(),
+        "checkerFingerprint": checker_fingerprint(),
         "servers": servers,
     }
 
-    # Write cached results
+    # Write cached file-check results only. Live-process overlay is always fresh.
     try:
         health_path.write_text(json.dumps(health, indent=2))
     except IOError:
         pass
 
-    return health
+    return apply_never_spawned_overlay(health)
 
 
 def format_output(health: dict) -> str:

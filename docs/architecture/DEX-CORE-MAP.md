@@ -4,7 +4,7 @@
 >
 > **Status vocabulary.** `SHIPPED` = in a released version tag. `LOCAL` = merged on `main`, not yet in a release tag. `PROTOTYPE` = built, not verified against live/real use. `PLANNED` = designed, not built.
 >
-> **Ground truth as of** `upstream/main` at `0f23787a`, latest release tag **v1.81.0** (2026-07-31). The updater bridge, journey protocol, and executor are published. The separate v1.81.1 follow-up and full macOS fleet acceptance are still in progress.
+> **Portability release truth, 7 September 2026:** current release **v1.97.13**, baseline `a7f3c782`. Portable package distribution is released. Complete native new-app install, workflow, update and removal acceptance remains unverified; protocol CI is not host support. See [the maintained surface guide](../HARNESS-PORTABILITY.md). Subsystem history below retains its own dated evidence.
 >
 > **Don't duplicate generated files.** Tool lists, skill lists, ownership-class path tables, and MCP↔skill wiring live in the auto-generated `docs/architecture/INVENTORY.md`. This map cross-references it; it does not restate it.
 >
@@ -21,7 +21,7 @@
 | Portable ownership contract | **SHIPPED** (v1.64+) | `core/portable_contract.py` | Source of truth: every path is brain/seed/generated/vault/runtime; decides what an update may write |
 | Release catalog + bridge | **SHIPPED** (v1.65–v1.68) | `core/lifecycle/catalog/*`, `bridge.py` | Publisher-declared packing list per release; one-release handoff from the legacy updater |
 | Historic updater journey protocol + executor | **SHIPPED** (v1.81.0), acceptance pending | `core/update/journey-protocol-v1.json`, `core/update/journey_protocol.py`, `scripts/release_fleet_executor.py` | Closed release-owned machine contract and evidence-owning implementation for the pinned bridge and lifecycle delivery route |
-| 10 MCP servers | **SHIPPED** (mixed ages) | `core/mcp/*_server.py` | The tool surface Dex acts through; Work MCP is the giant (46 tools) |
+| 11 MCP servers | **SHIPPED** (mixed ages) | `core/mcp/*_server.py`, `core/integrations/*/*_server.py` | The tool surface Dex acts through; Work MCP is the giant (see INVENTORY) |
 | Connection Manager (OAuth/token) | **SHIPPED ENGINE, `/connect` HELD** | `core/integrations/connection-manager/` | Local-first OAuth via Nango catalog-as-data; encrypted on-device tokens; hardened through security Phases 0–5g, but the `/connect` doorway stays held (draft PR #231) |
 | Customization migration | **SHIPPED** assess/capsule/guided-journey (v1.75.x) / **LOCAL** rebuild engine and doorway | `core/customization_migration/*`, `core/mcp/customization_migration_server.py` | Inventories customizations, preserves a Capsule, and offers a human-confirmed, receipt-backed rebuild and rewind; the doorway is authorized but remains unshipped until its release |
 | DexDiff (methodology sharing) | **SHIPPED** cmd surface / **PARKED** redesign | `.claude/skills/diff-*`, `core/dexdiff_profile_adopt.py` | Generate→publish→adopt-regenerates-locally; redesign parked for the desktop "Vorflux" rebuild |
@@ -109,24 +109,25 @@ the foundation and closed journey contract, but the separate follow-up and full
 170-tree macOS journey have not yet completed. The fleet-acceptance result
 therefore remains false.
 
-## 5. The 10 MCP servers — SHIPPED
+## 5. The 11 MCP servers — SHIPPED
 
 **What they are.** The tool surface Dex acts through. **Do not restate the tool lists — read `docs/architecture/INVENTORY.md` § "MCP engines" for exact per-server tool names.** Summary:
 
 | Server | Source | Tools | `feature_status` honesty contract |
 | --- | --- | ---: | :---: |
-| `dex-work-mcp` | `work_server.py` (247 KB) | **46** | yes |
+| `dex-work-mcp` | `work_server.py` (247 KB) | **50** | yes |
 | `dex-calendar-mcp` | `calendar_server.py` | 15 | yes |
+| `dex-pipedrive-mcp` | `core/integrations/pipedrive/pipedrive_server.py` | 15 | yes |
 | `dex-resume-mcp` | `resume_server.py` | 12 | yes |
 | `dex-improvements-mcp` | `dex_improvements_server.py` | 9 | **no** |
 | `dex-career-mcp` | `career_server.py` | 8 | yes |
-| `dex-onboarding-mcp` | `onboarding_server.py` | 8 | **no** |
+| `dex-onboarding-mcp` | `onboarding_server.py` | 17 | **no** |
 | `dex-session-memory` | `session_memory_server.py` | 8 | **no** |
 | `dex-granola-mcp` | `granola_server.py` | 6 | yes |
 | `dex-customization-migration-mcp` | `customization_migration_server.py` | 7 | yes |
 | `dex-analytics` | `analytics_server.py` | 4 | yes |
 
-**The big one.** `dex-work-mcp` is 46 tools (tasks, people/company indexes, goals, priorities, meeting cache, external task sync, focus/scheduling, relationship confirm/dismiss, soft-commitment detection). It is the spine of `/daily-plan`, `/week-plan`, `/process-meetings`. Per INVENTORY's connectedness section, three servers are **under-surfaced** (0 skills reference them): `dex-career-mcp`, `dex-resume-mcp`, and `dex-session-memory`. The customization-migration MCP is now surfaced through `/dex-update` for Capsule evidence and readable blob access. `dex-analytics` is **over-surfaced** (28 skills call `track_event`).
+**The big one.** `dex-work-mcp` is 50 tools (tasks, people/company indexes, goals, priorities, meeting cache, external task sync, focus/scheduling, relationship confirm/dismiss, soft-commitment detection, plus `boot_today` / `get_person_context` / `check_safety_gate` / `locate_vault_folders` for harness-portable context and advisory gates). It is the spine of `/daily-plan`, `/week-plan`, `/process-meetings`. Per INVENTORY's connectedness section, three servers are **under-surfaced** (0 skills reference them): `dex-career-mcp`, `dex-resume-mcp`, and `dex-session-memory`. The customization-migration MCP is now surfaced through `/dex-update` for Capsule evidence and readable blob access; the optional Pipedrive server lives under `core/integrations/` but is part of the same canonical inventory. `dex-analytics` is **over-surfaced** (28 skills call `track_event`).
 
 **Honesty-contract gap.** Three servers lack `feature_status` (`dex-improvements-mcp`, `dex-onboarding-mcp`, `dex-session-memory`) — meaning they don't return the ok/off/not_installed/broken/unknown status envelope the rest do. That's the honest weak spot in the "every MCP tells you its health" story.
 
@@ -167,24 +168,25 @@ therefore remains false.
 ## 9. Hooks — SHIPPED wired subset / dead weight present
 
 **What it is.** Event-driven shell scripts. The **actually-wired set** (from `.claude/settings.json`) is small:
-- SessionStart → `session-start.sh` + `core/utils/update_verifier.py` (bounded release awareness).
+- SessionStart → `session-start.sh` + `core/utils/update_verifier.py` (bounded release awareness) + `mcp_session_lifecycle.py --sweep`.
 - PreToolUse/Read → `person-context-injector.cjs`, `company-context-injector.cjs`.
 - PreToolUse/Bash → `dex-safety-guard.sh`, `ensure-mcp-user-scope.cjs`.
 - PreToolUse/`mcp__.*` → `dex-safety-guard.sh`.
-- SessionEnd → `session-end.sh`, `vault-autocommit.cjs`.
+- SessionEnd → `mcp_session_lifecycle.py` (reap google-workspace-mcp), `session-end.sh`, `vault-autocommit.cjs`.
+- SessionStart also sweeps leftover google-workspace-mcp pairs via `mcp_session_lifecycle.py --sweep`.
 - Stop / Notification → a sound (`afplay`).
 
 **Dead weight / audit findings.**
 - **Observation layer** (`observation-extract.cjs`, `observation-profile.cjs`, `observation-serendipity.cjs`, `observation-weekly-synthesis.cjs`, `observation-utils.cjs`) and the **health-checkers** (`connection-health-checker.cjs`, `gmail-health-checker.cjs`, `teams-health-checker.cjs`) exist **only as UNTRACKED local files** on the maintainer's machine — `git ls-files` shows none of them, and neither does `docs/observation-layer-beta-rollout.md`. **They are not in the repo and never ship to users.** So there is no observation layer in the distributed product to "remove"; it's local experimentation. Don't cite these as Core behavior.
 - **`career-evidence-capture.cjs` was silently dead — now fixed (PR #180).** It read hook input from `process.env.CLAUDE_HOOK_CONTEXT`, but Claude Code delivers hook input on **stdin** (as the wired hooks do), so it exited at the first guard every time and captured nothing. PR #180 switches it to read stdin and adds an input-contract test so no hook can regress to the env-var pattern. (This is the one tracked observation-adjacent cleanup; the untracked `staging/vault-fixes/` prototype is deleted in the same PR.)
 
-**How it connects.** Wired hooks feed context injection, safety guards, and the bounded release-awareness notice. The observation/health-checker scripts are **untracked local cruft, not product** — treat them as absent when reasoning about what a user's install does.
+**How it connects.** Wired hooks feed context injection, safety guards, and the bounded release-awareness notice. Automatic firing is **Tier 3 Full** and Claude Code only today — a stated position. Session boot and person-inject payloads are **Tier 1 Core**: `boot_today` and `get_person_context` on Work MCP, implemented in `core/context/`, with the Claude Code hooks as thin wrappers. `check_safety_gate` is an advisory MCP surface; only a verified pre-tool interceptor can enforce it. Scheduled jobs (`com.dex.meeting-intel` and the other launchd promises) are already **Tier 1 Core** and do not need a hook. Three-bucket inventory: `docs/architecture/HOOK-INVENTORY.md`. The observation/health-checker scripts are **untracked local cruft, not product** — treat them as absent when reasoning about what a user's install does.
 
 ## 10. Skills — SHIPPED (74 counted by generator)
 
 **What they are.** `/command` workflows in `.claude/skills/`. **Full list + descriptions + trigger analysis: `docs/architecture/INVENTORY.md` § "Skills".** The **discoverability overhaul landed** (v1.69–v1.70): 49 descriptions rewritten with explicit trigger phrases (#184), a `/skill-score` quality gate for new skills (#183), and `create-skill` v2 with collision-check, origin-aware, score-gated authoring (#192). The generator's discoverability-risk count fell from **53 to 3** (the three remaining are Anthropic-bundled artifact/theme skills, not Dex workflows). Role-specific optional skill packs live in `.claude/skills/_available/`, gated by the capability registry (`core/capabilities.py`, `/manage-capabilities`), and are adopted through the lifecycle catalog.
 
-**Governing principle.** "Hard on Core, gentle on user skills": Core-shipped skills get held to the trigger/quality bar and can be consolidated/rewritten; user-authored skills (the `-custom` suffix convention from `create-skill`, and the `.claude/skills-custom/` vault-class dir) are protected from updates and left alone. `create-skill` auto-appends `-custom` so user skills are never overwritten.
+**Governing principle.** "Hard on Core, gentle on user skills": Core-shipped skills get held to the trigger/quality bar and can be consolidated/rewritten; user-authored skills live in the `.claude/skills-custom/` vault-class directory and are protected from updates and left alone. `create-skill` writes them there. A `-custom` folder name is only for a user copy whose bare name would collide with a shipped skill, and for the keep-both sidecar under `.claude/skills/`.
 
 **How it connects.** Skills call MCP tools by name (see INVENTORY connectedness). Some skills (`diff-adopt`) write CLAUDE.md/hooks directly — see §7 blast-radius note. Skill payloads that ship as catalog items flow through the lifecycle safe-door (§1/§4).
 

@@ -29,6 +29,12 @@ Sign-in is compulsory, but DexDiff beta membership is NOT (Dave, 2026-08-10): an
 signed-in Heydex account may link a terminal and file feedback. The DexDiff private
 beta continues to gate publishing, love letters, and diff/profile reads only.
 
+The Dex-side client (`.claude/skills/feedback/scripts/feedback_client.py`) must treat
+a linked Heydex session (`sessionToken` in `~/.dex/heydex-auth.json`) as sufficient
+to send. Missing DexDiff beta membership is not a client-side send refusal. If the
+hosted API still rejects a linked non-beta session, that is a heydex-web blocker,
+not a Dex client gate. Tickets still land on the private DexDiff desk.
+
 ## HTTP endpoints (all also answer OPTIONS for CORS)
 
 ### POST /api/feedback/report
@@ -99,12 +105,61 @@ Only the ticket's owner may answer. Response `200`: `{ "ok": true }`.
 
 ## Founder / triage access
 
-No public HTTP surface. Internal Convex functions invoked with the deploy key
-(`npx convex run`), which is how Dave-side agents authenticate as owner:
+Internal Convex functions invoked with the deploy key (`npx convex run`), which is
+how Dave-side agents authenticate as owner:
 
 - `feedback:listNew` — reports not yet triaged (plus fingerprint-match hints).
+  Returns reporter emails, so it has no HTTP surface.
 - `feedback:setStatus { ticket, status, comment?, fixedInVersion? }`
 - `feedback:askQuestion { ticket, question }` — sets `needs_info`.
+
+### Viktor triage API (private HTTP, token-gated)
+
+Added 2026-11-30 so Dave's assistant Viktor can read and triage reports without the
+deploy key. Lives on the production backend only
+(`https://gallant-reindeer-229.eu-west-1.convex.site`); source is heydex-website
+`convex/lib/viktorFeedback.js`, wired in `convex/http.ts`.
+
+**Auth.** Every route requires `Authorization: Bearer <token>`, compared in constant
+time against the prod env var `VIKTOR_FEEDBACK_TOKEN` (`vkt_`-prefixed, ≥32 random
+bytes). Missing, wrong or unset token → `401 {"error":"unauthorized"}`, nothing else.
+The token check runs before any body is read. All routes also answer `OPTIONS`.
+Responses are `Cache-Control: no-store`.
+
+**Privacy.** Reports never include `userId`. Each carries `reporterId` instead: the
+first 128 bits of HMAC-SHA256(`VIKTOR_REPORTER_SALT`, userId), hex — stable, so
+duplicate reporters can be counted, but not reversible to an account. Output fields are
+an explicit allowlist of the table columns (below) minus `userId`, so a new column does
+not appear here until it is added on purpose. No reporter email or handle is exposed.
+
+**Routes.**
+
+- `GET /api/viktor/feedback?status=&triaged=&since=<ms>&limit=<1..500>` — newest
+  first (by `createdAt`). All params optional; `status` is one of the status enum,
+  `triaged` is `true|false`, `since` is epoch ms, `limit` defaults to 100. Unknown or
+  repeated params → 400. Response:
+  `{ count, reports: [Report], fingerprintCounts: { <fingerprint>: <n> } }`.
+- `GET /api/viktor/feedback?ticket=DEX-123` — `{ report: Report }`, 404 if not found.
+  `ticket` must be the only param.
+- `POST /api/viktor/feedback/status` `{ ticket, status, comment?, fixedInVersion? }` →
+  `feedback:setStatus`. `status` must be one of the enum. 200 `{ ok, ticket, status }`;
+  404 unknown ticket.
+- `POST /api/viktor/feedback/question` `{ ticket, question }` → `feedback:askQuestion`
+  (sets `needs_info`). 200 `{ ok, ticket, status: "needs_info" }`; 404 unknown ticket.
+
+POST bodies are capped at 32 KB and unknown fields are rejected with 400
+(`{"error":"invalid_request","code":"INVALID_REQUEST"}`), matching the other feedback
+routes. `comment` and `question` cap at 4000 chars, `fixedInVersion` at 64.
+
+`Report` = `ticket, source, clientFeedbackId, schemaVersion, clientCapturedAt,
+dexVersion, feature, summary, errorTrace, machineState, investigation, userNote,
+soloPayload, reviewMode, fingerprint, status, statusChangedAt, comment, fixedInVersion,
+question, answers[], triaged, createdAt` (absent optionals are `null`), plus
+`reporterId` and `fingerprintCount` (all reports sharing the fingerprint, capped at
+1000).
+
+Operating rule (Dave, 2026-11-30): Viktor changes a ticket's status or sends a reporter
+a question only after Dave has approved that specific change.
 
 Every new report is expected to become (or attach to) a Mission Control Build Card at
 triage time; matching `fingerprint` values attach to the same card and increment its

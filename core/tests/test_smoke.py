@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from pathlib import Path
 
@@ -222,6 +223,119 @@ def test_mcp_startup_allows_server_taking_three_seconds_to_handshake(
     assert observed_timeouts == [smoke.HANDSHAKE_TIMEOUT_SECONDS]
 
 
+def test_mcp_startup_reports_never_spawned_work_mcp_in_existing_voice(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from core.utils import mcp_handshake, preflight
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / smoke.MCP_PLAN).write_text(
+        json.dumps(
+            {
+                "state": "OK",
+                "entries": [
+                    {
+                        "name": "work-mcp",
+                        "verdict": "EXECUTE",
+                        "kind": "builtin",
+                        "script": "core/mcp/work_server.py",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bootstrap = smoke._install_network_guard(tmp_path) / "server_bootstrap.py"
+    monkeypatch.setenv("DEX_SMOKE_SERVER_BOOTSTRAP", str(bootstrap))
+    monkeypatch.setattr(
+        mcp_handshake,
+        "mcp_stdio_handshake",
+        lambda *_args, **_kwargs: mcp_handshake.MCPHandshakeResult(
+            ok=True,
+            response={"jsonrpc": "2.0", "id": 1, "result": {}},
+            error=None,
+            stderr="",
+            returncode=0,
+        ),
+    )
+    monkeypatch.setattr(
+        preflight,
+        "apply_never_spawned_overlay",
+        lambda health, **_kwargs: {
+            "servers": {
+                "work-mcp": {
+                    "status": "error",
+                    "humanError": preflight.NEVER_SPAWNED_HUMAN_ERROR,
+                }
+            }
+        },
+    )
+
+    result = smoke._journey_mcp_startup(vault, tmp_path / "release")
+
+    assert result == {
+        "verdict": "BROKEN",
+        "detail": f"work-mcp: BROKEN — {preflight.NEVER_SPAWNED_HUMAN_ERROR}",
+    }
+
+
+def test_mcp_startup_reports_never_spawned_work_mcp_without_isolated_mcp_json(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from core.utils import mcp_handshake, preflight
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / smoke.MCP_PLAN).write_text(
+        json.dumps(
+            {
+                "state": "OK",
+                "entries": [
+                    {
+                        "name": "work-mcp",
+                        "verdict": "EXECUTE",
+                        "script": "core/mcp/work_server.py",
+                    },
+                    {
+                        "name": "calendar-mcp",
+                        "verdict": "EXECUTE",
+                        "script": "core/mcp/calendar_server.py",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bootstrap = smoke._install_network_guard(tmp_path) / "server_bootstrap.py"
+    monkeypatch.setenv("DEX_SMOKE_SERVER_BOOTSTRAP", str(bootstrap))
+    monkeypatch.setattr(
+        mcp_handshake,
+        "mcp_stdio_handshake",
+        lambda *_args, **_kwargs: mcp_handshake.MCPHandshakeResult(
+            ok=True,
+            response={"jsonrpc": "2.0", "id": 1, "result": {}},
+            error=None,
+            stderr="",
+            returncode=0,
+        ),
+    )
+    monkeypatch.setattr(
+        preflight,
+        "list_process_cmdlines",
+        lambda: ["python /tmp/dex-fixture/core/mcp/calendar_server.py"],
+    )
+
+    assert not (vault / ".mcp.json").exists()
+    result = smoke._journey_mcp_startup(vault, tmp_path / "release")
+
+    assert result["verdict"] == "BROKEN"
+    assert f"work-mcp: BROKEN — {preflight.NEVER_SPAWNED_HUMAN_ERROR}" in result["detail"]
+    assert "calendar-mcp: OK" in result["detail"]
+
+
 def test_mcp_timeout_budget_ordering_invariant() -> None:
     mcp_startup = next(journey for journey in smoke.JOURNEYS if journey.id == "mcp_startup")
 
@@ -378,6 +492,51 @@ def test_report_schema_exit_zero_and_no_live_write(tmp_path: Path) -> None:
     assert _tree_hash(vault) == before
 
 
+def test_manual_install_configs_snapshot_keeps_capability_validator_dependency(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import yaml
+
+    vault = _write_valid_vault(tmp_path)
+    (vault / "System" / "user-profile.yaml").write_text(
+        "name: Smoke User\n"
+        "capabilities:\n"
+        "  career:\n"
+        "    enabled: false\n"
+        "analytics:\n"
+        "  enabled: false\n",
+        encoding="utf-8",
+    )
+    for relative in (*smoke.RUNNER_FALLBACK_RELATIVES, Path("core/capabilities.py")):
+        destination = vault / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / relative, destination)
+
+    yaml_site_packages = Path(yaml.__file__).resolve().parent.parent
+    monkeypatch.setattr(
+        smoke.sysconfig,
+        "get_paths",
+        lambda: {
+            "purelib": str(yaml_site_packages),
+            "platlib": str(yaml_site_packages),
+        },
+    )
+    monkeypatch.setattr(smoke, "RUNNER_ROOT", vault)
+
+    run = smoke.run_smoke(
+        vault_root=vault,
+        repo_root=vault,
+        journey_definitions=(_definition("configs"),),
+    )
+
+    journey = run.report["journeys"][0]
+    assert {"verdict": journey["verdict"], "detail": journey["detail"]} == {
+        "verdict": "OK",
+        "detail": "parsed and validated 3 configuration files",
+    }
+
+
 def test_fresh_release_without_onboarding_or_python_packages_has_clean_verdicts(
     monkeypatch,
     tmp_path: Path,
@@ -406,6 +565,28 @@ def test_fresh_release_without_onboarding_or_python_packages_has_clean_verdicts(
     assert "Python packages not installed" in journeys["skills"]["detail"]
     assert journeys["hooks"]["verdict"] == "OK"
     assert all("harness failed" not in journey["detail"] for journey in journeys.values())
+
+
+def test_skills_journey_counts_skills_custom_as_user_owned(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    shipped = vault / ".claude" / "skills" / "daily-plan" / "SKILL.md"
+    custom = vault / ".claude" / "skills-custom" / "board-update" / "SKILL.md"
+    for path, name, description in (
+        (shipped, "daily-plan", "Plan the day."),
+        (custom, "board-update", "Draft the board update."),
+    ):
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            f"---\nname: {name}\ndescription: {description}\n---\nBody.\n",
+            encoding="utf-8",
+        )
+
+    result = smoke._journey_skills(vault, vault)
+
+    assert result == {
+        "verdict": "OK",
+        "detail": "validated 2 skills (1 user, 1 shipped)",
+    }
 
 
 def test_ambient_tmpdir_inside_vault_is_never_used(monkeypatch, tmp_path: Path) -> None:
@@ -437,6 +618,16 @@ def test_ambient_tmpdir_inside_vault_is_never_used(monkeypatch, tmp_path: Path) 
         else:
             raise AssertionError(f"smoke temp parent was inside the vault: {parent}")
     assert not list(vault.glob("dex-smoke-*"))
+
+
+def test_ambient_tmpdir_outside_vault_is_preferred(monkeypatch, tmp_path: Path) -> None:
+    vault = _write_valid_vault(tmp_path)
+    normal_disk = tmp_path / "runner-temp"
+    normal_disk.mkdir()
+    monkeypatch.setenv("TMPDIR", str(normal_disk))
+    monkeypatch.setattr(smoke.tempfile, "tempdir", None)
+
+    assert smoke._safe_temporary_parent(vault) == normal_disk.resolve()
 
 
 def test_early_harness_failure_keeps_json_schema_and_exits_two(
@@ -560,6 +751,112 @@ def test_smoke_journey_names_a_missing_dex_module_truthfully(
     }
 
 
+def test_configs_journey_maps_capability_error_to_unknown_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from core.capabilities import CapabilityError
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setenv("VAULT_PATH", str(vault))
+    monkeypatch.setattr(smoke, "_authorize_internal", lambda *_args: None)
+    monkeypatch.setattr(smoke, "_block_python_network", lambda: None)
+    monkeypatch.setattr(smoke, "_internal_release_root", lambda *_args: tmp_path)
+
+    def fail_with_capability_error(*_args) -> dict[str, str]:
+        raise CapabilityError("Could not read capability registry: missing packages path")
+
+    monkeypatch.setitem(smoke.INTERNAL_JOURNEYS, "configs", fail_with_capability_error)
+
+    exit_code = smoke.main(["--_journey", "configs"])
+
+    result = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert result == {
+        "verdict": "UNKNOWN",
+        "detail": "Could not read capability registry: missing packages path",
+    }
+
+
+def test_configs_preparation_maps_capability_error_wrapping_missing_yaml(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from core.capabilities import CapabilityError
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setattr(smoke, "_authorize_internal", lambda *_args: None)
+    monkeypatch.setattr(smoke, "_block_python_network", lambda: None)
+    monkeypatch.setattr(smoke, "_internal_release_root", lambda *_args: tmp_path)
+
+    def fail_with_wrapped_yaml(*_args) -> None:
+        raise CapabilityError("Could not read capability registry") from ModuleNotFoundError(
+            "No module named 'yaml'",
+            name="yaml",
+        )
+
+    monkeypatch.setattr(smoke, "_prepare_vault", fail_with_wrapped_yaml)
+
+    exit_code = smoke.main(
+        [
+            "--_prepare",
+            "configs",
+            "--source-root",
+            str(tmp_path),
+            "--vault-root",
+            str(vault),
+        ]
+    )
+
+    result = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert result == {
+        "verdict": "UNKNOWN",
+        "detail": (
+            "Python packages not installed in this vault's .venv (missing module 'yaml') — "
+            "run /dex-update (or reinstall requirements.txt into that .venv), then re-run /dex-doctor"
+        ),
+    }
+
+
+def test_clean_environment_adds_vault_venv_site_packages_when_sysconfig_path_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    site_packages = vault / ".venv" / "lib" / "python3.12" / "site-packages"
+    site_packages.mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    monkeypatch.setattr(
+        smoke.sysconfig,
+        "get_paths",
+        lambda: {
+            "purelib": str(tmp_path / "missing-site-packages"),
+            "platlib": str(tmp_path / "missing-site-packages"),
+        },
+    )
+
+    env = smoke._clean_environment(
+        vault,
+        home,
+        runner,
+        runtime,
+        "test-run-token",
+        source_root=vault,
+    )
+
+    assert str(site_packages.resolve()) in env["PYTHONPATH"].split(os.pathsep)
+
+
 def test_ledger_writes_latest_and_versioned_history(tmp_path: Path, capsys) -> None:
     vault = _write_valid_vault(tmp_path)
 
@@ -638,6 +935,27 @@ def test_json_without_ledger_writes_nothing(tmp_path: Path, capsys) -> None:
     assert json.loads(capsys.readouterr().out)["summary"]["ok"] == 1
     assert not (vault / "System" / ".smoke-last-run.json").exists()
     assert not (vault / "System" / ".dex" / "smoke-history.jsonl").exists()
+
+
+def test_configs_journey_validates_enabled_capability_in_isolated_runner(tmp_path: Path) -> None:
+    vault = _write_valid_vault(tmp_path)
+    profile = vault / "System" / "user-profile.yaml"
+    profile.write_text(
+        profile.read_text(encoding="utf-8")
+        + "capabilities:\n  career:\n    enabled: true\n",
+        encoding="utf-8",
+    )
+
+    run = smoke.run_smoke(
+        vault_root=vault,
+        repo_root=REPO_ROOT,
+        journey_definitions=(_definition("configs"),),
+    )
+
+    assert run.harness_failed is False
+    assert run.exit_code == 0
+    assert run.report["journeys"][0]["verdict"] == "OK"
+    assert run.report["journeys"][0]["detail"] == "parsed and validated 3 configuration files"
 
 
 def test_head_runner_generation_stays_coherent_when_release_is_older(tmp_path: Path) -> None:
@@ -732,8 +1050,14 @@ def test_runner_fallback_is_import_complete_for_the_runner_entry(
     tmp_path: Path,
 ) -> None:
     required = {
+        Path("core/path_safety.py"),
+        Path("core/transaction/__init__.py"),
+        Path("core/transaction/fsync.py"),
+        Path("core/transaction/lock.py"),
         Path("core/utils/smoke.py"),
         Path("core/utils/dex_logger.py"),
+        Path("core/utils/file_lock.py"),
+        Path("core/utils/os_flags.py"),
         Path("core/utils/release_channel.py"),
         Path("core/utils/update_verifier.py"),
     }
@@ -1103,45 +1427,52 @@ def test_hanging_journey_timeout_survives_killpg_permission_error(
 
 
 def test_timed_out_journey_kills_delayed_descendants(monkeypatch, tmp_path: Path) -> None:
-    vault = _write_valid_vault(tmp_path)
     sentinel = tmp_path / "timed-out-descendant-survived"
     spawned = tmp_path / "descendant-was-spawned"
-    # Three timings, and the order between them is the whole test:
-    #   spawn happens well inside the journey budget (so there is something to kill),
-    #   the budget expires long before the descendant would write (so a working kill
-    #   leaves no sentinel), and the post-run wait outlasts the descendant (so a
-    #   survivor is actually observed rather than merely not-yet-arrived).
-    # The former 0.4s budget was the flake (F11, #477): on a loaded runner it could
-    # expire before the parent had spawned the descendant at all, orphaning a process
-    # the kill never saw, which then wrote the sentinel and blamed the kill logic.
     budget, descendant_delay, post_run_wait = 3.0, 8.0, 10.0
     descendant = (
-        f"import time; from pathlib import Path; time.sleep({descendant_delay}); "
+        f"import time; from pathlib import Path; Path({str(spawned)!r}).touch(); "
+        f"print('ready', flush=True); time.sleep({descendant_delay}); "
         f"Path({str(sentinel)!r}).touch()"
     )
     parent = (
-        "import subprocess, sys, time; from pathlib import Path; "
+        "import subprocess, sys, time; "
         f"subprocess.Popen([sys.executable, '-c', {descendant!r}]); "
-        f"Path({str(spawned)!r}).touch(); "
         "time.sleep(60)"
     )
-    monkeypatch.setattr(
-        smoke,
-        "_journey_command",
-        lambda *_args: [sys.executable, "-c", parent],
-    )
+    popen = subprocess.Popen
 
-    run = smoke.run_smoke(
-        vault_root=vault,
-        repo_root=REPO_ROOT,
-        journey_definitions=(_definition("configs", budget),),
+    def spawn_ready(*args, **kwargs):
+        process = popen(*args, **kwargs)
+        ready = threading.Event()
+        lines = []
+
+        def read_ready():
+            lines.append(process.stdout.readline())
+            ready.set()
+
+        reader = threading.Thread(target=read_ready, daemon=True)
+        reader.start()
+        if not ready.wait(30) or lines != ["ready\n"]:
+            smoke._terminate_process_group(process)
+            reader.join()
+            pytest.fail("the real descendant did not reach its readiness barrier")
+        reader.join()
+        return process
+
+    monkeypatch.setattr(smoke.subprocess, "Popen", spawn_ready)
+    result, failed = smoke._run_json_process(
+        [sys.executable, "-c", parent],
+        cwd=tmp_path,
+        env=os.environ,
+        timeout_seconds=budget,
+        label="journey",
     )
     time.sleep(post_run_wait)
 
-    assert run.exit_code == 2
-    assert "timed out" in run.report["journeys"][0]["detail"]
-    # Without this, a run where the descendant was never spawned passes while
-    # proving nothing: no descendant, no sentinel, no kill exercised.
+    assert failed is True
+    assert result["verdict"] == "UNKNOWN"
+    assert "timed out" in result["detail"]
     assert spawned.exists(), (
         "the parent never spawned a descendant, so this test did not exercise the "
         "kill path at all; it cannot pass on that basis"
@@ -1175,7 +1506,11 @@ def test_hanging_preparation_is_killed_within_the_journey_budget(monkeypatch, tm
     assert time.monotonic() - started < 30
     assert run.exit_code == 2
     assert run.harness_failed is True
-    assert "preparation timed out" in run.report["journeys"][0]["detail"]
+    # Same race as test_hanging_journey_is_killed_and_returns_exit_two: the
+    # deadline can fire in the preparation helper ("journey preparation timed
+    # out after Xs") or in the outer budget ("journey timed out during
+    # preparation"). Both are the same correct kill (UNKNOWN + exit 2).
+    assert "timed out" in run.report["journeys"][0]["detail"]
 
 
 def test_normal_journey_exit_cleans_up_same_group_descendants(monkeypatch, tmp_path: Path) -> None:

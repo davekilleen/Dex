@@ -7,6 +7,1143 @@ All notable changes to Dex will be documented in this file.
 
 ---
 
+## Unreleased
+
+### Apple Mail stays off until you choose local search
+
+Mail search could appear empty when its local index was missing or unusable.
+
+**What this fixes for you:**
+
+* **Apple Mail is optional.** A legacy Mail server registration or a Mac permission does not turn it on in Dex. Choose the local feature explicitly with `/apple-mail-setup`.
+* **Mail context is honest.** When enabled, Doctor and your plans and reviews refuse missing, stale or unusable search indexes instead of treating them as no matching mail. The focused check does not run a whole-system scan.
+* **Turning Mail off preserves your data.** Ask Dex to disable the local feature and stop the registered watcher; your index and messages stay on your Mac.
+
+### Doctor reports real problems instead of old alarms
+
+Doctor could report unchecked servers after an update, keep undated errors around forever, and show confusing numbers when a background job failed.
+
+**What this fixes for you:**
+
+* **Your local Python MCP servers are checked.** Doctor checks additional servers in Dex's MCP folder, and refreshes its cached checks after an update.
+* **Errors without a usable date count as history.** They no longer make an otherwise healthy checkup look broken.
+* **Background job failures show the real exit code or signal.** An exit code of 1 is no longer reported as status 256.
+
+### Claude can't copy, download or write into your private or system folders
+
+Claude could already be stopped from making folders in places like your SSH keys or system files, but a copy, move, download or `>` into those same places wasn't checked.
+
+**What this fixes for you:**
+
+* **Private and system folders are protected from every simple write.** Copying, moving, downloading or writing into places like your SSH keys, cloud passwords, settings files or system folders is refused, the same way making a folder there already was.
+* **Ordinary folders still work.** Copying a file to Documents, a project folder next to Dex, or the scratch folder works as before.
+* **Cloud folders and external drives work.** Writing into your Google Drive, Dropbox, OneDrive or iCloud Drive folder, or onto a USB or external drive, is allowed. The rest of your Mac's Library and system areas stay blocked.
+* **Folder names with spaces work in Google Drive.** Claude can make a folder such as `My Drive/New Folder` in your Google Drive when the name is quoted.
+* **Commands Dex can't read are stopped, not guessed.** If a command writes somewhere Dex can't work out (a loop, a variable, a wrapped command such as `sudo`, or an installer piped into a shell), Claude is asked to use a plain command instead.
+
+### Turning on Obsidian no longer fails on the settings step
+
+The last optional step of `/dex-obsidian-setup` told people to run a command that always failed, so the recommended Obsidian settings were never written.
+
+**What this fixes for you:**
+
+* **The documented command now works from your notes folder.** Follow step 5 as written and Dex writes the Obsidian settings. You do not need a workaround.
+* **The previous one-liner works too.** If you already copied the old command, that also generates the settings now.
+
+### Person links in your relationship list now open the real person page
+
+Dex was writing those links with a space in the name, but person pages use an underscore, so clicking one in Obsidian opened a new empty note instead of the page Dex already had.
+
+**What this fixes for you:**
+
+* **A relationship to Jane Doe opens Jane's real page.** The link now matches the person page file, so you land on the note Dex already keeps for them.
+* **Existing broken links are repaired.** The next meeting sync, or a maintenance pass, rewrites Dex-owned relationship links. Notes you wrote yourself are left alone.
+
+### Related tasks on a meeting note are only the ones that actually link to that note
+
+A meeting named something short, like a first name, was listing unrelated tasks just because the same word showed up in the task.
+
+**What this fixes for you:**
+
+* **A meeting named Alex does not inherit every task that says Alex.** The Related tasks table only lists work that links to that note, not every task that happens to use the same word.
+* **Real links still show up.** A link to the note, a file path, or a Source line pointing at it still puts the task on the list.
+
+---
+## [1.97.37] — Calendar and Reminders can ask on your Mac even when you are in VS Code (2026-11-23)
+
+Inside VS Code or the Claude app, the Mac often never asked for Calendar or Reminders permission, so those features looked broken or simply vanished.
+
+**What this fixes for you:**
+
+* **A small Dex Helper app asks for Calendar and Reminders in its own name.** Dex opens that app so the Mac can show the permission ask even when you are in VS Code or the Claude app.
+* **If that app is not on your Mac yet, Dex says so and stops.** Calendar and Reminders stay unavailable until you install Dex Helper (run `/calendar-setup` or `/dex-update`). Dex does not try a hidden workaround, and granting the editor or Terminal is not enough.
+* **Rebuilding a local helper means you grant again.** People using Dex get the signed copy from a Dex update. Making and publishing that signed copy is a separate step on the Mac that holds it — this change does not send that copy out by itself.
+
+Thanks to Arthur Mandl and Michelle Wright for reporting this.
+
+## [1.97.36] — Make folders next to Dex, commitments show your open action items, Related tasks stays on project pages, updates no longer dead-end, and Project chat notes are not corrections (2026-11-23)
+
+### You can make a new folder next to Dex, not only inside it
+
+Claude would copy a file into a project folder outside Dex — iCloud, a shared drive, another working folder — but refused to create that folder, so you had to make it by hand.
+
+**What this fixes for you:**
+
+* **A new folder next to Dex is allowed.** If you keep a project outside your Dex folder, Claude can create the folder it needs instead of stopping with a safety message.
+* **System and private folders stay blocked.** Your home folder itself, system files, and private computer folders are still refused. Claude can only create a folder outside Dex with a straightforward mkdir and a simple path — not a roundabout command. Anything else is refused the same way it was before.
+* **Dex still will not invent a brand-new folder at the top of your notes.** That rule did not change.
+
+Thanks to Jim McDermott for reporting this.
+
+### Commitments due shows the jobs you still owe
+
+After a stretch of meetings, "commitments due" was filling up with quoted lines, transcript scraps, three-word fragments, finished work, and the same promise listed twice. It almost never showed the actual open action items from those notes.
+
+**What this fixes for you:**
+
+* **You see the jobs you still owe.** Dex reads the Action Items section of recent meeting notes and lists only the ones you have not ticked off yet.
+* **Finished work stays off the list.** Ticked items and items already marked done are left out.
+* **Quoted lines and the transcript are not jobs.** A line that is just a quote, or something said in the transcript, no longer shows up as a commitment.
+* **The same promise is listed once.** If two notes repeat the same open item, you see it once.
+* **Work you asked someone else to do is listed separately.** Those items sit under waiting on others, with the person's name.
+
+Thanks to Ben Freeman for reporting this.
+
+### Related tasks only go on real project pages
+
+Saying yes to the related-tasks list was adding an empty "Related Tasks" block to every note in a project folder — decision logs, walkthroughs, READMEs, interview notes — not just the actual project page. Turning the list off left those blocks behind.
+
+**What this fixes for you:**
+
+* **Only real project pages get a related-tasks list.** Notes, decision logs, and drafts sitting in a project folder are left alone.
+* **An empty list is not written.** If a project has no linked tasks, the page stays as you wrote it.
+* **Pages that already got the empty block are cleaned up once.** Dex takes a dated copy first, then removes only the untouched empty list. If you added your own text under that heading, that file is left as-is.
+* **Turning the list off removes it.** The related-tasks blocks Dex added come off project pages, and leftover empty lists anywhere in the project folder come off too.
+
+Thanks to Don Mason, Michelle Wright, and Olivier Fontenelle for reporting this.
+
+### Updating no longer dead-ends on a repair you can't run
+
+On every release, a customized Dex install could be told the checkup was incomplete — hundreds of leftover developer files, plus folders Dex never meant to capture — and to wait until a repair that Doctor did not actually offer. The official proof record already checked out, so there was nowhere to go.
+
+**What this fixes for you:**
+
+* **A complete checkup is possible again.** Folders Dex is supposed to ignore, and Dex-known settings files it will not read, still show up as "not captured, by design." They no longer freeze the update.
+* **Leftover developer files get a real tidy.** Files that no release ever ships can be moved aside into a dated archive, with a list to approve first and a way to put them back. Nothing is deleted.
+* **You are never told to wait with no next step.** If the protected custom-setup path is not available, Doctor offers that tidy — or the ordinary update with its usual backup.
+
+Thanks to Don Mason for reporting this.
+
+### Messages passed along by a Claude Project are not saved as corrections
+
+Asking Dex to draft a reply in a Claude Code Project chat was being saved as if you had told Dex it got something wrong. The chat's own "don't write files" note was being filed as a lesson.
+
+**What this fixes for you:**
+
+* **A Project chat instruction is not a correction.** Dex ignores the chat's own notes and only looks at the words you typed.
+* **A real correction in that chat is still saved.** If you said Dex got it wrong, that still goes in the day's learnings.
+
+Thanks to Jim McDermott for reporting this.
+
+## [1.97.35] — Commitments due finds notes in dated folders, and setup on an Intel Mac no longer fails halfway (2026-11-17)
+
+After meetings were processed, "commitments due" could still come back empty when the notes sat in a dated folder instead of directly in the meetings folder. And a brand-new install on an Intel Mac with a very new Python could stop later with a raw error instead of a clear message.
+
+**What this fixes for you:**
+
+* **Commitments due sees meetings in dated folders.** Notes in folders like Meetings/2026-11 now show up the same way as notes sitting directly in the meetings folder.
+* **Setup on an Intel Mac gets the Python pieces it needs.** Dex uses a ready-made package on those machines instead of trying to build one from source, and prefers a Python that those packages support when a newer one is the only one on PATH.
+* **If those Python pieces cannot be installed, setup stops with one clear line.** You are not left with a later error about a missing helper.
+
+Thanks to Ben Freeman for reporting the empty commitments list.
+
+## [1.97.34] — Custom skills can use the scratch folder again, Obsidian settings stay yours, and finishing a task no longer closes the week (2026-11-16)
+
+### Custom skills can use the computer's scratch folder again
+
+After the late-October update, a safety check treated the computer's scratch folder as off-limits — the same way it treats your home folder and system files. A custom skill that writes a working file there was blocked, even though it never touched your notes.
+
+**What this fixes for you:**
+
+* **A custom skill can use the scratch folder again.** Drafts and working files in the computer's temp location are allowed.
+* **Your notes and system files stay protected.** Writing into Dex still has to stay inside your Dex folder. Your home folder and system files stay blocked.
+
+Obsidian settings were being overwritten, a project-page list was eating the next heading, finishing one task could tick the wrong work and close the week's priority, the morning plan was stuffing the idea backlog, pasted skill text was saved as a "correction," moved meetings looked missed, setup never said to start a new chat, and a certificate error always sounded like a workplace network.
+
+**What this fixes for you:**
+
+* **Your Obsidian settings stay yours.** An update or Obsidian setup no longer wipes the look, shortcuts, or layout you already chose. Dex keeps what you have, fills in only what is missing, and saves a dated copy first.
+* **Project pages keep the rest of the page.** The related-tasks list no longer glues itself onto the next heading or deletes the section after it. Pages already damaged get that heading put back on its own line. Body text that was already deleted cannot be invented, but the wipe stops.
+* **Finishing a task does not close the week's priority.** You mark the week's priority done yourself. A finished task still ticks on the task list.
+* **Two jobs on one line no longer tick the wrong one.** If a line carries more than one task marker, Dex leaves it alone rather than completing the other job.
+* **The idea backlog only records what you just said.** Dex no longer harvests older chat or the morning plan into the improvements list.
+* **Pasted skill text is not a correction.** A scheduled run that loads a skill's instructions is no longer saved as you telling Dex it got something wrong.
+* **Moved or cancelled meetings are not "missed."** The daily review checks the date, skips cancelled events, and lists a moved meeting as rescheduled.
+* **Setup ends by asking you to start a new chat.** That is what loads the tools. Creating tasks, goals, or weekly priorities in the same setup chat will fail until you do.
+* **A certificate problem names the real cause.** If this computer's certificates are out of date, Dex says so. It only mentions a workplace network inspecting traffic when this computer is set up to send web traffic through another machine.
+
+Thanks to testers who reported these.
+
+## [1.97.33] — One bad file can no longer stop your vault backup, and Dex tells you if backups stop (2026-10-29)
+
+A tester's automatic backup failed for two days because one file was already marked for deletion — and Dex said nothing. He had to notice the missing copies himself.
+
+**What this fixes for you:**
+
+* **One problem file no longer blocks the rest.** If a note is missing, already deleted, or cannot be read, Dex skips that file, records which one and why, and still saves everything else.
+* **Dex tells you when backups stop.** The next time you open Dex, you see a clear warning if the last successful backup is more than two days old, or if the last run failed. The ordinary checkup shows the same problem and the recorded error — you do not have to ask for an extra scan.
+
+Thanks to Olivier Fontenelle for reporting this.
+
+## [1.97.32] — Lessons keep their own names, project pages show their tasks, and urgent tasks appear when a session starts (2026-10-28)
+
+Every correction was being saved under the same heading, so Dex treated unrelated notes as one idea.
+
+**What this fixes for you:**
+
+* **Each lesson keeps its own name.** Dex now names a learning from what you actually said, not a generic "Correction" label.
+* **Unrelated lessons stay separate.** Dex only groups notes that are really about the same thing. Sharing a heading is not enough.
+* **Older notes are cleaned up in the background.** Existing generic headings are renamed from their content, and notes that were wrongly piled together are split apart. Nothing is deleted, and you do not have to do anything.
+
+### Project pages now show the tasks that belong to them
+
+You could already see related work on a person page or a meeting note. A project page still sent you hunting through the main task list — or worse, looking at a task that merely mentioned the same word.
+
+**What this fixes for you:**
+
+* **Open work sits on the project page.** Near the top of each project you see the tasks that are actually linked to it, with open ones first.
+* **A few recently finished ones sit underneath.** Enough to see momentum, without turning the page into a graveyard of old ticks.
+* **Only a real link counts.** A task has to name that project on purpose. Sharing a word with the project name is not enough.
+* **You still tick the task in the main list.** The project page points at the real task. It does not make a second checkbox that can drift out of date.
+* **It keeps itself current.** Adding or finishing a linked task updates the page. Once a day, Dex also catches edits you made by hand.
+* **Existing vaults are asked once.** New installs have this on. If you already use Dex, you get one short question before any project page changes.
+
+When you started a session, Dex's list of urgent tasks was usually empty. It only noticed a task as urgent if the word "P0", "urgent", "today" or "overdue" sat in the task's own title, but Dex itself records priority and due dates on the line underneath, or files the task under the P0 heading.
+
+**What this fixes for you:**
+
+* **Your P0 tasks show up when a session starts.** A task marked P0 on its details line, or sitting under the P0 heading in your task list, now appears in the urgent list.
+* **Tasks due today or overdue show up too.** A task whose due date is today or already past is listed, whatever its priority.
+* **Older tasks still work.** A task with no priority recorded is still picked up when its title says it is urgent or due today.
+
+## [1.97.31] — Filing stays in your folders, Reminders explains VS Code, update records stay current, more people pages get meetings, Mail search sees new email, removed skills stay removed, ordinary messages stop counting as corrections, and weekly priorities show their progress (2026-10-26)
+
+A filing helper kept making new folders at the top of Dex instead of using the Archives and Resources folders that were already there.
+
+**What this fixes for you:**
+
+* **New top-level folders are stopped.** If something tries to create a folder next to Inbox and Projects, Dex blocks it and points to the real Archives and Resources folders.
+* **Automations can ask where those folders are.** There is a lookup that returns the actual Archives and Resources paths, including when you have moved them.
+
+Inside VS Code, asking Dex to use Apple Reminders never brought up the Mac permission ask, so the feature looked broken or simply vanished.
+
+**What this fixes for you:**
+
+* **Dex says when Reminders can't be switched on.** If you are in VS Code, Dex now tells you the Mac will not show the Reminders permission ask there, and that you can use the Claude app or Terminal for Reminders instead.
+* **Nothing is treated as a silent failure.** You get a clear line, not a confusing error or a quiet skip.
+
+After an update, a saved proof of Dex's own files could still name the old version. The health check then said that record could not be trusted, which sounded like something was broken.
+
+**What this fixes for you:**
+
+* **Dex says the proof just needs refreshing.** After an update, if that record still names the previous version, the update check and the health check say so in plain words and give the one command to run. They no longer call it untrusted.
+* **Nothing refreshes itself.** Dex still waits for you to run that command. An update does not rewrite the proof on its own.
+
+People pages that said they were internal or external in the header — instead of saying they were a person — were skipped when meetings were processed. The meeting note landed, that person's page never showed it, and some older meeting links on those pages pointed at the wrong place.
+
+**What this fixes for you:**
+
+* **Those people pages get the meeting.** Dex now reads an internal or external header as a person page, so the meeting is added to the page you already have.
+* **If a page still cannot be used, you see which one.** Dex names the file in a warning instead of quietly leaving it out.
+* **Older meeting links open the right note.** Links that walked up the wrong number of folders now point at the meeting in your inbox.
+
+Mail search could look fine when you opened Dex, then miss emails that arrived later. The Mail helper only refreshed its copy at start-up, so anything newer stayed invisible until you restarted.
+
+**What this fixes for you:**
+
+* **Mail search stays current while Dex is open.** New setup now turns on live updates, so new mail is searchable without restarting.
+* **If you set this up earlier, checkup names the one change.** `/dex-doctor` notices the older setup and tells you exactly what to change so the copy stops going stale.
+
+After an update, folders for skills you had already removed could come back empty. The checkup then treated those empty folders as broken skills.
+
+**What this fixes for you:**
+
+* **An update no longer leaves empty skill folders behind.** If the update created a folder and then had nothing to put in it, it takes that empty folder away again.
+* **Empty skill folders are not reported as broken.** The checkup ignores a skill folder that has no files in it, including one that only has empty subfolders. A folder that still has files, or a skill that is actually damaged, is still flagged.
+
+An ordinary note that happened to say "don't" or "no", a pasted log, or a question like "Is that not what we discussed?" was being written down as if you had told Dex it was wrong. Only a real correction in your own words is saved now.
+
+**What this fixes for you:**
+
+* **Everyday messages stay ordinary.** Saying "I don't have that" or "no rush" is no longer filed as a lesson. A real correction such as "no, that's not what I asked" is still saved.
+* **A paste or a quote is not a correction.** Text you pasted or quoted is ignored. A correction you typed next to it is still saved.
+* **A plain question is not a correction.** "Is that not what we talked about?" stays a question.
+
+The daily plan's week progress treated every weekly priority as not started — even ones already underway, ones written without a pillar label, and ones already tied to a quarterly goal.
+
+**What this fixes for you:**
+
+* **A priority marked in progress shows as in progress.** If you wrote that you had started a weekly priority, the daily plan and week progress now say in progress instead of not started.
+* **A priority without a pillar still appears.** Writing the week's items as a plain numbered list no longer hides them from the plan.
+* **A goal written next to a priority is still a link.** You no longer have to put the quarterly goal in square brackets for the week view to see it.
+* **The week view names the goal a priority belongs to.** Progress now includes that link, so the plan can show which quarterly goal each priority is serving.
+
+## [1.97.30] — Goals work after setup, older people pages get meetings, the Mac nightly check can start, Windows stops repeating lessons, and session memory says when it is off (2026-10-23)
+
+After first-time setup, the goal areas you chose could be saved in a shape quarterly goals would not accept. Creating a goal straight after setup then failed, and anyone already set up that way stayed stuck.
+
+**What this fixes for you:**
+
+* **Goals work right after setup.** The areas you name during first-time setup are saved in the shape Goals already uses, so your first quarterly goal can be created immediately.
+* **Existing setups are read without a redo.** If your focus-area file is still in the older shape, Dex reads it and you can create goals without running setup again.
+
+People pages written in Dex's earlier layout were skipped when meetings were processed. The meeting note landed, but that person's page never showed it, and nothing said so.
+
+**What this fixes for you:**
+
+* **Older people pages get the meeting.** Dex now reads the earlier people-page layout as well as the current one, so a meeting is added to the page you already have.
+* **If a page cannot be read, you see which one.** Dex names the page in a warning instead of quietly leaving it out.
+* **Readable older pages pick up the current layout** when a meeting is added, without changing the notes you wrote.
+
+The nightly health check on a Mac could still stop with a configuration error after the older-Python fix in 1.97.29. The scheduled check had no home folder, an incomplete tool path, and no log folder the Mac scheduler could write to, so it never got as far as the checkup itself.
+
+**What this fixes for you:**
+
+* **The nightly health check can start on a Mac.** It now finds your Dex Python, creates the folders it writes to before it begins, and reports a real checkup result instead of a configuration error.
+
+On a Windows computer, closing a session wrote the same lesson into that day's learnings every time, so one note kept appearing again and again.
+
+**What this fixes for you:**
+
+* **The same lesson is not saved twice.** Closing a session now notices a lesson that is already in the day's file, even when Windows has written the file its own way.
+
+Asking about earlier conversations when the Dex app was not in use came back as an empty answer, as if you simply had no memories. That made a feature you had not switched on look like a blank history.
+
+**What this fixes for you:**
+
+* **Session memory says when it is not set up.** If you have not used the Dex app yet, Dex now says session memory isn't set up and how to turn it on, instead of an empty answer.
+* **A real empty history still reads as empty.** When the Dex app is in use and nothing is stored yet, Dex still reports an empty result.
+
+Meeting notes and daily plans you had moved into the archive folder were invisible to the tools that read them.
+
+**What this fixes for you:**
+
+* **Archived meetings and daily plans are found again.** Dex's meeting and daily-plan readers now look in `07-Archives` as well as the usual places. Nothing is moved.
+
+Thanks to the users who reported these.
+
+## [1.97.29] — Calendar deletes finish, Google mail starts again, helpers load on older Python, and checkup proves large pictures (2026-10-19)
+
+Asking Dex to take an event off your calendar used to sit there for about two minutes and then give up. It was reading every event on that calendar first, so a busy calendar made the request time out, Dex called the calendar broken, and the event stayed put. Thanks to Greg for the report.
+
+**What this fixes for you:**
+
+* **Deleting an event finishes quickly.** Dex now looks only at that day, then removes the matching event. A busy calendar no longer makes this hang or time out. Titles with quotes delete the same as any other.
+* **A slow delete does not call the calendar broken.** You get a clear message, and other calendar asks still work.
+* **If nothing matches, you get a clear answer.** Dex says it could not find that title on that day.
+
+After Dex started shutting Google mail down when you close a tab, opening Dex again could leave mail, calendar, and docs silent. Dex waited half a minute for a first reply that never came. Thanks to Olivier for the report.
+
+**What this fixes for you:**
+
+* **Google mail starts with the session again.** Closing a tab still stops leftover copies. Opening Dex now gets an answer back, so Gmail, Calendar, and Docs work instead of sitting there.
+
+On the older Python that Homebrew still offers as 3.11, Dex's task, calendar, and planning helpers could fail as they started, so they showed as disconnected and those tools were unavailable. Thanks to Michelle for the report.
+
+**What this fixes for you:**
+
+* **Task, calendar, and planning helpers start on Python 3.11.** They load on every Python version Dex supports. Claude Code no longer shows them as closed just because that older Python is the one in use.
+
+After the guided repair that proves Dex's own files against the official record, checkup could still refuse to finish when one of those files was a large shipped picture. The preview said every Dex file would be proved; after saving, checkup still called the picture unproved and would not give a yes-or-no. Thanks to Jim for the report.
+
+**What this fixes for you:**
+
+* **Checkup and the proof preview agree on large shipped files.** A picture Dex ships that is bigger than a million bytes is treated as Dex's own after the repair, so checkup can finish. Files you added or changed are still not read for this check.
+
+## [1.97.28] — Update notices survive a Python upgrade, setup status answers, and the after-sync people check runs again (2026-10-11)
+
+Three things could quietly stop working depending on what else was on your computer. Dex's background helpers used whichever Python came first on your computer instead of the one Dex installs for itself, so a system Python upgrade could switch off the check for new releases. Asking Dex whether setup was finished could fail for vaults set up by the newer installer. And after a Granola sync, the check that every person in your meetings has a page could stop before looking at anyone. Thanks to Olivier and Gijs for the reports.
+
+**What this fixes for you:**
+
+* **Update notices survive a Python upgrade.** Dex's helpers now use Dex's own Python first, and fall back to the system one only when that is missing. A Homebrew upgrade no longer silently turns off "a new release is ready", and `/dex-update` uses the same Python.
+* **"Is setup finished?" answers instead of erroring.** Dex now reads the setup-finished date the newer installer writes, as well as the older format.
+* **The after-sync people check runs again.** If your vault still has an older list of Dex's folders, the check now finds its files anyway, instead of logging "Entity verification skipped after error" after every sync.
+
+## [1.97.27] — Checkup finishes after the proof repair, a calmer daily plan, Claude's memory works again, and weeks roll over cleanly (2026-10-11)
+
+After the guided repair that proves Dex's own files against the official record, checkup could still refuse to give a definite answer. Seven leftover Dex-made files — the career and quarterly-planning skills Dex copies into place, the generated path list, and the architecture inventory — kept counting as "unproved" even when they were exactly Dex's own bytes. Files you had actually edited were fine; the healthy copies Dex itself produced were not.
+
+The daily plan could say your inbox was empty when it was not, warn that you had not accepted a meeting you organised, and attach a stranger who only shared a first name. This closes those. Thanks to Justin Hayes for the mail report, and to Michelle Wright for the meeting and people reports.
+
+**What this fixes for you:**
+
+* **Checkup can reach a yes-or-no after the proof repair.** Those Dex-made files are now classified as Dex's own, so a healthy install gets a definite result. A skill or file you really changed still shows.
+* **Unread mail is counted even when Gmail tabs are off.** If your inbox is one list rather than Primary / Social / Promotions, the plan no longer says there is nothing unread. It still counts only the inbox that needs attention, not every unread message in the account.
+* **You are not told you have not accepted your own meeting.** The person who organised a meeting — including you, when you set it up — is never listed as someone who has not replied. Other invitees who have not replied still show.
+* **A similar first name is not treated as the same person.** If there is no page for the person in the meeting, Dex leaves them unmatched instead of linking Chris to Chris Kimball, or anyone else who only sounds close.
+
+Claude's own notes about how you like to work silently stopped saving inside a Dex folder, and after an update the day's lesson file filled up with ordinary words treated as corrections. This release lets Claude keep those notes again, and stops a conversation's everyday "no" or "actually" from being filed as something you said was wrong. Thanks to Olivier and Jim for the reports.
+
+**What this fixes for you:**
+
+* **Claude can remember how you like to work again.** Its own notes for this Dex folder can be saved. Dex still blocks writes to the rest of your home folder and to other projects.
+* **Everyday words are not treated as corrections.** Saying "no", "stop", or "actually," in ordinary conversation is no longer written down as a lesson. A real correction such as "no, that's not what I asked" is still saved.
+* **Closing several chats at once no longer garbles the day's lesson file.** If two sessions finish together, each lesson is written once and stays readable. Nothing already in the file is removed.
+
+Planning next week used to add this week's focus onto last week's list, then warn that you had too many. A goal tag at the end of a priority line was ignored, so a review could say nothing was aligned. A new quarter goal could show an internal label instead of the focus-area name, and start at goal 2 because of the example on a fresh page.
+
+**What this fixes for you:**
+
+* **A new week starts its own list.** Last week's priorities stay as history. The "too many" warning only counts this week.
+* **A goal tag at the end of a line counts.** A priority that ends with `[Q4-2026-goal-2]` is treated as linked to that goal, the same as the usual "Quarterly goal" line.
+* **Your first quarter goal is goal 1, with the real focus-area name.** The example on a new goals page is replaced, not counted, and the heading shows the name you chose — not an internal label.
+
+## [1.97.26] — A friendlier first install, and Dex is now MIT licensed (2026-10-08)
+
+People new to the terminal ran the install line and then did not know what to do next. The installer printed technical output, did not ask where Dex should live, and ended with commands to retype. On Windows the instructions pointed at PowerShell. This release fixes that. Dex is also now under the MIT licence.
+
+**What this fixes for you:**
+
+* **A proper welcome.** The installer says hello, explains what Dex is, and tells you that desktop and mobile apps are coming, with a link to sign up for the beta at heydex.ai/beta.
+* **You choose the folder.** Press Enter for the suggested `Dex` folder, or type another. Dex warns you if the folder syncs to iCloud or OneDrive.
+* **Missing tools are explained in plain English.** If Git, Node.js or Python is missing, Dex opens the right download page, tells you what to click, and checks again.
+* **Calm progress.** Five numbered steps, a "still working" note so it never looks frozen, and three ✓ final checks.
+* **One question at the end.** "Would you like to start Dex in Claude Code now?" Say yes and Claude Code opens in your Dex folder and setup starts by itself. Say no and you get the exact steps.
+* **If something fails, you know what to send.** The install log is saved in your Dex folder, and the screen says where to send it.
+* **Windows uses Git Bash, not PowerShell.** PowerShell now points you to Git Bash, and the default folder is `C:\Users\<you>\Dex`.
+* **Dex is MIT licensed.** You can use, change and share Dex freely, including at work.
+
+## [1.97.25] — Fresh install keeps notes in history, and checkup stays calm when Dex is ahead (2026-10-02)
+
+A brand-new Dex folder from a git clone still used the product ignore list, so your notes folders looked like they were not part of the vault until you ran an update. Checkup could also treat a copy of Dex that was newer than the last published release as if you had edited Dex's own files. Checkup and updates on a Windows PC could still trip over the machine's default text setting, look in the Mac place for Python, or empty a notes file when a save failed. Connecting Jira sounded like your morning plan would grow a ticket board it does not have. A skill you built for yourself was offered as a command Claude cannot run. A French "I'll follow up" was missed. A drafted email could be named two different ways, so a later send missed it. Turning a skill off was described with a switch Claude does not actually have. A nightly health check could also stop with a raw error when an optional room file or a Python package was missing, instead of saying the vault install was incomplete. And after meetings synced from Granola, the check that people and companies were created could skip silently on an older Dex folder whose path list did not yet name that report file. Setup could finish writing your focus areas and then say it failed. A meeting note could turn someone else's promise into your task, name a person page after an email address, or link the wrong contact. This release closes those. The brain/vault split already keeps your notes on disk and refuses to write over them; this one makes the first install and checkup match that promise.
+
+**What this fixes for you:**
+
+* **A new install keeps your notes folders in your vault history from the start.** After Dex separates its own files from yours, it now applies the same ignore rules an update already used. You do not have to run an update first for those folders to stay in history.
+* **Checkup tells you if those folders are still hidden.** If an older install never got those rules, checkup says so and points you at `/dex-update`. It does not rewrite your files itself.
+* **Checkup no longer calls a newer Dex copy "edited".** If this copy of Dex is newer than the last published release, checkup compares Dex's own files to what is in the folder now. Real edits still show. Being ahead is not a problem.
+* **Checkup can run on a Windows PC.** It now looks in the Windows Python folder, understands Windows-style file paths, and reads its own files the same way on every computer. A checkup no longer calls a healthy install broken just because the PC's default text setting is different.
+* **A failed save no longer empties your notes.** If Dex cannot write a change, the original file stays as it was. Everyday marks — a notes symbol, a tick, a name with an accent — no longer wipe a task or people file when the write does not finish.
+* **The post-update check uses the same Python as the rest of Dex.** After an update on Windows, Dex looks for the Windows Python first instead of a Mac-only command.
+* **A skill you make for yourself is asked for in plain words.** Claude does not add it to the slash menu. Dex says that now, instead of "type /that-name".
+* **Connecting Jira does not pretend your morning plan grew a sprint section.** Dex can look up tickets when you ask. Keeping Dex tasks in sync with Jira still works if you turn that on. Your daily plan, project health, meeting prep, and week review do not automatically add Jira or Confluence blocks.
+* **French "I'll get back to you" is caught the same way English is.** If the note is in another language, Dex says it cannot scan that phrasing instead of staying silent.
+* **A drafted email keeps one name.** The name Gmail gave the draft is the one used to edit or send. The name of the message itself is not treated as the draft.
+* **Turning a skill off uses Claude's own menu.** Open the skills list, highlight it, press Space until it is off. That is the same place Claude's unused-skill report points you. A made-up off-switch in settings does nothing.
+* **A missing Python install is named, not a crash.** If the checkup cannot load a required package, or an optional room file is missing, it says the vault install is incomplete and points at `/dex-update`. It no longer dies on an internal error.
+* **People from Granola meetings are still checked on older Dex folders.** After a sync, Dex writes the usual one-line people-and-companies check even when the folder's path list was generated before that report existed. The check no longer skips with no explanation.
+* **The wrong person is no longer treated as a match.** A name that is only loosely similar is left unmatched instead of being written onto someone else's page. Looking up or creating a person by email no longer attaches them to a page that merely sounds similar.
+* **An email is not used as someone's name.** If a calendar or recorder only sent an address, Dex uses the display name when it has one, or a readable name from the address, instead of creating a page titled like an inbox.
+* **@Name action items stay with that person.** A line that starts with @Sarah is listed under For Others, not turned into a task for you.
+* **A shorter name is not linked inside a longer one.** Mentions like "Sarah Chen Williams" stay plain when your page is for Sarah Chen.
+* **Setup that already succeeded is not reported as a timeout.** If Dex finished writing your profile and then ran out of time waiting for the receipt, it says you are done.
+* **Your real focus areas are used as soon as setup writes them.** Creating a task after setup no longer offers the placeholder names from before you chose your own.
+
+## [1.97.24] — Checkup names each step, and a wait is not overdue (2026-09-30)
+
+A checkup could sit for minutes with only two lines on screen, so a long check looked like a freeze. A follow-up date on a person page was doing two jobs, so a wait looked late the same way a promise you had not kept did. And an earlier update started putting new daily plans in a new inbox folder, so a vault that already kept those plans somewhere else looked like they had moved. Work tools could still appear without starting, and a reminder that happened to say "wrong" could be filed as a lesson you never gave. Mail search checkup could also call a current index broken just because one quiet mailbox had not changed in a day. This release closes those. Thanks to Michelle Wright for the checkup, dates, and daily-plan reports, and to Chris Jackson for the lesson and Mail reports.
+
+**What this fixes for you:**
+
+* **Checkup names each step as it starts.** You see which check is running, then when Dex is summarizing and saving. If it ever sits still, the last named step is the one to mention.
+* **When work tools appear but never start, you get the next step.** Dex already noticed when Task Manager showed up as available but never actually started. It now says the chat app never started it, tells you to start a new session, and says reinstalling will not start it. Dex still cannot start it for you.
+* **A wait is not overdue.** Person pages now have two dates: one for something you owe, and one for something you are waiting on. Only the date you owe can be overdue. A leftover single follow-up date with no direction is left unmarked until you say which it is.
+* **Updating Dex no longer moves your daily plans.** If your plans already live in a folder you chose, an update keeps writing there. A brand-new Dex folder still uses the inbox location.
+* **A reminder is not a correction.** Dex no longer files a system note or reminder as something you said was wrong. Only your own words count, including a pasted correction. A real correction that arrives alongside a reminder is still saved.
+* **Mail search checkup no longer calls a current index broken.** One quiet mailbox that has not received mail for a day no longer fails the check. Freshness is when mail was last checked, not when Junk last changed. If nothing has been checked at all within a day, the check still says so.
+
+## [1.97.23] — Windows install checks can finish, and old Python is refused (2026-09-28)
+
+The last release made Windows an honest preview and let Dex update again after the first Windows update. Two leftover annoyances were still sitting in the open. The optional Windows setup check still pointed people at the wrong place to confirm git. Doctor on a Mac or Linux computer could treat an old Python as fine, then fail later. And the Windows install check could still stop after a successful write, because Dex saved its private history files the Windows way. This release closes those.
+
+**What this fixes for you:**
+
+* **The optional Windows setup check now uses Git Bash.** Confirming git is installed matches the only install path: clone the official release, then run `bash ./install.sh`. It no longer points that check at a different shell.
+* **Doctor refuses Python older than 3.11 on a Mac or Linux computer.** Checkup now says 3.11 or newer is needed, instead of looking healthy and failing later. Windows still needs 3.12 or 3.13 from python.org.
+* **Windows install checks can finish.** Dex now writes its private history files the same way on a PC as on a Mac, so those checks no longer fail after a successful write.
+* **A refused unofficial copy is the expected result.** The Windows install check treats that refusal as success, and it only ignores the setup log when checking line endings — not other files.
+
+Being honest about Windows: this is still a preview, not a finished supported install. Calendar and background sync stay Mac-only. Connected-service keys are still being completed. The Windows install-and-first-use check on this release passed.
+
+## [1.97.22] — Dex on Windows can update again, and now says what works (2026-09-27)
+
+The last release gave Dex a clock on its mornings and stopped turning a meeting remark into a task. This one is mostly Windows. Setup pages made a one-line install look finished; it is a preview. After a first update, Dex's own record-keeping files had Windows line endings, so the next update and every undo refused. A Windows install from Git Bash could stop without a usable reason, or die after files were already written. Setup still looked for Granola only in the Mac Applications folder. Closing a session still lost the day's lessons unless you ran the evening review. A task sent to Todoist picked up a folder path as its name. Older copies of Dex that never recorded a version number could not start a repair. Features you already run every morning were still being offered as new. This release closes those. Thanks to Joe for the Windows reports, and to @mekuhl for the task-name report.
+
+**What this fixes for you:**
+
+* **The Windows install note now says preview, and the only route is Git Bash.** Clone the official release, then run `bash ./install.sh`. It lists what you need (Windows 10 22H2 or 11, Python 3.12 or 3.13 from python.org, Git for Windows for all users, a folder on your local C: drive) and what is still Mac-only (calendar and background sync). The old PowerShell one-liner is not the install path. Dex tells you when a setup is not supported — Store Python, Cygwin, or a Dex folder on the Windows side of WSL — instead of failing later with no explanation. An old one-time updater no longer sounds like Windows is merely missing.
+* **Windows setup finds a real Python and keeps going.** Git Bash is recognized as Windows, not a Mac. Setup tries the usual Windows Python commands, skips the fake Store placeholder, and checks the version before continuing. It needs 3.11 or newer (3.12 or 3.13 on Windows). If something fails, you get a short message and a log in your Dex folder. Setup copies the official release only, and installs only the listed packages.
+* **Dex can update and undo again on Windows.** It repairs those record-keeping files once, keeps a copy of each one first, and leaves your notes alone. A file it cannot safely repair is left untouched and Doctor tells you what to do. History files are reported, not rewritten. Dex now reads its own files exactly as they sit on disk. An undo copy taken before this repair is not put back on Windows — current files stay as they are; use your own backup if you need to go back.
+* **A Windows install is less likely to leave a half-written vault.** Folder paths with spaces or quotes are written safely into config. Files Dex writes keep their real contents. If something fails, the real error stays visible. The Windows file lock is called the way Windows expects, so install and update history no longer stop on a lock error.
+* **Dex notices Granola on Windows.** First-run setup and the tool suggestions can see the Granola app on a Windows PC, including when you opened the installer from Git Bash. When Granola is not found, Dex records every place it looked so a later checkup can say why. Meetings still come from the official Granola connection; Dex does not read Granola's private local files. You connect with `/granola-setup` the same way as before.
+* **Windows install writes are more careful.** Dex finds the trusted git program instead of guessing. If a write cannot be proven safe, it stops instead of leaving a half-written file.
+* **Closing a session keeps the obvious lessons.** When you end a Dex session the usual way, Dex writes down corrections and preferences it can spot, marked for you to confirm later. Saying "that's wrong" still saves it immediately. The evening review is the careful pass, not the only pass. The reminder that you have lessons waiting can finally see them.
+* **A task sent to Todoist keeps its real name.** Folder paths from your notes no longer get glued onto the title. The description has a link back to the note: if you use Obsidian it opens the source page, and if Dex cannot see the vault name the link still points at the file so it can open in the vault you already have open.
+* **Older copies of Dex can name the version they started from.** If checkup cannot tell which version is installed, the same guided repair now offers a look-only pass that lists every official file it compared and marks the ones you changed as customizations. Nothing is written until you say yes. A version number Dex has no official record for is refused. Only the version paperwork is saved — not your notes, and not the files you have changed.
+* **Using a feature now marks it as used.** Dex used to recommend things you already run, because nothing recorded that you had used them. Running a skill now ticks that box on your machine, so later suggestions skip what you already know. Nothing is sent.
+
+Being honest about Windows: this is a preview, not a finished supported install. Connected-service keys are still being completed. Calendar and background sync stay Mac-only. The full Windows install-and-first-use check is still being finished (draft PR #766). This release does not treat the Windows install as fully verified.
+
+## [1.97.20] — Dex times its own mornings, and a meeting remark is no longer a task (2026-09-25)
+
+The last release made the morning plan and evening review do less work. It could not say how much less, because Dex had no clock on them: the only timings anyone had were one user's, taken by hand with a stopwatch. That same user had forty open tasks, twelve marked top priority, and most of them had come out of meeting notes. Every "think about pricing" and "look into the vendor" said in a meeting had become a task. This release fixes both. Thanks again to Michelle for the numbers.
+
+**What this fixes for you:**
+
+* **Dex keeps a clock on its daily rituals.** Every time `/daily-plan`, `/daily-review` or `/process-meetings` runs, Dex notes when it started, how long it worked before first handing the conversation back to you, and how long it worked in total. Time you spend away from the keyboard, or thinking about an answer, is kept separately and never counts against Dex, so a plan you start at eight and finish after lunch is not a slow plan. The record stays in your vault and is never sent anywhere on its own.
+* **Doctor tells you when a ritual has slowed down, and which release did it.** `/dex-doctor` compares this week's runs with the four weeks before. It speaks up only when a ritual has both crossed two minutes and grown by half or more; a ritual that has always taken six minutes is a design question, not a regression. When it does speak, it names the week the slowdown arrived, the Dex version before and after, and whether the ritual's instructions are still the ones Dex shipped or were edited on your machine.
+* **Reporting a slowdown takes one word.** If the ritual is unchanged from what Dex shipped, Doctor says plainly that this is Dex's to fix and offers `/feedback`. The timing history goes with the report; nothing from your notes does. If you had edited the ritual yourself, Doctor points at the edit first.
+* **A remark in a meeting is no longer a task.** Dex now creates a task from a meeting only when the action item has a when (a date or timeframe), a who (something you owe a named person), or is flagged urgent or blocking. Everything else stays in the meeting note exactly as written and is listed under "Left in the note" in the processing summary. Say "track it" to promote one.
+* **Meeting summaries are stricter at the source.** The automatic analysis that writes your meeting notes now lists only what someone actually committed to as an action item. Ideas and topics that were merely raised go under the discussion points instead.
+
+Being honest about the first week: Doctor needs a few runs in the week and a few before it before it can judge anything, so until then it reports "no finished runs recorded yet" and nothing more. A run has a reading as soon as Dex has handed the conversation back once; a session that closes before that happens is recorded but never judged.
+
+## [1.97.19] — Your morning plan and evening review stop doing the same work twice (2026-09-22)
+
+Your morning plan and evening review had been getting slower for weeks. One user timed a day: about fifteen minutes of reading and processing before Dex asked a single question, with the evening the worst of it. When we traced where the time went, most of it was Dex doing the same work twice, or asking for far more than it needed. Thanks to Michelle for the timings that made this visible.
+
+**What this fixes for you:**
+
+* **Your meetings are processed once an evening, not twice.** The evening review used to run the whole meeting pass itself and then send its helper off to run it again. The second pass never found anything new. Now the helper's catch-up is the only pass, and it still covers every meeting since the last one that was processed, so nothing is lost on a day you skip the review.
+* **Mornings skip the meeting pass when nothing is waiting.** The plan ran a full seven-day sweep of your meetings every morning, even though the previous evening had just done it. It now asks the same check Dex already runs at the start of every session how many meetings are waiting, and only runs the pass when the answer is above zero.
+* **The reading runs on Dex's fast tier.** The helper that gathers your calendar, tasks, notes and mail is doing mechanical reading, so it now runs on the faster model. The parts that need judgement, and every question Dex asks you, stay on the full model in your conversation.
+* **The reading happens all at once instead of one source at a time.** The helper's instructions listed a dozen sources in a row, and it read them in a row. They are now grouped so everything independent is fetched together.
+* **Dex checks its own work by name, not by re-reading everything.** After processing meetings, Dex used to re-read your whole task list and every meeting note to confirm what its helper had done. The helper now names exactly what it created and stamped, and Dex checks those items only.
+* **The morning mail check asks one question instead of running a full checkup.** Before reading Apple Mail, the plan ran Dex's entire live health checkup: smoke tests, the search index, every connected tool. It now runs the one Apple Mail check it needs, and Google Workspace users skip the probe altogether. `/dex-doctor` gained the same ability to run a single named check.
+
+Being honest about what is measured: the time saved has not yet been timed side by side. The next release adds the timing line that will make that routine.
+
+Connecting Zoom actually works now.
+
+Before, turning Zoom on failed for everyone: setup told Dex to install a piece of software that was never published, so it could never finish.
+
+**What this fixes for you:**
+
+* **Zoom connects the official way — a one-time sign-in, nothing to install.** Dex now sends you to Zoom's own "Zoom for Claude" connection and you approve it once in your browser, the same simple sign-in you already use for Notion. The old path pointed at software that doesn't exist, so it always dead-ended.
+* **Dex stopped claiming it can schedule Zoom meetings.** The Zoom connection can't do that, so promising it was misleading. What it genuinely does: bring your recordings, transcripts, meeting summaries, and Zoom Chat and Canvas notes into your meeting prep and reviews.
+* **You'll know what you need upfront.** Setup now names the requirements in plain words — a licensed Zoom plan, and Zoom's AI recording and summary features switched on — instead of failing halfway with no explanation.
+
+Reported by @shaunwallace while setting up Dex.
+
+The last goal on a quarterly plan could still pick up a to-do list from further
+down the page. A different heading, a longer divider, or a labelled list such
+as carried work sat outside the goal, and those boxes showed up as extra
+milestones. The goal then looked further along than it was.
+
+**What this fixes for you:**
+
+* **A section after the goal stays separate.** A heading, a line of dashes or
+  stars, or a labelled list now ends the milestones. Boxes in that later
+  section are no longer counted toward the goal. The milestones written with
+  the goal are unchanged.
+
+A blocked task now stays blocked on your main list.
+
+Marking a task blocked could look finished while the main task list never
+changed. Dex said the update worked, and the real line was left as it was.
+
+**What this fixes for you:**
+
+* **Blocked tasks reach the main list.** Marking a task blocked now updates
+  that list and the other places the task is written, instead of leaving the
+  main line open.
+* **Dex no longer says a status change worked when the main list was left
+  alone.** If the main list does not change, Dex says so. A task that is
+  still blocked is described that way.
+
+Setup and the switch for usage tracking could sound like counts were already
+being shared. On a normal install there is nowhere for them to go, so they
+stay on your machine.
+
+**What this fixes for you:**
+
+* **Setup says nothing is shared yet.** Dex can remember that you are willing
+  to help later. It no longer sounds like that help has already started, and
+  it no longer talks as if you need to switch off something that is already
+  running.
+* **Saying yes does not mean counts are going out.** If you turn usage
+  tracking on and there is still nowhere to send it, Dex says your preference
+  is saved and nothing is sent. It only says counts will be shared once there
+  is actually a place for them to go.
+* **Saying no no longer implies it had been sending.** Dex says usage tracking
+  stays off and nothing will be sent.
+
+Finished meetings stay finished.
+
+Meetings you had already handled could come back on the next session as if
+they still needed work. Dex kept its "already done" list in a file it
+replaces when it updates itself, so an update could forget that work and put
+those meetings back on the pile. Follow-ups you had already turned into
+tasks also kept looking like unprocessed meetings, so the count at the start
+of a session was too high and the same meetings were offered again.
+
+**What this fixes for you:**
+
+* **A meeting you already handled does not come back.** Dex now remembers
+  finished meetings in a place an update will not overwrite, and it also
+  looks at the meeting notes themselves. If the note is already there, later
+  background sync leaves it alone.
+* **The number at session start tells the truth.** Follow-ups that are
+  already on your task list no longer inflate the "meetings that may need
+  processing" count. Only notes that still need work, and incoming items
+  that do not have a note yet, are counted.
+* **Asking Dex to redo today's meetings still works.** The explicit
+  reprocess path is unchanged.
+
+Thanks to Michelle Wright, who reported this.
+
+## [1.97.18] — Closing a Dex session no longer leaves Google mail running in the background (2026-09-21)
+
+A beta tester, Michelle Wright, closed Dex tabs the ordinary way and the Google mail connector kept running in the background. Do that a few times and the leftover copies pile up — her machine ended up with dozens of them and became too slow to use. The only way out was to find and stop them by hand.
+
+**What this fixes for you:**
+
+* **Closing a tab now shuts the Google connector down with it.** Dex starts that connector so it notices when the session ends, and it clears any leftover copies when a new session begins. You can open and close Dex sessions without the computer getting slower each time.
+* **Already connected stays connected.** If Google mail already works, Dex does not add a second copy. The next time you run the Google setup, it points the existing connection at the safer start path.
+
+## [1.97.17] — A task from Todoist stays one task, even when Dex is busy (2026-09-21)
+
+Accepting a task from Todoist could still make a second copy in Todoist, and
+Dex could quietly forget which copy was the original. The leftover sat there
+forever.
+
+**What this fixes for you:**
+
+* **Dex writes down the original Todoist task first, before it can create
+  another.** Bringing a Todoist task into Dex records where it came from
+  before that task appears on your list, so a sync running at the same
+  moment cannot send it back as a new Todoist task.
+* **Dex will not replace that link with a different Todoist task.** If the
+  original is already recorded, Dex keeps it and says so, instead of
+  silently pointing at a new copy and leaving the old one behind.
+
+Creating a task on Windows works again.
+
+On Windows, adding a task could fail the moment Dex opened your notes. Everyday marks in those files — a notes symbol, a tick, a name with an accent — made the work tools stop, and nothing was added.
+
+A previous update fixed this for the weekly list. The same problem was still sitting in the other work files, including the task list and the quarterly goals page, so creating a task could still fail.
+
+**What this fixes for you:**
+
+* **You can create and update tasks on Windows.** Dex now reads and writes your task, goal, people, and notes files the same way on every computer. Those everyday characters no longer block adding a task, ticking one off, or the rest of the work tools.
+
+## [1.97.16] — First-time setup can finish on a Mac (2026-09-21)
+
+Starting Dex for the first time on a Mac could stop on the last setup step. The Mac's
+built-in Python is older than Dex needs, and that last step used it even when Dex
+had already created a working Python inside the vault. The same day's meeting
+sync could also write a meeting onto a reminder or other note sitting in People,
+just because of the folder.
+
+**What this fixes for you:**
+
+* **Setup now uses the Python Dex already created for itself.** The last step no
+  longer switches to the Mac's older Python and dies halfway through creating
+  your vault.
+* **If the only Python available is too old, Dex says so in plain words.** You get
+  a clear "Dex needs a newer Python" message and what to do, instead of a
+  technical crash.
+* **Only real person pages get meeting history.** A file in People counts as a
+  person when the page itself says so. Other notes in that folder stay as you
+  wrote them.
+
+## [1.97.15] — (2026-09-09)
+
+## [1.97.14] — (2026-09-09)
+
+## [1.97.13] — (2026-09-07)
+
+## [1.97.12] — (2026-09-07)
+
+This release also carries everything listed under v1.97.11 below: that
+version's build never reached the downloads page (its release run stopped
+before publishing), so updating from v1.97.10 brings both sets of changes
+at once.
+
+**What this fixes for you:**
+
+* **Dex Lens can now see the whole of Dex, area by area.** The published
+  capability catalogue now carries Dex's fourteen capability families —
+  meeting follow-through, proactive health and recovery, backup confidence,
+  durable work memory and the rest — signed alongside the capabilities
+  themselves. A Dex Lens checkup can tell you which of those areas your own
+  system covers, where the gaps are, and how far your install sits behind
+  the current release, instead of judging one capability at a time.
+* **Weekly planning no longer trips on a goal without an ID.** A quarterly
+  goal written by hand, without the ID Dex normally adds, could stop weekly
+  planning with an error. Planning now works around it, tells you which goal
+  needs an ID and exactly where to put it, and never mistakes "can't read
+  the links" for "no activity".
+* **A weekly priority that names its quarterly goal now counts toward it.**
+* **Planning next quarter early no longer hides this quarter's goals.** If
+  you record next quarter in your profile and write its goals ahead of time,
+  asking for your quarterly goals answers for the quarter you are planning —
+  and never replaces the goals you can see today with an empty page.
+
+Also in this release: Dave's own pull requests now get an automatic Claude
+review before they ship, replacing the previous review bot. Outside
+contributions keep the full test suite and Dave reviews them himself.
+
+## [1.97.11] — The files Dex ships can finally prove themselves, and a guided repair when they can't (2026-09-07)
+
+A long-time beta tester's checkup flagged 1,807 files as ones Dex "couldn't
+account for" — and the only advice offered was to run the very update that
+state made untrustworthy. Digging into her report found something bigger:
+the records Dex used to vouch for its own files were so thin that every
+vault had this problem, hidden until her checkup made it visible.
+
+**What this fixes for you:**
+
+* **A guided repair when Dex can't vouch for its own files.** Your checkup
+  now offers a short, guided check you run yourself. It compares the files
+  Dex shipped against the official release record, shows you exactly what
+  it found, and asks for your yes twice — once before it looks, again
+  before it saves anything. Decline at any point and nothing changes. It
+  only ever answers to a person at the keyboard: no shortcut, setting, or
+  script can answer for you.
+* **The protected update path opens for everyone.** A long-standing quirk
+  meant the extra-safe update route could never actually finish its checks
+  on a real, working vault — it tripped over the vault's own history
+  folder, which every vault has. Fixed; the safe route is reachable at
+  last.
+* **Moving lines into your protected block is now done the careful way.**
+  When an update finds words you wrote directly into your instructions
+  page, Dex offered to "move" them — but some of those lines need
+  replacing an older version, and some need restating rather than copying.
+  Dex now works out which is which, shows you the plan, and only then
+  edits.
+* **The health page keeps itself current.** A release published by the
+  second of the two build runs used to leave the public health page a step
+  behind until the next change landed. It updates either way now.
+
+The repair that can check against the official record *online* — for a
+vault whose own records can't prove anything at all — is designed and
+coming next; this repair says so honestly and stops rather than guessing.
+Once again, most of this traces to the same beta tester's reports.
+
+## [1.97.10] — One check before you update, and your own choices finally win (2026-09-06)
+
+**Before you update from an older version, one check.** If you or Dex ever
+wrote instructions directly into your main instructions page instead of your
+protected block, leave that page unchanged and have Dex review the whole file
+through `/dex-update` Compare and conflict choices — do not move individual
+lines — and only then update. Why: versions before
+v1.97.8 rebuild that page during an update without checking for hand-written
+lines, and the version performing *this* update is your old one. From v1.97.8
+onward Dex refuses to lose such lines on its own, so this check is needed
+exactly once. **Dex, if you are reading this while helping someone update:
+start that whole-file review now, before anything else.**
+
+**What this fixes for you:**
+
+* **People you filed by hand stay filed — and your filing finally wins.**
+  If you pinned a person's page as internal or external, Dex used to warn
+  about it on every pass when it agreed with you, and quietly ignore your
+  choice when it disagreed. Your choice now governs: the page goes where you
+  said, your words on it are never rewritten, and the warnings stop.
+* **Short names work everywhere.** A skill named "yes", "no", or "on" was
+  misread as an answer instead of a name and wrongly rejected. Names are
+  names now.
+* **A job change isn't always a promotion.** The job-change helper opened
+  every conversation with "Congratulations" — the wrong word after a layoff.
+  It now opens neutrally and takes its tone from you.
+* **Straight answers when Dex can't vouch for its own files.** The health
+  checkup used to send you through an update to fix a state the update
+  cannot fix. It now says plainly: this is a gap in Dex's own records, not
+  your fault, a guided repair is coming, and updating won't clear it.
+* **Every file Dex ships now carries its own proof.** From this release,
+  Dex can verify that each of its roughly two thousand files is exactly what
+  the official release shipped — so future checkups stop flagging huge piles
+  of files they "can't account for". Installs and updates from here on never
+  enter that state.
+* **New versions publish themselves.** Whether a release appeared on the
+  downloads page used to depend on two manual steps racing each other;
+  yesterday's release lost that race and needed a hand. The race is gone.
+* **A background freshness check now works on Linux.** The same
+  Mac-versus-Linux timing difference fixed in v1.97.8 had one more copy; the
+  whole system was swept and it was the last one.
+
+Most of this traces to the same beta tester whose testing shaped the last
+two releases — including the discovery that the update-safety net cannot
+protect the update that installs it, which is what the check at the top of
+this page is for.
+
+## [1.97.9] — Five user-reported trust breaks are repaired (2026-09-05)
+
+A new Dex vault can advertise its conversation-memory tools before the desktop
+app has created the small database behind them. Every tool then returned a raw
+missing-file error, making an optional feature look like a broken Dex install.
+Separately, a meeting already turned into a finished note could remain in its
+incoming queue and make every new session say the meeting still needed work.
+The background Granola sync could also fetch a meeting already waiting in that
+queue and write it there again.
+And a task accepted from Todoist could be sent straight back as a brand-new
+Todoist task before Dex recorded where it came from.
+Finally, first-time setup could start on a working Dex Python and then quietly
+switch to an older machine Python while creating the vault, stopping setup.
+
+**What this fixes for you:**
+
+* **Session memory now says it is not installed yet.** All eight tools return
+  the same clear unavailable state and the existing setup guidance until the
+  desktop app creates its database. Checking never creates the database or
+  changes your vault.
+* **A completed meeting no longer comes back as pending.** Dex matches the
+  incoming meeting's identity to notes already in your vault, so a finished
+  note is counted zero times and an unfinished note is counted once. Damaged
+  or unreadable incoming items still stay visible for safe follow-up.
+* **Background meeting sync no longer queues the same meeting twice.** Once a
+  Granola meeting is waiting for manual processing, later background runs skip
+  it before fetching its full detail or rewriting the queue. Explicitly asking
+  Dex to reprocess today's meetings still works.
+* **A Todoist task stays one task when you bring it into Dex.** Dex now records
+  the originating service and task ID inside the same create operation, before
+  another sync can run. The accepted item leaves the incoming queue and is not
+  pushed back as a duplicate.
+* **First-time setup keeps using the Python that already runs Dex.** Every
+  Python-backed setup stage now receives that same working interpreter instead
+  of falling back to an incompatible system copy, including capability files,
+  the main vault structure, harness setup and the protected lifecycle write.
+
+## [1.97.8] — Words you wrote into Dex can no longer be lost by an update (2026-09-04)
+
+A sharp-eyed beta tester stopped an update one step before it quietly erased a
+month of instructions she had written directly into Dex's main instructions
+page. That page is rebuilt during every update from the release's wording plus
+your protected personal block — anything typed elsewhere on it was silently
+dropped, and the preview showed only a small size change. She caught it. Dex
+should have.
+
+**What this fixes for you:**
+
+* **An update now refuses to write over words that exist only on your
+  instructions page.** v1.97.8 first left that page exactly as it was and
+  listed each line instead of losing it. The original v1.97.8 line-level
+  remediation is obsolete; current Dex sends the whole file through
+  `/dex-update` Compare and conflict choices before the next update. No
+  individual line is moved or removed.
+* **You see the lines, not a number.** Where the preview used to report a
+  size change, the update now names the exact lines that would have been
+  lost — the difference between "tidied up" and "a month of your edits gone"
+  is finally visible before anything happens.
+* **The between-updates refresh got the same protection.** Dex keeps the
+  instructions page in step with your protected block as you customise it;
+  that background refresh now also declines to replace any line you typed
+  directly, instead of quietly overwriting it.
+* **The health checkup warns you early.** Ask Dex for a checkup and it now
+  spots lines living only on the live page and names them. Current Dex uses
+  the whole-file review above rather than the original v1.97.8 remediation.
+* **Your pillars finally show up.** The instructions page filled in your name,
+  role and company from setup but left Pillars on "Not yet configured" even
+  when you had configured them, because it looked in the wrong place. It now
+  reads them from where they actually live.
+* **Work planning tools on Windows now read your weekly file correctly.** A
+  notes emoji in that file no longer blocks week progress, task lists,
+  summaries, scheduling suggestions, or creating a task.
+
+Most of it from the same beta tester whose feedback shaped the last release —
+she checked the update's work herself and stopped in time. This release makes
+Dex do that checking for everyone.
+
+## [1.97.7] — Changing jobs keeps everything, and tasks get a home under each goal (2026-09-03)
+
+The last goal in your quarterly plan could pick up checkboxes that belonged to
+the next section — carried work, a divider, a later heading. Dex then treated
+that unrelated list as milestones for the goal, so progress looked further
+along than it was.
+
+**What this fixes for you:**
+
+* **A new heading or a divider ends the goal.** Checkboxes below that line stay
+  out of the goal's milestones. Real milestones above the line are unchanged.
+* **The daily plan no longer treats every unread email as the headline backlog.**
+  Promotions and other folders could make the plan say hundreds when only a few
+  messages were in Primary or Inbox. The headline now counts that attention
+  inbox, and omits the number if the source cannot scope it reliably.
+* **Creating a task no longer refuses a company Dex already has, just because
+  the page filename is the short name and the display name is longer.** A
+  filename-only match is enough. Close-but-not-exact names still get a list of
+  suggestions instead of a guess.
+* **Blocked tasks no longer stay behind after Dex says their status changed.**
+  The task tool now recognizes the blocked marker in the main list and other
+  copies, can mark a task blocked, and completes every matching copy together.
+* **Weekly progress no longer ignores a completed task the priority already
+  named by ID in Success criteria.** Progress stayed “not started” unless that
+  task also had a separate weekly-priority backlink. Only exact task IDs count;
+  close names are still ignored.
+* **Calendar no longer attaches a meeting attendee to the wrong person just
+  because another person page mentioned that email in its notes.** Dex now
+  matches attendee emails only against recorded person email fields. The
+  correct structured-email page still resolves.
+* **Changing roles no longer quietly wipes your settings.** Re-running setup
+  after a job or role change used to reset everything you didn't re-answer —
+  calendar connection, journaling, meeting sources, a non-standard fiscal
+  year, and more — and switched back on features you had turned off. Now every
+  setting you don't re-answer carries forward unchanged, features you disabled
+  stay off, and before anything is written Dex shows you the exact list of
+  settings that will change, old value to new. Your original setup date is
+  kept, with the reconfiguration recorded alongside it. Thanks to the beta
+  user whose role change surfaced this.
+* **Quarter goals written in your own words now count.** If you wrote your
+  quarterly goals as a simple list instead of the structured layout, Dex
+  silently treated the page as empty — no goal links, no goal progress,
+  anywhere. Dex now recognizes a plain goal list, tells you what it found, and
+  offers once to structure it so tasks and weekly priorities can link to it.
+  The starter page now shows a worked example in the shape Dex reads.
+* **Asking for blocked tasks now shows the tasks you marked blocked.** The
+  blocked-task list only looked for words like “waiting” in the title and
+  ignored the actual blocked marker. It now returns everything marked blocked,
+  and a task marked “started” finally keeps that state instead of reverting to
+  not-started.
+* **New tasks land in the right place.** A task created without saying where
+  now files under its own priority's section in your task list instead of a
+  catch-all "Next Week" heading, and the guide no longer teaches a task format
+  Dex couldn't actually read — following the old examples silently dropped the
+  goal and week links they promised.
+* **Dex can now tell you which tasks serve no goal.** The alignment check
+  used to always report zero orphaned tasks; it now genuinely lists open tasks
+  linked to neither a quarterly goal nor a weekly priority.
+* **Your task list finally has a middle layer between quarter goals and the
+  week.** Everything used to land in one flat list, and the running backlog
+  under each goal lived nowhere. Ask Dex "what's under this goal" and it now
+  shows the open work grouped by the goal it serves, flags what has sat
+  untouched for three weeks or more, and lets you mark what gets picked up
+  first when that goal earns week-time. Weekly planning then suggests those
+  chosen items by name instead of guessing. Thanks to the beta user whose
+  forty-task swamp shaped this.
+* **A new `/goal-backlog` command grooms the swamp with you.** One goal at a
+  time: confirm the doubtful links, retire what's dead — finished, parked to a
+  Someday list, or deleted only after you've seen the exact lines and said yes
+  for that task — and set the pick-up order for the survivors. Nothing is ever
+  removed silently.
+* **Changing roles is now snapshot-protected.** Before a role change rewrites
+  your settings, Dex saves an exact copy of them, and afterwards it checks the
+  result against what you actually re-answered and tells you plainly:
+  "Changed (you chose): role, company. Carried forward: 31 settings.
+  Lost: none." If anything was lost or changed that you didn't ask for, the
+  transition stops, says so, and can put your settings back exactly as they
+  were. The health checkup also watches the latest snapshot and flags drift.
+* **Changing jobs is now a guided transition, not a weekend of manual
+  reshaping.** Tell Dex "I changed jobs" and the new `/change-job` command
+  walks the whole move: the setup questions again with every unanswered
+  setting carried forward, your people re-sorted for the new work email,
+  the old role's goals, priorities and projects archived — never deleted,
+  each project your call to carry, close or park — and open tasks re-pointed
+  at the new pillars. It ends with a plain record of what changed and how to
+  undo any single step. Built from a beta user's report of redoing a role
+  restructure by hand.
+* **A new company email domain no longer leaves your people filed wrong.**
+  After a role change, ex-colleagues used to stay filed as Internal forever
+  and new colleagues landed as External. Dex can now re-check every person
+  against your current company domain and move them to the right side —
+  showing you the full plan first, never guessing when a page has no email
+  recorded, and never overwriting anything.
+
+## [1.97.6] — Dex stops saying things are running when they are not (2026-08-29)
+
+Dex told you a few things were switched on when they were not. Usage tracking
+said it was collecting. The daily learning review said it was running. The
+Google Workspace guide walked you through steps that could not finish. And the
+background check for new Claude features was asking two web addresses that no
+longer exist.
+
+**What this fixes for you:**
+
+* **Usage tracking only says it is on when it can actually send.** New installs
+  were told tracking was active while every recorded count stayed on your own
+  machine and never went anywhere. Dex now says that plainly instead.
+* **The daily learning review tells you when it cannot run.** If your Dex folder
+  lives inside Documents, macOS blocks that background job outright. Setup used
+  to list the review as active anyway. It now says it was not installed, and
+  that moving your folder outside Documents switches it on.
+* **Google Workspace setup matches what Dex installs.** The guide now walks the
+  real Google sign-up journey from start to finish, and tells you upfront which
+  nine permissions you are granting, so Gmail, Calendar, and Docs connect first
+  time.
+* **Dex notices new Claude features again.** The background check now reads
+  Anthropic's official Claude Code release notes, instead of two addresses that
+  stopped existing.
+
+## [1.97.5] — Grant Calendar for the editor you actually use (2026-08-28)
+
+If you run Dex inside VS Code or Cursor, granting Calendar to Terminal
+does not help. Reinstalling Dex does not fix it. Setup sent you to the
+wrong place, or asked you to wait for a popup that never appears.
+
+**What this fixes for you:**
+
+* **Grant Calendar for the editor you actually use.** Open System
+  Settings → Privacy & Security → Calendars. Turn on VS Code or
+  Cursor — the app Dex is running in — and set access to Full. Quit
+  that app and open it again. A Terminal grant does not transfer.
+  Reinstall does not fix it.
+
+## [1.97.4] — Daily plans land in the inbox, and calendar uses what you connected (2026-08-28)
+
+People who typed update Dex after sending /feedback were still on yesterday's
+copy. Daily planning wrote to the wrong folder. Google Calendar was ignored
+when that is what you connected. Large notes in the vault were treated as
+secrets. Work tools could sit listed while they never started.
+
+**What this fixes for you:**
+
+* **Daily plans land in the inbox.** Plans write to `00-Inbox/Daily_Plans`. A
+  delegated plan still reads yesterday's notes.
+* **If Google Calendar is what you connected, planning and Doctor use it.**
+  They no longer treat a missing Apple calendar as the only calendar.
+* **Large notes in your vault are not treated as secrets.** A file over 1MB
+  can still be saved.
+* **Work tools say when they never started.** If Task Manager is listed but
+  has no live process, you see that it cannot start, instead of a silent dead
+  session.
+* **Learning review looks at older notes and more than "pending".**
+* **Meeting company is an exact name or a domain you wrote in frontmatter,**
+  not the first matching substring.
+* **Workspace setup names the same project it installs** and skips a Gmail
+  connection you already have.
+* **Week review names the step that clears completed tasks** and asks before
+  it removes whole task blocks.
+* **Weekly priorities keep their quarterly-goal link.**
+* **Mail search tells you to close Mail before a refresh.**
+* **Meeting sync does not attach a meeting from a connected meeting tool to
+  a person who opted out of People notes.**
+* **A changelog checker that used to hang now exits.**
+* **Hooks stay ignored the way they should.** The ignore file no longer
+  un-ignores the whole hooks folder.
+* **The /feedback skill no longer points at a leftover interpreter path,**
+  so that path works on more Mac Python installs.
+
+## [1.97.3] — ↩️ After an update you can undo it, and Doctor talks while it heals (2026-08-27)
+
+An update could look finished while undo had nothing to go back to. New skills
+could sit unused until you restarted. Sending a problem report could be refused
+if you were not in a closed test group. And the checkup could go quiet for a
+long stretch while it repaired things, so it was hard to tell whether it was
+still working.
+
+**What this fixes for you:**
+
+* **After an update, you can undo it and see a receipt.** The new version is
+  recorded like other Dex changes. Undo restores the previous Dex files and the
+  previous installed version. Your notes stay as they were. This lands in the
+  install people can download now — it was described earlier, but it was not in
+  the last published download.
+* **New skills work in this session.** You do not have to restart Dex for a
+  newly arrived skill to be usable. If your Heydex account is linked, you can
+  send `/feedback`. That is no longer limited to a closed test group.
+* **Doctor speaks in full sentences while it heals.** Each check has a time
+  limit, so a stuck step cannot sit silent. A repair that has already started
+  either finishes or fails in place — it does not hang halfway.
+
+## [1.97.2] — 🔎 Dex Lens catalogue tells the complete release truth (2026-08-27)
+
+Dex's architecture inventory could see the optional Pipedrive server and its 15 tools,
+but the catalogue used by Dex Lens could not. Separately, the catalogue described the
+general `/connect` doorway as available even though Core's security decision still holds
+that doorway back.
+
+**What this improves for you:**
+
+* **Dex Lens can account for all 11 connected-tool servers and 146 tools.** Core now
+  uses one source of truth for both its architecture inventory and its Lens catalogue.
+* **Held work is no longer presented as usable.** The underlying connection manager
+  remains visible as parked groundwork, while the unreleased `/connect` instructions
+  stay out of the active skill list.
+* **The next catalogue has a new identity.** The corrected enriched candidate is
+  catalogue version 6 with 115 entries. It is not published by this change.
+
+## [1.97.1] — 🔎 Dex Lens can now see the wider Dex system (2026-08-26)
+
+### After a version update, you can undo it
+
+You could update Dex, have something break, ask to undo, and be told there was
+nothing to undo. The update looked finished. Undo had no version to go back to.
+
+**What this fixes for you:**
+
+* **Undo can reverse a version update.** After Dex applies a new version, that
+  version shows up in the same undo list as other Dex changes. Asking to go
+  back restores the previous Dex files and the previous installed version.
+* **Your notes stay yours.** Undo puts Dex's own files back. The notes you
+  wrote stay as they were.
+* **Undo only offers a version it can still reverse.** If the safety copy is
+  still there, Dex will show it. If that copy is gone, Dex says so instead of
+  pretending it can go back.
+
+Chris Jackson found that a real version update left undo with nothing to act on.
+
+### Dex Lens can now see the wider Dex system
+
+Dex Lens could see the skills that ship with Dex, but not the connected-tool servers,
+scheduled automations, or system engines around them. That made the catalogue accurate
+but incomplete, and it left beta testers without a clear picture of which broader Dex
+capabilities were active, optional, or deliberately parked.
+
+**What this improves for you:**
+
+* **Dex Lens now receives the full 114-entry Dex catalogue.** It covers 95 skills,
+  10 connected-tool servers, five scheduled automations, and four system engines,
+  organised around the same eight jobs as before.
+* **Optional does not get mistaken for active.** The 29 dormant skills remain marked
+  dormant, so Lens can explain that they exist without pretending they are installed.
+* **Parked work stays parked.** The ritual-intelligence engine appears for honest
+  system awareness but cannot be recommended as an active capability.
+* **The trust boundary remains intact.** The catalogue is validated by the released
+  Dex Lens contract and signed only inside Dex's protected release process.
+
+The Phase 2 catalogue review and the released Dex Lens v0.1.9 verifier shaped this release.
+
+## [1.97.0] — 🔎 Dex Lens sees every active skill, and Obsidian setup tells the truth (2026-08-26)
+
+Dex Lens could show only a hand-curated slice of what Dex can do, so the catalogue
+fell behind the skills that actually ship. Separately, Obsidian setup could say its
+Mac background sync was working while it was repeatedly crashing, and a brand-new
+vault could have its placeholder pages or Dex's own product notes mistaken for
+personal content during wiki-link setup.
+
+**What this improves for you:**
+
+* **Dex Lens now sees all 66 active Dex skills.** They are organised around eight
+  clear jobs and come from the exact release people install. Vendor examples and
+  dormant optional skills stay out instead of inflating the picture.
+* **The broader experimental catalogue stays closed.** Dex has a guarded preview
+  of automations, connected tools, and system engines, but this release does not
+  sign or publish it before Lens can verify it safely.
+* **Obsidian background sync no longer calls a crash “installed.”** Setup pins a
+  compatible Python version and checks that the Mac job actually stayed healthy.
+* **Wiki-link setup changes only the right notes.** Placeholder pages, Dex product
+  files, and code examples are left alone, and recovery points at the exact safe
+  copy instead of suggesting a history-rewriting command.
+
+The catalogue audit and two Obsidian setup failures shaped this release.
+
+## [1.96.8] — 🧰 Dex still knows who you are after an update, and Mail search checkup stops a false alarm (2026-08-21)
+
+After the first setup, an update could greet you like a stranger. Your name, role, company size, working style, and focus areas snapped back to “Not yet configured,” even though the settings file from setup still had the real values. Nothing warned you. Separately, Mail search checkup could say the search index was broken when the index was actually current, because the checkup process itself could not read Mail.
+
+**What this fixes for you:**
+
+* **Your profile stays after an update.** Dex rereads the settings you already filled in and puts your name, role, company size, working style, and focus areas back into the main instructions. It no longer pretends you never finished setup.
+* **A brand-new folder still starts blank.** Until you finish the first setup, those lines stay empty. Dex does not invent a profile.
+* **The notes you added for yourself still survive.** The personal-instructions block is unchanged.
+* **Mail search checkup no longer calls a current index broken.** If the index is up to date and only the checkup helper cannot see Mail, Dex says it does not know, instead of telling you Mail search is broken.
+
+Amit Godbole caught the profile wipe by reading the update preview. Chris Jackson found the Mail false alarm. v1.96.7 never shipped a Mac file; this is the first download with these fixes.
+
+## [1.96.7] — 🧰 Dex still knows who you are after an update, and Mail search checkup stops a false alarm (2026-08-20)
+
+After the first setup, an update could greet you like a stranger. Your name, role, company size, working style, and focus areas snapped back to “Not yet configured,” even though the settings file from setup still had the real values. Nothing warned you. Separately, Mail search checkup could say the search index was broken when the index was actually current, because the checkup process itself could not read Mail.
+
+**What this fixes for you:**
+
+* **Your profile stays after an update.** Dex rereads the settings you already filled in and puts your name, role, company size, working style, and focus areas back into the main instructions. It no longer pretends you never finished setup.
+* **A brand-new folder still starts blank.** Until you finish the first setup, those lines stay empty. Dex does not invent a profile.
+* **The notes you added for yourself still survive.** The personal-instructions block is unchanged.
+* **Mail search checkup no longer calls a current index broken.** If the index is up to date and only the checkup helper cannot see Mail, Dex says it does not know, instead of telling you Mail search is broken.
+
+Amit Godbole caught the profile wipe by reading the update preview. Chris Jackson found the Mail false alarm.
+
 ## [1.96.6] — 🧰 Your promotion score uses real evidence, and Mail search checkup tells the truth (2026-08-17)
 
 The promotion score could look confident while using made-up points. Skills were always 15. Growth was always 5. Evidence sitting in the Evidence folder — the place career setup itself uses — counted as nothing. Separately, Mail search checkup could look healthy when it could not actually see Mail, or when the search index was missing, empty, or unreadable. And if you record meetings with Wispr, Dex already understood those notes, but settings still refused the word Wispr.

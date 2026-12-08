@@ -17,11 +17,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator, Mapping, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -36,19 +38,26 @@ from core.lifecycle.inventory import build_inventory
 from core.lifecycle.model import ITEM_ID, SEMVER, AdoptionState
 from core.lifecycle.plan import PlannedAction, ReasonCode, build_adoption_plan
 from core.transaction.engine import TX_ROOT_RELATIVE, PlanEntry, PlanRejected
+from core.transaction.fsync import fchmod
 from core.transaction.journal import Journal, JournalCorruptError
 from core.utils import (
     apple_mail_health,
     automation_ownership,
     dex_logger,
     launch_agents,
+    platform_support,
     preflight,
     release_channel,
+    text_io,
 )
 
 VERDICTS = frozenset({"OK", "OFF", "BROKEN", "UNKNOWN"})
 DOCTOR_GIT_CANDIDATES = (Path("/usr/bin/git"), Path("/bin/git"))
 QMD_STATUS_TIMEOUT_SECONDS = 10
+
+# The nightly ledger is written once a night, so two days tolerates a single
+# missed run before the ledger is treated as stopped rather than merely quiet.
+SMOKE_LEDGER_STALE_AFTER = timedelta(days=2)
 MISSING_PACKAGES_DETAIL = (
     "Python packages not installed — run /dex-update (or pip install -r requirements.txt) "
     "then re-run /dex-doctor"
@@ -610,10 +619,21 @@ QUICK_CHECKS = (
     ),
     CheckDefinition("release.catalog", "Release catalog", "_probe_release_catalog"),
     CheckDefinition("adoption.plan", "Adoption plan", "_probe_adoption_plan"),
+    CheckDefinition(
+        "lifecycle.byte-mode",
+        "Windows bookkeeping files",
+        "_probe_lifecycle_byte_mode",
+    ),
     CheckDefinition("smoke.history", "Nightly smoke results", "_probe_smoke_history"),
     CheckDefinition("mcp.registered", "MCP registration", "_probe_mcp_registered"),
     CheckDefinition("mcp.orphans", "MCP server registration", "_probe_mcp_orphans"),
+    CheckDefinition(
+        "harness.capabilities",
+        "Agent harness capabilities",
+        "_probe_harness_capabilities",
+    ),
     CheckDefinition("python.env", "Python environment", "_probe_python_env"),
+    CheckDefinition("platform.support", "Supported setup", "_probe_platform_support"),
     CheckDefinition("hooks.wired", "Claude hooks", "_probe_hooks_wired"),
     CheckDefinition("jobs.loaded", "Background jobs", "_probe_jobs_loaded"),
     CheckDefinition("jobs.fresh", "Background job freshness", "_probe_jobs_fresh"),
@@ -634,8 +654,22 @@ QUICK_CHECKS = (
         "MCP customizations",
         "_probe_customization_mcp",
     ),
+    CheckDefinition(
+        "customizations.transition",
+        "Role-transition snapshots",
+        "_probe_transition_capsules",
+    ),
+    CheckDefinition(
+        "config.claude_direct_edits",
+        "CLAUDE.md direct edits",
+        "_probe_claude_direct_edits",
+    ),
     CheckDefinition("core.drift", "Shipped-file drift", "_probe_core_drift"),
-    CheckDefinition("mail.apple-search", "Apple Mail search", "_probe_apple_mail_search"),
+    CheckDefinition(
+        "mail.apple-search", "Apple Mail search (local — not connector-based)", "_probe_apple_mail_search"
+    ),
+    CheckDefinition("rituals.duration", "Ritual run times", "_probe_ritual_duration"),
+    CheckDefinition("backup.freshness", "Vault backups", "_probe_backup_freshness"),
     CheckDefinition("doctor.self", "Doctor instruments", "_probe_doctor_self"),
 )
 
@@ -656,12 +690,51 @@ DEEP_CHECKS = (
     CheckDefinition("config.claude_composition", "CLAUDE customisations live", "_probe_claude_composition"),
     CheckDefinition("update.post-canary", "Post-update canary", "_probe_post_update_canary"),
     CheckDefinition("calendar.access", "Calendar access", "_probe_calendar_access"),
+    CheckDefinition("helper.privacy", "Dex Helper", "_probe_helper_privacy"),
     CheckDefinition("qmd.live", "Semantic search", "_probe_qmd_live"),
     CheckDefinition("integrations.enabled", "Enabled integrations", "_probe_integrations_enabled"),
     CheckDefinition("mcp.importable", "MCP imports", "_probe_mcp_importable"),
     CheckDefinition("smoke.journeys", "End-to-end smoke journeys", "_probe_smoke_journeys"),
-    CheckDefinition("backup.freshness", "Vault backups", "_probe_backup_freshness"),
 )
+
+START_PROGRESS = "Starting Dex checkup..."
+HEAL_PROGRESS = "Apply safe Tier-1 repairs before checking."
+CHECK_PROGRESS = "Checking this Dex install (read-only)..."
+ADOPTION_PROGRESS = "Summarizing what Dex can adopt..."
+SAVE_PROGRESS = "Saving the checkup result..."
+SNAPSHOT_PROGRESS = "Publishing the latest health snapshot..."
+
+HEAL_STAGE_PATHS = "paths.export"
+HEAL_STAGE_EXECUTABLES = "scripts.permissions"
+HEAL_STAGE_ENV = "vault.env"
+HEAL_STAGE_ENTITIES = "entity.engine"
+HEAL_STAGE_PREFLIGHT = "preflight.queue"
+HEAL_STAGE_ROOMS = "capabilities.rooms"
+HEAL_STAGE_COMPOSITION = "config.claude_composition"
+HEAL_STAGE_COMMIT = "tier-1.commit"
+
+
+def _progress(message: str) -> None:
+    """Narrate collector stages on stderr without touching the JSON report.
+
+    Silence used to mean the process was still working. A hang inside a probe
+    produced no output until SIGTERM (exit 143). A stuck repair can still run
+    long; heals are not time-boxed and must finish or fail in-thread.
+    """
+    print(message, file=sys.stderr, flush=True)
+
+
+def _progress_if(enabled: bool, message: str) -> None:
+    if enabled:
+        _progress(message)
+
+
+def _check_progress(definition: CheckDefinition) -> str:
+    return f"Checking {definition.id}..."
+
+
+def _heal_stage_progress(stage: str) -> str:
+    return f"Healing {stage}..."
 
 
 def _one_line(value: object) -> str:
@@ -708,6 +781,27 @@ def _load_yaml(path: Path) -> object:
     from core.utils.strict_yaml import load_yaml_path
 
     return load_yaml_path(path)
+
+
+def _read_text(path: Path) -> str:
+    """Read a vault or install file as UTF-8. Never use the Windows locale codec."""
+    return text_io.read_text(path)
+
+
+def _emit_utf8(text: str, *, stream=None) -> None:
+    """Print JSON even when the Windows console uses a legacy code page."""
+    if stream is None:
+        stream = sys.stdout
+    try:
+        print(text, file=stream)
+        return
+    except UnicodeEncodeError:
+        payload = text if text.endswith("\n") else f"{text}\n"
+        buffer = getattr(stream, "buffer", None)
+        if buffer is None:
+            raise
+        buffer.write(payload.encode("utf-8"))
+        buffer.flush()
 
 
 def _result_json(definition: CheckDefinition, result: ProbeResult) -> dict[str, Any]:
@@ -757,6 +851,8 @@ def _repo_shipped_executables(context: DoctorContext) -> list[Path]:
         ["git", "-C", str(context.repo_root), "ls-files", "--stage", "-z"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=10,
         check=False,
     )
@@ -792,6 +888,8 @@ def _requeue_entity_dead_letters(context: DoctorContext) -> dict[str, Any]:
         cwd=context.repo_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         check=False,
         env={
@@ -826,12 +924,31 @@ def _tighten_env_permissions(context: DoctorContext) -> None:
             raise OSError(".env changed identity during the permission repair")
         if hasattr(os, "geteuid") and opened.st_uid != os.geteuid():
             raise OSError(".env is owned by another user")
-        os.fchmod(descriptor, 0o600)
+        fchmod(descriptor, 0o600, path=context.vault_root / ".env")
     finally:
         os.close(descriptor)
 
 
-def _apply_t1_heals(context: DoctorContext) -> tuple[dict[str, list[str]], list[str]]:
+def _t1_stage(
+    errors: list[str],
+    error_prefix: str,
+    operation,
+    *,
+    error_types: tuple[type[BaseException], ...] = (Exception,),
+):
+    """Run one Tier-1 heal in-process. Failures stay in-thread; later stages continue."""
+    try:
+        return operation()
+    except error_types as error:
+        errors.append(f"{error_prefix}: {_one_line(error)}")
+        return None
+
+
+def _apply_t1_heals(
+    context: DoctorContext,
+    *,
+    progress: bool = False,
+) -> tuple[dict[str, list[str]], list[str]]:
     """Preview and apply contract-authorized Tier-1 repairs through the service.
 
     Returns applied actions keyed by the check id they belong to — routing on
@@ -843,6 +960,9 @@ def _apply_t1_heals(context: DoctorContext) -> tuple[dict[str, list[str]], list[
     planned_paths_export = False
     planned_executables: list[str] = []
 
+    def announce(stage: str) -> None:
+        _progress_if(progress, _heal_stage_progress(stage))
+
     missing_directories = [context.core_path(name) for name in PARA_PATH_NAMES if not context.core_path(name).is_dir()]
     if missing_directories:
         names = ", ".join(directory.name for directory in missing_directories)
@@ -851,11 +971,12 @@ def _apply_t1_heals(context: DoctorContext) -> tuple[dict[str, list[str]], list[
             f"receipt-declared transaction writes: {names}"
         )
 
-    try:
+    def _plan_paths_export() -> None:
+        nonlocal planned_paths_export
         expected_paths = _paths_export_for(context)
         current_paths: object = None
         try:
-            current_paths = json.loads(context.paths_json_path.read_text())
+            current_paths = json.loads(_read_text(context.paths_json_path))
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             pass
         if current_paths != expected_paths:
@@ -873,13 +994,21 @@ def _apply_t1_heals(context: DoctorContext) -> tuple[dict[str, list[str]], list[
                 )
             )
             planned_paths_export = True
-    except Exception as error:
-        errors.append(f"Path-export heal failed: {_one_line(error)}")
 
-    try:
-        shipped_executables = _repo_shipped_executables(context)
-    except Exception as error:
-        errors.append(f"Executable-mode heal failed: {_one_line(error)}")
+    announce(HEAL_STAGE_PATHS)
+    _t1_stage(
+        errors,
+        "Path-export heal failed",
+        _plan_paths_export,
+    )
+
+    announce(HEAL_STAGE_EXECUTABLES)
+    shipped_executables = _t1_stage(
+        errors,
+        "Executable-mode heal failed",
+        lambda: _repo_shipped_executables(context),
+    )
+    if shipped_executables is None:
         shipped_executables = []
     for script in shipped_executables:
         try:
@@ -903,7 +1032,7 @@ def _apply_t1_heals(context: DoctorContext) -> tuple[dict[str, list[str]], list[
         except OSError as error:
             errors.append(f"Executable-mode heal failed for {script}: {_one_line(error)}")
 
-    try:
+    def _heal_env() -> None:
         finding = _env_permission_finding(context)
         if finding is not None and finding.auto_tighten:
             # Metadata-only repair: never reads, copies, or snapshots the
@@ -914,12 +1043,18 @@ def _apply_t1_heals(context: DoctorContext) -> tuple[dict[str, list[str]], list[
             actions.setdefault("vault.configs", []).append(
                 "tightened .env to owner-only permissions"
             )
-    except OSError as error:
-        errors.append(f".env permission heal failed: {_one_line(error)}")
+
+    announce(HEAL_STAGE_ENV)
+    _t1_stage(
+        errors,
+        ".env permission heal failed",
+        _heal_env,
+        error_types=(OSError,),
+    )
 
     dead_letter_path = context.vault_root / "System" / ".dex" / "entity-dead-letter.jsonl"
     if dead_letter_path.exists():
-        try:
+        def _heal_dead_letters() -> None:
             healed = _requeue_entity_dead_letters(context)
             requeued = healed["requeued"]
             if requeued:
@@ -927,20 +1062,30 @@ def _apply_t1_heals(context: DoctorContext) -> tuple[dict[str, list[str]], list[
                 actions.setdefault("entity.engine", []).append(
                     f"re-queued {requeued} dead-lettered entity {noun} with retry counters reset"
                 )
-        except Exception as error:
-            errors.append(f"Entity-write heal failed: {_one_line(error)}")
 
-    try:
+        announce(HEAL_STAGE_ENTITIES)
+        _t1_stage(
+            errors,
+            "Entity-write heal failed",
+            _heal_dead_letters,
+        )
+
+    def _heal_preflight() -> None:
         acknowledged = _acknowledge_resolved_preflight_errors(context)
         if acknowledged:
             noun = "error" if acknowledged == 1 else "errors"
             actions.setdefault("preflight.queue", []).append(
                 f"acknowledged {acknowledged} resolved preflight {noun}"
             )
-    except Exception as error:
-        errors.append(f"Preflight-queue heal failed: {_one_line(error)}")
 
-    try:
+    announce(HEAL_STAGE_PREFLIGHT)
+    _t1_stage(
+        errors,
+        "Preflight-queue heal failed",
+        _heal_preflight,
+    )
+
+    def _heal_rooms() -> None:
         room_health = _probe_capability_rooms(context)
         if (
             room_health.verdict == "BROKEN"
@@ -958,18 +1103,28 @@ def _apply_t1_heals(context: DoctorContext) -> tuple[dict[str, list[str]], list[
             actions.setdefault("capabilities.rooms", []).append(
                 "reconciled capability room assets without deleting user content"
             )
-    except Exception as error:
-        errors.append(f"Capability-room heal failed: {_one_line(error)}")
 
-    try:
+    announce(HEAL_STAGE_ROOMS)
+    _t1_stage(
+        errors,
+        "Capability-room heal failed",
+        _heal_rooms,
+    )
+
+    def _heal_composition() -> None:
         composition_action = _heal_claude_composition(context)
         if composition_action:
             actions.setdefault("config.claude_composition", []).append(composition_action)
-    except Exception as error:
-        errors.append(f"CLAUDE.md refresh failed: {_one_line(error)}")
+
+    announce(HEAL_STAGE_COMPOSITION)
+    _t1_stage(
+        errors,
+        "CLAUDE.md refresh failed",
+        _heal_composition,
+    )
 
     if planned:
-        try:
+        def _commit_planned() -> None:
             preview = lifecycle_service._preview_transaction(
                 context.vault_root,
                 planned,
@@ -981,9 +1136,6 @@ def _apply_t1_heals(context: DoctorContext) -> tuple[dict[str, list[str]], list[
                 purpose="doctor-tier-1",
                 approved_token=str(preview["approval_token"]),
             )
-        except Exception as error:
-            errors.append(f"Tier-1 transaction failed: {_one_line(error)}")
-        else:
             if planned_paths_export:
                 actions.setdefault("vault.structure", []).append("regenerated core/paths.json")
             if planned_executables:
@@ -991,6 +1143,13 @@ def _apply_t1_heals(context: DoctorContext) -> tuple[dict[str, list[str]], list[
                 actions.setdefault("vault.structure", []).append(
                     f"restored executable {noun} on {', '.join(planned_executables)}"
                 )
+
+        announce(HEAL_STAGE_COMMIT)
+        _t1_stage(
+            errors,
+            "Tier-1 transaction failed",
+            _commit_planned,
+        )
 
     return actions, errors
 
@@ -1017,47 +1176,53 @@ def _write_last_run(report: dict[str, Any], context: DoctorContext) -> None:
     )
 
 
-def _check_definition(check_id: str) -> CheckDefinition:
-    for definition in (*QUICK_CHECKS, *DEEP_CHECKS):
-        if definition.id == check_id:
-            return definition
-    raise ValueError(f"Unknown doctor check {check_id!r}")
-
-
 def collect(
     *,
     deep: bool = False,
     heal: bool = False,
+    progress: bool = False,
     context: DoctorContext | None = None,
-    check_id: str | None = None,
+    only: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Run the selected registry and return its JSON-serializable report."""
+    """Run the selected registry and return its JSON-serializable report.
+
+    ``only`` narrows the registry to the named check ids (``doctor.self`` is
+    always kept). A skill that needs one live answer, such as whether Apple
+    Mail search is usable before the morning plan reads mail, asks for that
+    check alone instead of paying for every live probe. An unknown id is an
+    error rather than a silently empty report.
+    """
+    _progress_if(progress, START_PROGRESS)
     context = context or DoctorContext.from_environment()
-    focused = check_id is not None
-    if focused and deep:
-        raise ValueError("A focused check cannot run the full deep registry")
-    if focused:
-        assert check_id is not None
-        target = _check_definition(check_id)
-        definitions = [target]
-        if target.id != "doctor.self":
-            definitions.append(_check_definition("doctor.self"))
-    elif deep:
-        definitions = [*QUICK_CHECKS, *DEEP_CHECKS]
-    else:
-        definitions = list(QUICK_CHECKS)
+    definitions = [*QUICK_CHECKS, *DEEP_CHECKS] if deep else list(QUICK_CHECKS)
+    if only:
+        wanted = set(only)
+        known = {definition.id for definition in definitions}
+        unknown = sorted(wanted - known)
+        if unknown:
+            registry = "deep" if deep else "quick"
+            raise ValueError(
+                f"unknown check id(s) for the {registry} registry: {', '.join(unknown)}"
+            )
+        definitions = [
+            definition
+            for definition in definitions
+            if definition.id in wanted or definition.id == "doctor.self"
+        ]
     results: dict[str, ProbeResult] = {}
     failed: list[dict[str, str]] = []
 
     t1_actions: dict[str, list[str]] = {}
     if heal:
+        _progress_if(progress, HEAL_PROGRESS)
         try:
-            t1_actions, t1_errors = _apply_t1_heals(context)
+            t1_actions, t1_errors = _apply_t1_heals(context, progress=progress)
             if t1_errors:
                 failed.append({"id": "doctor.self", "error": "; ".join(t1_errors)})
         except Exception as error:
             failed.append({"id": "doctor.self", "error": _one_line(error)})
 
+    _progress_if(progress, CHECK_PROGRESS)
     # One classification pass over ~/Library/LaunchAgents is shared by
     # jobs.loaded and jobs.fresh instead of re-parsing every plist twice.
     _begin_launch_agent_scan_scope(context)
@@ -1065,6 +1230,7 @@ def collect(
         for definition in definitions:
             if definition.id == "doctor.self":
                 continue
+            _progress_if(progress, _check_progress(definition))
             try:
                 result = globals()[definition.probe](context)
             except Exception as error:
@@ -1162,6 +1328,7 @@ def collect(
     else:
         self_result = ProbeResult(
             "OK",
+            f"All {len(definitions)} selected probes completed" if only else
             f"All {len(definitions)} probes completed and the last-run report target is writable",
         )
     results["doctor.self"] = self_result
@@ -1169,7 +1336,7 @@ def collect(
     checks = [_result_json(definition, results[definition.id]) for definition in definitions]
     report = {
         "generated_at": context.now.isoformat(),
-        "mode": "focused" if focused else ("deep" if deep else "quick"),
+        "mode": "deep" if deep else "quick",
         "instruments": {
             "attempted": len(definitions),
             "completed": len(definitions) - len(failed),
@@ -1178,8 +1345,10 @@ def collect(
         "checks": checks,
         "summary": _summary(checks),
     }
-    if not focused:
-        report["adoption"] = collect_adoption_report(context).to_dict()
+    if only:
+        return report
+    _progress_if(progress, ADOPTION_PROGRESS)
+    report["adoption"] = collect_adoption_report(context).to_dict()
     if deep:
         assessment_result = results.get("customizations.assessment")
         if (
@@ -1196,9 +1365,7 @@ def collect(
                 migration_status_result.structured_detail
             )
 
-    if focused:
-        return report
-
+    _progress_if(progress, SAVE_PROGRESS)
     try:
         _write_last_run(report, context)
     except Exception as error:
@@ -1264,6 +1431,78 @@ def _probe_vault_structure(context: DoctorContext) -> ProbeResult:
     return ProbeResult("OK", "All standard PARA directories exist")
 
 
+def _probe_harness_capabilities(context: DoctorContext) -> ProbeResult:
+    """Report the saved host contract without promoting guided work to automatic."""
+    from core.harnesses.registry import get_platform_release, get_profile
+    from core.onboarding.harness_receipt import (
+        HarnessReceiptError,
+        read_receipt,
+        summarize_receipt,
+    )
+
+    try:
+        receipt = read_receipt(context.vault_root)
+    except HarnessReceiptError as error:
+        return ProbeResult(
+            "BROKEN",
+            f"The saved agent harness profile is invalid: {_one_line(error)}",
+            Heal(
+                tier=3,
+                action=(
+                    "Run /setup and confirm the agent harness selection again; "
+                    "Dex will replace only this receipt."
+                ),
+                applied=False,
+            ),
+        )
+    if receipt is None:
+        return ProbeResult(
+            "OFF",
+            (
+                "Agent harness capabilities have not been recorded yet; run /setup to "
+                "record your harnesses without restarting onboarding"
+            ),
+        )
+
+    summary = summarize_receipt(receipt)
+    platform_release = get_platform_release()
+    summary["platform"] = platform_release
+    display_names = [
+        str(profile["display_name"])
+        for profile in receipt["profiles"]
+        if isinstance(profile, dict)
+    ]
+    limitations: dict[str, list[str]] = {}
+    limitation_notes: list[str] = []
+    for selected_id in summary["selected"]:
+        if not isinstance(selected_id, str):
+            continue
+        try:
+            live_profile = get_profile(selected_id)
+        except KeyError:
+            limitations[selected_id] = []
+            continue
+        notes = [str(note) for note in live_profile.limitations]
+        limitations[selected_id] = notes
+        limitation_notes.extend(
+            f"{live_profile.display_name}: {note}" for note in notes if note
+        )
+    summary["limitations"] = limitations
+    modes = summary["modes"]
+    assert isinstance(modes, dict)
+    detail = (
+        f"Selected {', '.join(display_names)}: "
+        f"{modes['automatic']} automatic, "
+        f"{modes['on_demand']} on demand, "
+        f"{modes['guided']} guided, and "
+        f"{modes['unavailable']} unavailable capability assignments; "
+        f"{platform_release['label']} is {platform_release['readiness'].replace('_', ' ')}"
+    )
+    if limitation_notes:
+        detail = f"{detail}. {' '.join(limitation_notes)}"
+    return ProbeResult("OK", detail, structured_detail=summary)
+
+
 @dataclass(frozen=True)
 class EnvPermissionFinding:
     """One diagnosable problem with the vault-root .env's file authority."""
@@ -1271,6 +1510,24 @@ class EnvPermissionFinding:
     detail: str
     heal: Heal
     auto_tighten: bool
+
+
+WINDOWS_ENV_PERMISSION_UNKNOWN = (
+    "file permissions are not checked on Windows yet"
+)
+
+
+def _windows_env_permission_unknown(context: DoctorContext) -> str | None:
+    """Windows .env authority is UNKNOWN until the ACL check lands (Phase 5).
+
+    Returning None on a missing .env is not a permission OK. A present .env
+    must never look checked.
+    """
+    if os.name == "posix":
+        return None
+    if (context.vault_root / ".env").exists():
+        return WINDOWS_ENV_PERMISSION_UNKNOWN
+    return None
 
 
 def _env_permission_finding(context: DoctorContext) -> EnvPermissionFinding | None:
@@ -1359,7 +1616,7 @@ def _probe_vault_configs(context: DoctorContext) -> ProbeResult:
             if kind == "yaml":
                 parsed = _load_yaml(config_path)
             else:
-                parsed = json.loads(config_path.read_text())
+                parsed = json.loads(_read_text(config_path))
             if parsed is not None and not isinstance(parsed, dict):
                 raise ValueError("top level must be an object")
         except ImportError:
@@ -1367,6 +1624,7 @@ def _probe_vault_configs(context: DoctorContext) -> ProbeResult:
         except Exception as error:
             failures.append(f"{config_path.name} could not be parsed ({_one_line(error)})")
     env_finding = _env_permission_finding(context)
+    windows_env_unknown = _windows_env_permission_unknown(context)
     if failures:
         # The parse failures keep the Tier-3 hand-repair heal, but the
         # security finding must never be masked by an unrelated config
@@ -1374,6 +1632,8 @@ def _probe_vault_configs(context: DoctorContext) -> ProbeResult:
         detail = "; ".join(failures)
         if env_finding is not None:
             detail += f"; {env_finding.detail}"
+        elif windows_env_unknown is not None:
+            detail += f"; {windows_env_unknown}"
         return ProbeResult(
             "BROKEN",
             detail,
@@ -1381,6 +1641,8 @@ def _probe_vault_configs(context: DoctorContext) -> ProbeResult:
         )
     if env_finding is not None:
         return ProbeResult("BROKEN", env_finding.detail, env_finding.heal)
+    if windows_env_unknown is not None:
+        return ProbeResult("UNKNOWN", windows_env_unknown)
     return ProbeResult("OK", "user-profile.yaml, pillars.yaml, and .claude/settings.json all parse")
 
 
@@ -1766,6 +2028,46 @@ def collect_adoption_report(context: DoctorContext) -> AdoptionReport:
     )
 
 
+def _probe_lifecycle_byte_mode(context: DoctorContext) -> ProbeResult:
+    """Read-only check that Dex's own bookkeeping files are in a readable form."""
+    from core.lifecycle.byte_mode import detect
+
+    try:
+        report = detect(context.vault_root)
+    except Exception as error:
+        return ProbeResult(
+            "UNKNOWN",
+            f"Dex could not check its own bookkeeping files: {_one_line(error)}",
+        )
+    if report.blocking:
+        first = report.blocking[0].record
+        return ProbeResult(
+            "BROKEN",
+            f"Dex found a bookkeeping file it cannot safely repair on its own: {first}. "
+            "Nothing was changed.",
+            Heal(tier=3, action="Repair by hand or report with /feedback."),
+        )
+    if report.findings:
+        return ProbeResult(
+            "BROKEN",
+            "Some of Dex's own bookkeeping files were saved with Windows line endings, "
+            "which can block updates and undo. Your notes were not touched.",
+            Heal(
+                tier=2,
+                action="Repair Dex's bookkeeping files (a copy is kept first).",
+            ),
+        )
+    if sys.platform != "win32":
+        return ProbeResult(
+            "OK",
+            "not applicable on this platform",
+        )
+    return ProbeResult(
+        "OK",
+        "Dex's own bookkeeping files are in the readable form this copy expects.",
+    )
+
+
 def _probe_release_catalog(context: DoctorContext) -> ProbeResult:
     """Validate the installed release catalog without changing the vault."""
     catalog_path = _release_catalog_path(context)
@@ -1825,15 +2127,107 @@ def _customization_persistence_detail(
     return detail
 
 
+def _release_anchor_note(baseline_detail: dict[str, object]) -> str:
+    """One plain sentence about the release anchor, empty when none exists.
+
+    The anchor is the re-anchoring design's repair evidence
+    (System/.dex/release-anchor.json). A verified anchor is reported as such.
+    A record that still names the previous version after an update is a
+    refresh leftover, not an untrusted file. Any other rejected anchor —
+    present but unprovable, so ignored — is a warning naming the exact error
+    the fail-closed consumer recorded.
+    """
+    from core.lifecycle.release_anchor import (
+        proof_record_needs_refresh,
+        proof_record_refresh_notice,
+    )
+
+    anchor_state = baseline_detail.get("anchor_state")
+    if anchor_state == "verified":
+        # FOUNDER COPY - DRAFT PENDING APPROVAL (re-anchoring ruling 5).
+        return (
+            " A saved proof record vouches for the files that came with Dex "
+            "in this vault."
+        )
+    if proof_record_needs_refresh(
+        anchor_state=str(anchor_state or ""),
+        errors=baseline_detail.get("errors"),
+    ):
+        # FOUNDER COPY - DRAFT PENDING APPROVAL (DEX-257).
+        return " " + proof_record_refresh_notice(oneline=True)
+    if anchor_state == "rejected":
+        errors = baseline_detail.get("errors")
+        named = next(
+            (
+                error
+                for error in (errors if isinstance(errors, list) else [])
+                if isinstance(error, str) and "release anchor" in error
+            ),
+            "the anchor could not be verified",
+        )
+        # FOUNDER COPY - DRAFT PENDING APPROVAL (re-anchoring ruling 5).
+        return (
+            " Warning: a proof record is present but couldn't be trusted, so "
+            f"Dex ignored it: {named}. Run the guided repair in /dex-doctor "
+            "again to replace it."
+        )
+    return ""
+
+
 def _probe_customization_assessment(context: DoctorContext) -> ProbeResult:
     """Build the read-only customization assessment entirely in memory."""
     from core.customization_migration.report import assessment_report
     from core.customization_migration.service import assess
+    from core.lifecycle.customizations import load_release_baseline
 
     assessment = assess(context.vault_root)
     authority = _customization_persistence_detail(
         assessment_report(assessment)
     )
+    # Release-anchor awareness (re-anchoring design): the baseline's own
+    # anchor_state travels in the structured detail so the surface can render
+    # it, and the human-readable detail carries a verified/rejected note.
+    baseline_detail = load_release_baseline(context.vault_root).to_dict()
+    authority["release_baseline"] = baseline_detail
+    from core.customization_migration.model import exclusion_guidance
+    from core.dev_only import TIDY_DEV_LEFTOVERS_DRY_RUN
+
+    anchor_state = baseline_detail.get("anchor_state")
+    leftover_paths = [
+        exclusion.path
+        for exclusion in assessment.exclusions
+        if exclusion.reason == "dev-only-leftover"
+    ]
+    authority["dev_only_leftovers"] = {
+        "count": len(leftover_paths),
+        "repair_command": TIDY_DEV_LEFTOVERS_DRY_RUN,
+    }
+    exclusions = authority.get("exclusions")
+    if isinstance(exclusions, list):
+        rewritten = []
+        for item in exclusions:
+            if not isinstance(item, dict):
+                rewritten.append(item)
+                continue
+            reason = item.get("reason")
+            if reason == "release-identity-unproved":
+                updated = dict(item)
+                updated["guidance"] = exclusion_guidance(
+                    "release-identity-unproved",
+                    anchor_state=str(anchor_state) if anchor_state else None,
+                )
+                rewritten.append(updated)
+            else:
+                rewritten.append(item)
+        authority["exclusions"] = rewritten
+    leftover_note = ""
+    if leftover_paths:
+        # FOUNDER COPY - DRAFT PENDING APPROVAL (DEX-277).
+        leftover_note = (
+            " Tidy leftover developer files with: "
+            f"{TIDY_DEV_LEFTOVERS_DRY_RUN}"
+        )
+    anchor_note = _release_anchor_note(baseline_detail)
     catalog_path = _release_catalog_path(context)
     if os.path.lexists(catalog_path):
         try:
@@ -1848,7 +2242,11 @@ def _probe_customization_assessment(context: DoctorContext) -> ProbeResult:
         return ProbeResult(
             "UNKNOWN",
             "I couldn't verify which Dex version is installed, so I can't tell you "
-            "what you've changed.",
+            "what you've changed. There's a guided repair that can set a starting "
+            "version from the official record — it only writes the version "
+            "paperwork, never your notes or the files you have changed. Open the "
+            "Terminal app in your Dex vault folder and run: "
+            "python3 -m core.update.reanchor_cli --dry-run" + anchor_note,
             structured_detail=authority,
         )
     if assessment.completeness == "UNKNOWN":
@@ -1858,7 +2256,7 @@ def _probe_customization_assessment(context: DoctorContext) -> ProbeResult:
             "UNKNOWN",
             f"I found {observed} {noun}, but couldn't prove the inventory is complete "
             f"({', '.join(assessment.incomplete_reasons)}). Review the listed exclusions "
-            "before creating a Capsule.",
+            "before creating a Capsule." + leftover_note + anchor_note,
             structured_detail=authority,
         )
     count = assessment.identity.customization_count
@@ -1867,7 +2265,9 @@ def _probe_customization_assessment(context: DoctorContext) -> ProbeResult:
     blocked_suffix = f", {blocked_count} blocked" if blocked_count else ""
     return ProbeResult(
         "OK",
-        f"Customization assessment completed: {count} {noun}{blocked_suffix}",
+        f"Customization assessment completed: {count} {noun}{blocked_suffix}"
+        + leftover_note
+        + anchor_note,
         structured_detail=authority,
     )
 
@@ -2157,13 +2557,108 @@ def _probe_customization_migration_status(context: DoctorContext) -> ProbeResult
     return ProbeResult("OK", detail, structured_detail=structured_detail)
 
 
+def _transition_capsule_date(capsule_id: str) -> str:
+    """The capture date embedded in a canonical tcap-YYYYMMDDT... id."""
+    stamp = capsule_id[5:13]
+    return f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}"
+
+
+def _transition_history_note(capsule_ids: tuple[str, ...]) -> str:
+    """Name the earlier snapshots by id only; only the latest is verified."""
+    older = capsule_ids[:-1]
+    if not older:
+        return ""
+    shown = ", ".join(older[-3:])
+    if len(older) > 3:
+        shown += f" and {len(older) - 3} more"
+    noun = "snapshot" if len(older) == 1 else "snapshots"
+    return f"; {len(older)} earlier {noun} kept ({shown})"
+
+
+def _probe_transition_capsules(context: DoctorContext) -> ProbeResult:
+    """Verify the latest role-transition snapshot without changing the vault."""
+    try:
+        from core.customization_migration import transition
+    except ModuleNotFoundError as error:
+        missing = error.name or ""
+        if missing == "core.customization_migration" or missing.startswith(
+            "core.customization_migration."
+        ):
+            return ProbeResult(
+                "OFF",
+                "Role-transition snapshots are unavailable on this older Dex release",
+            )
+        return ProbeResult(
+            "UNKNOWN",
+            f"The role-transition snapshot module could not load: {_one_line(error)}",
+        )
+
+    try:
+        capsule_ids = transition.list_transition_capsule_ids(context.vault_root)
+    except Exception as error:
+        return ProbeResult(
+            "UNKNOWN",
+            f"The role-transition snapshots could not be listed: {_one_line(error)}",
+        )
+    if not capsule_ids:
+        return ProbeResult(
+            "OFF",
+            "No role transition has been recorded; a snapshot is taken "
+            "automatically when onboarding reruns over a completed vault",
+        )
+
+    latest = capsule_ids[-1]
+    identity = f"{latest}, taken {_transition_capsule_date(latest)}"
+    history = _transition_history_note(capsule_ids)
+    try:
+        report = transition.verify_transition(context.vault_root, latest)
+    except transition.TransitionCapsuleError as error:
+        return ProbeResult(
+            "UNKNOWN",
+            f"The latest role-transition snapshot ({identity}) could not be "
+            f"verified: {_one_line(error)}",
+        )
+    except Exception as error:
+        return ProbeResult(
+            "UNKNOWN",
+            f"The role-transition verification could not run: {_one_line(error)}",
+        )
+    verified = report.get("verified") if isinstance(report, dict) else None
+    summary = report.get("summary") if isinstance(report, dict) else None
+    if type(verified) is not bool or not isinstance(summary, str) or not summary:
+        return ProbeResult(
+            "UNKNOWN",
+            "The role-transition verification report was structurally incomplete",
+        )
+    if verified:
+        return ProbeResult(
+            "OK",
+            f"The latest role-transition snapshot ({identity}) verifies: "
+            f"{summary.rstrip('.')}{history}",
+        )
+    return ProbeResult(
+        "BROKEN",
+        "The live settings have drifted from the latest role-transition "
+        f"snapshot ({identity}): {summary.rstrip('.')}{history}",
+        heal=Heal(
+            tier=3,
+            action=(
+                "Review the drift through the reset skill: verify_transition "
+                "shows the full diff, and restore_transition_capsule can put "
+                "System/user-profile.yaml and System/pillars.yaml back exactly "
+                "as captured (dry-run first). Nothing is restored automatically."
+            ),
+        ),
+    )
+
+
 def _mcp_config_path(context: DoctorContext) -> Path:
     with _vault_environment(context):
         return preflight.get_mcp_config_path()
 
 
 def _load_mcp_config(context: DoctorContext) -> dict[str, Any]:
-    loaded = json.loads(_mcp_config_path(context).read_text())
+    loaded = json.loads(_read_text(_mcp_config_path(context)))
     if (
         not isinstance(loaded, dict)
         or "mcpServers" not in loaded
@@ -2249,7 +2744,14 @@ def _probe_mcp_registered(context: DoctorContext) -> ProbeResult:
     try:
         config = _load_mcp_config(context)
         missing = []
+        checked = 0
         for name, entry in config["mcpServers"].items():
+            if (
+                apple_mail_health.is_mail_registration(name, entry)
+                and not apple_mail_health.local_consent(context.home)
+            ):
+                continue
+            checked += 1
             if not isinstance(entry, dict):
                 raise ValueError(f"{name} must contain an object")
             serialized_entry = json.dumps(entry)
@@ -2289,7 +2791,7 @@ def _probe_mcp_registered(context: DoctorContext) -> ProbeResult:
         "OK",
         _with_mcp_config_note(
             context,
-            f"All {len(config['mcpServers'])} registered MCP entries have valid targets",
+            f"All {checked} registered MCP entries have valid targets",
         ),
     )
 
@@ -2339,6 +2841,8 @@ print(json.dumps(missing))
         [str(python), "-c", code],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=15,
         check=False,
     )
@@ -2347,8 +2851,32 @@ print(json.dumps(missing))
     return (lambda missing: (not missing, missing))(json.loads(result.stdout))
 
 
+def _vault_python_interpreter(context: DoctorContext) -> Path:
+    if os.name == "nt":
+        return context.vault_root / ".venv" / "Scripts" / "python.exe"
+    return context.vault_root / ".venv" / "bin" / "python"
+
+
+def _probe_platform_support(context: DoctorContext) -> ProbeResult:
+    try:
+        report = platform_support.probe(vault_root=context.vault_root)
+    except Exception as error:
+        return ProbeResult("UNKNOWN", _one_line(error))
+    detail = "; ".join(item.text for item in report.messages) or (
+        f"{report.family} setup is {report.verdict}"
+    )
+    if report.verdict == "unsupported":
+        action = report.messages[0].text if report.messages else detail
+        return ProbeResult(
+            "BROKEN",
+            detail,
+            Heal(tier=3, action=action, applied=False),
+        )
+    return ProbeResult("OK", detail)
+
+
 def _probe_python_env(context: DoctorContext) -> ProbeResult:
-    python = context.vault_root / ".venv" / "bin" / "python"
+    python = _vault_python_interpreter(context)
     if not python.is_file() or not os.access(python, os.X_OK):
         return ProbeResult(
             "BROKEN",
@@ -2411,7 +2939,7 @@ def _missing_hook_executable(command: str, context: DoctorContext) -> str | None
 
 def _probe_hooks_wired(context: DoctorContext) -> ProbeResult:
     settings_path = context.vault_root / ".claude" / "settings.json"
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(_read_text(settings_path))
     if not isinstance(settings, dict):
         raise ValueError(".claude/settings.json must contain an object")
     hooks = settings.get("hooks", {})
@@ -2570,6 +3098,8 @@ def _plist_interpreter(plist: Path) -> str:
         ["plutil", "-extract", "ProgramArguments.0", "raw", str(plist)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=10,
         check=False,
     )
@@ -2589,6 +3119,8 @@ def _launchctl_domain_check() -> None:
         ["launchctl", "list"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=10,
         check=False,
     )
@@ -2602,6 +3134,8 @@ def _launchctl_status(label: str) -> dict[str, int | bool | None]:
         ["launchctl", "list", label],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=10,
         check=False,
     )
@@ -2619,12 +3153,23 @@ def _launchctl_status(label: str) -> dict[str, int | bool | None]:
     }
 
 
+def _looks_like_filesystem_path(value: str) -> bool:
+    """True for vault-relative or absolute paths, including Windows backslashes."""
+    if not value:
+        return False
+    if os.path.isabs(value) or "/" in value or "\\" in value:
+        return True
+    return len(value) >= 2 and value[1] == ":" and value[0].isalpha()
+
+
 def _resolved_interpreter(raw: str, context: DoctorContext) -> str | None:
     expanded = _expand_path_token(raw, context)
-    if "/" not in expanded:
+    if not _looks_like_filesystem_path(expanded):
         return shutil.which(expanded)
-    candidate = Path(expanded)
-    if not candidate.is_absolute():
+    candidate = Path(expanded.replace("\\", "/"))
+    if not candidate.is_absolute() and not (
+        len(expanded) >= 2 and expanded[1] == ":" and expanded[0].isalpha()
+    ):
         candidate = context.vault_root / candidate
     return str(candidate) if candidate.is_file() and os.access(candidate, os.X_OK) else None
 
@@ -2863,7 +3408,12 @@ def _probe_jobs_loaded(context: DoctorContext) -> ProbeResult:
                 elif status["last_exit_status"] is None:
                     unknowns.append(f"{label} is loaded but has no observable LastExitStatus")
                 elif status["last_exit_status"] != 0:
-                    issues.append((2, f"{label} last exited with status {status['last_exit_status']}"))
+                    wait_status = status["last_exit_status"]
+                    signal = wait_status & 0x7f
+                    if signal == 0:
+                        issues.append((2, f"{label} last exited with code {wait_status >> 8}"))
+                    else:
+                        issues.append((2, f"{label} was stopped by signal {signal}"))
     offloaded_note = (
         f"{offloaded_count} launch agent{' is' if offloaded_count == 1 else 's are'} "
         "owned by Dex Solo and offloaded from Core"
@@ -3126,7 +3676,7 @@ def _historical_error_summary(
 
     current_version = None
     try:
-        package = json.loads((context.vault_root / "package.json").read_text())
+        package = json.loads(_read_text(context.vault_root / "package.json"))
         if isinstance(package, dict) and isinstance(package.get("version"), str):
             current_version = package["version"]
     except (OSError, json.JSONDecodeError):
@@ -3304,7 +3854,7 @@ def _probe_capability_rooms(context: DoctorContext) -> ProbeResult:
         else:
             for skill in surfaces.get("skills", []):
                 path = context.vault_root / ".claude/skills" / str(skill)
-                if path.exists() or path.is_symlink():
+                if path.is_symlink() or _skill_directory_has_payload(path):
                     stale_skills.append(f"{room}: {skill}")
 
     findings: list[str] = []
@@ -3374,29 +3924,74 @@ def _unsafe_customization_path(context: DoctorContext, path: Path) -> str | None
     return None
 
 
+def _skill_directory_has_payload(path: Path) -> bool:
+    """True when a skill folder has any real file or symlink.
+
+    An empty folder — or a folder that only contains empty subfolders — is
+    not a skill. Updates can recreate those shells after a user deletes a
+    skill; calling them broken skills is a false alarm.
+    """
+    if path.is_symlink():
+        return True
+    if not path.is_dir():
+        return False
+    try:
+        for current_root, dirnames, filenames in os.walk(path, followlinks=False):
+            if filenames:
+                return True
+            current = Path(current_root)
+            if any((current / name).is_symlink() for name in dirnames):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _customization_skill_directories(context: DoctorContext) -> tuple[list[tuple[Path, bool]], str | None]:
+    """Skill directories plus whether each one is user-owned.
+
+    ``.claude/skills/*-custom`` stays the legacy user convention. New user
+    skills from ``/create-skill`` live under ``.claude/skills-custom/`` and
+    are user-owned even when the folder name has no suffix. Returns an
+    error string when a root itself is unsafe to read.
+    """
+    roots = (
+        (context.vault_root / ".claude" / "skills", False),
+        (context.vault_root / ".claude" / "skills-custom", True),
+    )
+    found: list[tuple[Path, bool]] = []
+    for skills_root, force_user in roots:
+        if not skills_root.exists() and not skills_root.is_symlink():
+            continue
+        root_safety = _unsafe_customization_path(context, skills_root)
+        if root_safety:
+            relative = _display_vault_path(context, skills_root)
+            return [], (
+                f"{relative} {root_safety} and was not read for safety; "
+                f"fix or remove {relative}"
+            )
+        if not skills_root.is_dir():
+            continue
+        for path in sorted(skills_root.iterdir(), key=lambda item: item.name):
+            if path.name in KNOWN_SKILL_CONTAINER_DIRECTORIES:
+                continue
+            try:
+                populated = path.is_symlink() or (
+                    path.is_dir() and _skill_directory_has_payload(path)
+                )
+            except OSError:
+                populated = False
+            if populated:
+                found.append((path, force_user or path.name.endswith("-custom")))
+    return found, None
+
+
 def _probe_customization_skills(context: DoctorContext) -> ProbeResult:
     from core.utils.validators import validate_skill_frontmatter
 
-    skills_root = context.vault_root / ".claude" / "skills"
-    root_safety = _unsafe_customization_path(context, skills_root)
-    if root_safety:
-        relative = _display_vault_path(context, skills_root)
-        return ProbeResult(
-            "UNKNOWN",
-            f"{relative} {root_safety} and was not read for safety; fix or remove {relative}",
-        )
-    skill_directories = sorted(
-        (
-            path
-            for path in skills_root.iterdir()
-            if path.name not in KNOWN_SKILL_CONTAINER_DIRECTORIES
-            and (
-                path.is_symlink()
-                or (path.is_dir() and any(path.iterdir()))
-            )
-        ),
-        key=lambda path: path.name,
-    ) if skills_root.is_dir() else []
+    skill_directories, root_error = _customization_skill_directories(context)
+    if root_error:
+        return ProbeResult("UNKNOWN", root_error)
     catalogued_paths: frozenset[str] | None = None
     catalog_path = _release_catalog_path(context)
     if catalog_path.is_file():
@@ -3413,10 +4008,9 @@ def _probe_customization_skills(context: DoctorContext) -> ProbeResult:
     failures = []
     safety_findings = []
     custom_count = 0
-    for skill_directory in skill_directories:
+    for skill_directory, is_custom in skill_directories:
         skill_path = skill_directory / "SKILL.md"
         relative = _display_vault_path(context, skill_path)
-        is_custom = skill_directory.name.endswith("-custom")
         custom_count += int(is_custom)
         release_carries_skill = catalogued_paths is None or relative in catalogued_paths
         shipped_label = "shipped skill" if release_carries_skill else "skill"
@@ -3513,7 +4107,7 @@ def _probe_customization_mcp(context: DoctorContext) -> ProbeResult:
         )
 
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config = json.loads(_read_text(config_path))
     except (OSError, json.JSONDecodeError) as error:
         return _mcp_customization_failure(
             context,
@@ -3694,6 +4288,8 @@ def _git_result(
             "PATH": safe_path,
         },
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=10,
         check=False,
     )
@@ -3703,7 +4299,7 @@ def _regular_json(path: Path) -> dict[str, Any] | None:
     try:
         if path.is_symlink() or not path.is_file():
             return None
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(_read_text(path))
         return value if isinstance(value, dict) else None
     except (OSError, UnicodeError, json.JSONDecodeError):
         return None
@@ -3757,6 +4353,17 @@ def _probe_vault_git(context: DoctorContext) -> ProbeResult:
         if remote_count == 0
         else f"{remote_count} private backup remote(s) configured"
     )
+    hide_reason = _vault_gitignore_hides_user_regions(context)
+    if hide_reason is not None:
+        return ProbeResult(
+            "UNKNOWN",
+            f"{hide_reason}; the local vault history is otherwise healthy; {suffix}",
+            Heal(
+                tier=2,
+                action="Run /dex-update so Dex can make your notes folders trackable in vault history.",
+                applied=False,
+            ),
+        )
     return ProbeResult("OK", f"The local vault history is healthy; {suffix}")
 
 
@@ -3940,15 +4547,103 @@ def _installed_release_treeish(context: DoctorContext) -> str | None:
     tagged, so the matching tag names the exact installed tree — regardless
     of how far ahead the fetched release tip has moved since.
     """
-    package = _regular_json(context.repo_root / "package.json")
-    version = package.get("version") if isinstance(package, dict) else None
-    if not isinstance(version, str) or not version:
+    version = _package_json_version(context)
+    if version is None:
         return None
     for tag in (f"v{version}", version):
         ref = f"refs/tags/{tag}"
         result = _git_result(context, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
         if result.returncode == 0:
             return ref
+    return None
+
+
+def _package_json_version(context: DoctorContext) -> str | None:
+    package = _regular_json(context.repo_root / "package.json")
+    version = package.get("version") if isinstance(package, dict) else None
+    if not isinstance(version, str) or not version.strip():
+        return None
+    return version.strip()
+
+
+def _semver_tuple(version: str) -> tuple[int, int, int] | None:
+    release = version.lstrip("v").split("-", 1)[0].split("+", 1)[0]
+    parts = release.split(".")
+    if len(parts) < 3:
+        return None
+    try:
+        return (int(parts[0]), int(parts[1]), int(parts[2]))
+    except ValueError:
+        return None
+
+
+def _published_release_version(
+    context: DoctorContext, release_ref: str
+) -> tuple[int, int, int] | None:
+    text = _git_file(context, release_ref, "package.json")
+    if text is None:
+        return None
+    try:
+        package = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    version = package.get("version") if isinstance(package, dict) else None
+    if not isinstance(version, str) or not version:
+        return None
+    return _semver_tuple(version)
+
+
+def _install_is_ahead_of_published_release(
+    context: DoctorContext, release_ref: str
+) -> bool:
+    """True when this checkout's version is newer than the fetched release.
+
+    An unreleased install has no matching tag. Falling back to merge-base
+    with the latest published tip then flags every newer shipped file as
+    drift. Compare versions first; if this install is ahead, Doctor should
+    judge the working tree against HEAD, not the older published tip.
+    """
+    current = _package_json_version(context)
+    current_tuple = _semver_tuple(current) if current else None
+    published = _published_release_version(context, release_ref)
+    if current_tuple is None or published is None:
+        return False
+    return current_tuple > published
+
+
+def _vault_gitignore_hides_user_regions(context: DoctorContext) -> str | None:
+    """Return why a split vault still hides notes folders, or None if tracked."""
+    from core.update.apply_update import GITIGNORE_SECTION_BEGIN, GITIGNORE_SECTION_END
+
+    path = context.vault_root / ".gitignore"
+    if path.is_symlink():
+        return "The vault ignore file is a shortcut, so Doctor will not follow it"
+    if not path.is_file():
+        return (
+            "The vault ignore file is missing, so notes folders may stay hidden "
+            "from vault history — run /dex-update"
+        )
+    try:
+        text = _read_text(path)
+    except (OSError, UnicodeError) as error:
+        return f"Could not read the vault ignore file: {_one_line(str(error))}"
+    if GITIGNORE_SECTION_BEGIN not in text or GITIGNORE_SECTION_END not in text:
+        return (
+            "The vault ignore file is still the product copy, so notes folders "
+            "stay hidden from vault history — run /dex-update"
+        )
+    missing = [
+        region
+        for region in portable_contract.VAULT_REGIONS
+        if f"!/{region}/" not in text
+    ]
+    if missing:
+        count = len(missing)
+        noun = "notes folder" if count == 1 else "notes folders"
+        return (
+            f"The vault ignore file still hides {count} {noun} from vault "
+            "history — run /dex-update"
+        )
     return None
 
 
@@ -4012,7 +4707,7 @@ def _working_file(context: DoctorContext, relative: str) -> str | None:
         if current.is_symlink():
             return None
     try:
-        return path.read_text(encoding="utf-8")
+        return _read_text(path)
     except (OSError, UnicodeError):
         return None
 
@@ -4299,7 +4994,7 @@ def _current_package_json(context: DoctorContext, relative: str) -> dict[str, ob
     if path.is_symlink() or not path.is_file():
         return None
     try:
-        return _package_json_object(path.read_text(encoding="utf-8"))
+        return _package_json_object(_read_text(path))
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -4467,10 +5162,18 @@ def _probe_core_drift(context: DoctorContext) -> ProbeResult:
     # masking a mixed-version vault). package.json records the installed
     # version and releases are tagged, so the matching tag is the installed
     # identity; merge-base stays the fallback for repos without that tag.
+    # Exception: an install whose version is newer than the fetched release
+    # has no tag yet. Merge-base against that older tip would false-flag
+    # every newer shipped file. Compare the working tree to HEAD instead.
+    ahead = False
     baseline = _installed_release_treeish(context)
     if baseline is None:
-        merge_base = _git_result(context, "merge-base", "HEAD", release_ref)
-        baseline = merge_base.stdout.strip() if merge_base.returncode == 0 else release_ref
+        if _install_is_ahead_of_published_release(context, release_ref):
+            baseline = "HEAD"
+            ahead = True
+        else:
+            merge_base = _git_result(context, "merge-base", "HEAD", release_ref)
+            baseline = merge_base.stdout.strip() if merge_base.returncode == 0 else release_ref
     release_entries = _release_tree_entries(context, baseline)
     mismatched = _mismatched_release_blobs(context, release_entries)
     candidates = sorted(
@@ -4486,6 +5189,12 @@ def _probe_core_drift(context: DoctorContext) -> ProbeResult:
         or not _only_sanctioned_file_changes(context, baseline, relative)
     ]
     if not drifted:
+        if ahead:
+            return ProbeResult(
+                "OK",
+                "No tracked shipped files differ from this checkout; "
+                "this install is ahead of the latest published release",
+            )
         return ProbeResult("OK", "No tracked shipped files differ from the installed release")
     return ProbeResult(
         "UNKNOWN",
@@ -4511,13 +5220,13 @@ def _probe_entity_engine(context: DoctorContext) -> ProbeResult:
             context.vault_root / "System" / ".dex" / "entity-dead-letter.jsonl"
         )
 
-        contacts = json.loads(contacts_path.read_text()) if contacts_path.exists() else {}
-        suggestions = json.loads(suggestions_path.read_text()) if suggestions_path.exists() else {}
-        verification = json.loads(verification_path.read_text()) if verification_path.exists() else {}
-        gardener = json.loads(gardener_path.read_text()) if gardener_path.exists() else {}
+        contacts = json.loads(_read_text(contacts_path)) if contacts_path.exists() else {}
+        suggestions = json.loads(_read_text(suggestions_path)) if suggestions_path.exists() else {}
+        verification = json.loads(_read_text(verification_path)) if verification_path.exists() else {}
+        gardener = json.loads(_read_text(gardener_path)) if gardener_path.exists() else {}
         dead_letters = []
         if dead_letter_path.exists():
-            for line in dead_letter_path.read_text().splitlines():
+            for line in _read_text(dead_letter_path).splitlines():
                 if not line.strip():
                     continue
                 try:
@@ -4585,7 +5294,7 @@ def _probe_entity_engine(context: DoctorContext) -> ProbeResult:
         ) if people_dir.exists() else 0.0
         index_freshness = "missing"
         if people_index_path.exists():
-            people_index = json.loads(people_index_path.read_text())
+            people_index = json.loads(_read_text(people_index_path))
             built_at = datetime.fromisoformat(str(people_index.get("built_at", "")).replace("Z", "+00:00"))
             index_freshness = "fresh" if built_at.timestamp() >= newest_people_mtime else "stale"
 
@@ -4628,6 +5337,112 @@ def _probe_entity_engine(context: DoctorContext) -> ProbeResult:
         return ProbeResult("OK", detail)
     except (ImportError, OSError, ValueError, TypeError, json.JSONDecodeError) as error:
         return ProbeResult("UNKNOWN", f"Entity engine files could not be checked: {_one_line(error)}")
+
+
+def _probe_ritual_duration(context: DoctorContext) -> ProbeResult:
+    """Judge how long the daily rituals take against their own recent history.
+
+    The hooks in ``.claude/hooks/ritual-timing.py`` record every ritual's start,
+    first hand-back and completion. This probe reads that log and asks one
+    question per ritual: is this week's median, on Dex's own working time or
+    on the time to the first hand-back, both slow in absolute terms and
+    markedly slower than the previous weeks? Time spent waiting for the person
+    to reply is recorded but never judged. A run that has always taken six
+    minutes is not a regression, and one that went from ten seconds to twenty
+    is not worth a word. When a ritual has regressed, the detail names
+    the week it changed, the Dex versions on either side, and whether the skill
+    file is still the one Dex shipped, so a report to the Dex team carries
+    the release to look at rather than a feeling that things got slower.
+    """
+    from core.utils import ritual_timing
+
+    events_file = context.core_path("RITUAL_TIMING_EVENTS_FILE")
+    try:
+        loaded = ritual_timing.load_runs(events_file)
+    except FileNotFoundError:
+        return ProbeResult(
+            "OK",
+            "No finished ritual runs recorded yet; the clock has a reading once the next "
+            "/daily-plan, /daily-review or /process-meetings has handed the conversation back",
+            feature_status="ok",
+            structured_detail={"state": "no-runs", "events_file": str(events_file)},
+        )
+    except OSError as error:
+        detail = f"Could not read the ritual timing log: {error}"
+        if _looks_like_sandbox_failure(str(error)):
+            detail += " (sandboxed run; not a verdict on the install)"
+        return ProbeResult("UNKNOWN", detail, feature_status="unknown")
+
+    registry_path = context.repo_root / "core" / "lens-catalog" / "registry.json"
+    pins = ritual_timing.shipped_skill_pins(registry_path)
+    skills = sorted({run.skill for run in loaded.runs})
+    current = {skill: ritual_timing.skill_sha256(context.repo_root, skill) for skill in skills}
+    assessment = ritual_timing.assess(loaded, now=context.now, shipped_pins=pins, current_shas=current)
+    structured: dict[str, object] = assessment.as_dict()
+    structured["events_file"] = str(events_file)
+
+    if not assessment.trends:
+        return ProbeResult(
+            "OK",
+            "No finished ritual runs recorded yet; the clock has a reading once the next "
+            "/daily-plan, /daily-review or /process-meetings has handed the conversation back",
+            feature_status="ok",
+            structured_detail={"state": "no-runs", **structured},
+        )
+
+    lines = [ritual_timing.describe_trend(trend) for trend in assessment.trends]
+    regressed = assessment.regressed
+    if not regressed:
+        judged = len(assessment.judged)
+        summary = (
+            f"{len(assessment.trends)} ritual{'s' if len(assessment.trends) != 1 else ''} timed"
+            f"; {judged} with enough runs this week to judge; none slower than its own history"
+        )
+        return ProbeResult(
+            "OK",
+            summary + ". " + " | ".join(lines),
+            feature_status="ok",
+            structured_detail={"state": "steady", **structured},
+        )
+
+    names = ", ".join(f"/{trend.skill}" for trend in regressed)
+    stock = [trend for trend in regressed if trend.stock == "stock"]
+    edited = [trend for trend in regressed if trend.stock == "customised"]
+    advice: list[str] = []
+    if stock:
+        stock_names = ", ".join(f"/{trend.skill}" for trend in stock)
+        releases = sorted({version for trend in stock for version in trend.shift_versions_after})
+        where = f" Runs got slower on Dex {', '.join(releases)}." if releases else ""
+        advice.append(
+            f"{stock_names} still match{'es' if len(stock) == 1 else ''} what Dex shipped, so this is "
+            f"Dex's to fix, not yours.{where} Run /feedback and Dex will send the timing history "
+            f"with the report; nothing from your notes goes with it."
+        )
+    if edited:
+        edited_names = ", ".join(f"/{trend.skill}" for trend in edited)
+        advice.append(
+            f"{edited_names} {'has' if len(edited) == 1 else 'have'} been edited locally; compare the "
+            f"edit with the shipped version before reporting it, since the change may be the cause."
+        )
+    for trend in regressed:
+        if trend.stock in {"unpinned", "unknown"}:
+            advice.append(
+                f"/{trend.skill}: Dex could not tell whether the skill file is the shipped one; "
+                f"/feedback will still carry the timing history."
+            )
+    user_message = (
+        f"{names} {'is' if len(regressed) == 1 else 'are'} taking markedly longer than "
+        f"{'it' if len(regressed) == 1 else 'they'} did in the previous "
+        f"{ritual_timing.BASELINE_WEEKS} weeks. " + " ".join(advice)
+    )
+    return ProbeResult(
+        "BROKEN",
+        f"Slower than their own history: {names}. " + " | ".join(lines),
+        heal=Heal(tier=3, action="Report the slowdown with /feedback; Dex attaches the timing history.", applied=False),
+        feature_status="broken",
+        user_message=user_message,
+        structured_detail={"state": "regressed", **structured},
+    )
 
 
 def _probe_doctor_self(_context: DoctorContext) -> ProbeResult:
@@ -4828,6 +5643,7 @@ def _probe_claude_composition(context: DoctorContext) -> ProbeResult:
         CUSTOM,
         RecomposeUnavailable,
         compose_current,
+        true_user_edits,
     )
 
     custom_path = context.vault_root / CUSTOM
@@ -4864,6 +5680,30 @@ def _probe_claude_composition(context: DoctorContext) -> ProbeResult:
     if live == expected:
         return ProbeResult("OK", "Your CLAUDE.md customisations are live")
 
+    edited = true_user_edits(live, expected, context.vault_root)
+    if edited:
+        # The force refresh refuses this shape on purpose, so pointing at
+        # /dex-doctor here would be advice that cannot work. The only safe
+        # repair moves the lines into the protected block first.
+        count = len(edited)
+        noun = "line" if count == 1 else "lines"
+        return ProbeResult(
+            "BROKEN",
+            f"{CLAUDE} does not match {CUSTOM}, so some of your personal instructions are "
+            f"not being loaded — and {count} {noun} edited directly into {CLAUDE} would be "
+            "lost by a refresh, so Dex will not refresh over them",
+            Heal(
+                tier=3,
+                action=(
+                    f"Ask Dex to carry the directly edited lines into {CUSTOM} "
+                    "(your protected block), each the way it needs — replacing "
+                    "older versions rather than duplicating, restating edits made "
+                    "inside Dex's own wording. Nothing is changed automatically."
+                ),
+                applied=False,
+            ),
+        )
+
     return ProbeResult(
         "BROKEN",
         f"{CLAUDE} does not match {CUSTOM}, so some of your personal instructions are "
@@ -4873,6 +5713,88 @@ def _probe_claude_composition(context: DoctorContext) -> ProbeResult:
         # the user is left following advice that cannot work. Name the one that
         # forces on bytes.
         Heal(tier=2, action="Run /dex-doctor to put your customisations back in force.", applied=False),
+    )
+
+
+def _probe_claude_direct_edits(context: DoctorContext) -> ProbeResult:
+    """Spot lines edited directly into CLAUDE.md before an update would drop them.
+
+    CLAUDE.md is composed from the release template plus CLAUDE-custom.md; the
+    live file is never an input. A line typed straight into CLAUDE.md therefore
+    exists nowhere else, and the composer now refuses to write over it — so
+    this probe is the early warning, surfacing the problem during a checkup
+    instead of mid-update. Never auto-fixed: moving someone's words is theirs
+    to approve.
+    """
+    from core.update.apply_update import CompositionError
+    from core.utils.claude_composition import (
+        CLAUDE,
+        CUSTOM,
+        RecomposeUnavailable,
+        compose_current,
+        true_user_edits,
+    )
+
+    claude_path = context.vault_root / CLAUDE
+    if not claude_path.is_file():
+        return ProbeResult(
+            "OK",
+            f"No {CLAUDE} exists yet, so there are no direct edits to lose",
+        )
+    try:
+        live = claude_path.read_bytes()
+    except OSError as error:
+        return ProbeResult(
+            "UNKNOWN",
+            f"{CLAUDE} could not be read ({_one_line(error)}), so direct edits "
+            "could not be checked",
+        )
+    try:
+        expected = compose_current(context.vault_root)
+    except (RecomposeUnavailable, CompositionError) as error:
+        return ProbeResult(
+            "UNKNOWN",
+            f"Could not work out what {CLAUDE} should contain "
+            f"({_one_line(error)}), so direct edits could not be checked",
+        )
+    if live == expected:
+        return ProbeResult("OK", f"{CLAUDE} matches its expected composition")
+    edited = true_user_edits(live, expected, context.vault_root)
+    if not edited:
+        return ProbeResult(
+            "OK",
+            f"{CLAUDE} is out of step with {CUSTOM} but carries no direct "
+            "edits; the everyday refresh brings it back without losing anything",
+        )
+    custom_path = context.vault_root / CUSTOM
+    staleness = ""
+    try:
+        if not custom_path.is_file():
+            staleness = f" and there is no {CUSTOM} to hold them"
+        elif custom_path.stat().st_mtime < claude_path.stat().st_mtime:
+            staleness = f" and {CUSTOM} is older than {CLAUDE}"
+    except OSError:
+        staleness = ""
+    count = len(edited)
+    noun = "line lives" if count == 1 else "lines live"
+    return ProbeResult(
+        "BROKEN",
+        f"{count} {noun} only in {CLAUDE}{staleness}; the next update will "
+        f"leave {CLAUDE} untouched rather than lose them, so it stays on the "
+        f"old release wording until they are carried into {CUSTOM} — Dex can "
+        "do this for you, handling each line the way it needs (replacing an "
+        "older version of the same instruction rather than duplicating it, "
+        "and restating edits made inside Dex's own wording in your words)",
+        Heal(
+            tier=3,
+            action=(
+                f"Ask Dex to carry the directly edited lines into {CUSTOM} "
+                "(your protected block), each the way it needs — replacing "
+                "older versions rather than duplicating, restating edits made "
+                "inside Dex's own wording. Nothing is changed automatically."
+            ),
+            applied=False,
+        ),
     )
 
 
@@ -4889,7 +5811,7 @@ def _probe_post_update_canary(context: DoctorContext) -> ProbeResult:
     if not receipt_path.is_file():
         return ProbeResult("OFF", "No post-update check has run yet (normal before the first update on this version)")
     try:
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        receipt = json.loads(_read_text(receipt_path))
     except (OSError, json.JSONDecodeError):
         return ProbeResult("UNKNOWN", "The post-update check's receipt could not be read")
     if not isinstance(receipt, dict) or receipt.get("contract") != RECEIPT_CONTRACT:
@@ -4897,7 +5819,12 @@ def _probe_post_update_canary(context: DoctorContext) -> ProbeResult:
     version = receipt.get("dex_version")
     version_text = f" (after updating to {version})" if isinstance(version, str) else ""
     if receipt.get("ok") is True:
-        return ProbeResult("OK", f"The last post-update check passed{version_text}")
+        from core.lifecycle.release_anchor import proof_record_refresh_notice
+
+        detail = f"The last post-update check passed{version_text}"
+        if receipt.get("proof_record_refresh_needed") is True:
+            detail = f"{detail}. {proof_record_refresh_notice(oneline=True)}"
+        return ProbeResult("OK", detail)
     error = receipt.get("error")
     detail = f": {error}" if isinstance(error, str) and error else ""
     return ProbeResult(
@@ -5040,7 +5967,7 @@ def _probe_backup_freshness(context: DoctorContext) -> ProbeResult:
         return ProbeResult("OFF", "Vault backups are not configured; /backup-setup turns them on")
     stamp_path = context.core_path("DEX_RUNTIME_DIR") / BACKUP_STAMP_FILENAME
     try:
-        raw = stamp_path.read_text()
+        raw = _read_text(stamp_path)
     except FileNotFoundError:
         return ProbeResult(
             "BROKEN",
@@ -5084,36 +6011,34 @@ def _probe_backup_freshness(context: DoctorContext) -> ProbeResult:
     return ProbeResult("OK", summary)
 
 
+_HELPER_INSTALL_ACTION = "Install Dex Helper (run /calendar-setup or /dex-update)"
+
+
 def _calendar_permission_status(_context: DoctorContext) -> str:
     if not _is_macos():
         return "unsupported"
-    code = (
-        "import EventKit; "
-        "print(EventKit.EKEventStore.authorizationStatusForEntityType_(EventKit.EKEntityTypeEvent))"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    combined = _one_line(f"{result.stdout} {result.stderr}")
-    if result.returncode != 0:
-        if _looks_like_sandbox_failure(combined):
-            raise PermissionError(combined)
-        raise RuntimeError(combined)
+    from core.utils.macos_privacy_helper import run_helper_op
+
+    status = run_helper_op("status", vault_root=_context.vault_root)
+    if status is None:
+        return "helper_unusable"
+    ok, output = status
     try:
-        status = int(result.stdout.strip())
-    except ValueError as error:
-        raise RuntimeError(f"EventKit returned an invalid authorization status: {combined}") from error
-    return {
-        0: "not_determined",
-        1: "restricted",
-        2: "denied",
-        3: "authorized",
-        4: "write_only",
-    }.get(status, f"unknown ({status})")
+        parsed = json.loads(output)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"Dex Helper returned an invalid authorization status: {output}") from error
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"Dex Helper returned an invalid authorization status: {output}")
+    if parsed.get("code") == "helper_unusable" or (not ok and parsed.get("error")):
+        return "helper_unusable"
+    raw = str(parsed.get("calendar") or "unknown")
+    if raw == "granted":
+        return "authorized"
+    if raw in {"not_determined", "restricted", "denied", "write_only"}:
+        return raw
+    if raw == "unknown":
+        return "unknown"
+    return f"unknown ({raw})"
 
 
 def _calendar_list_result(context: DoctorContext) -> dict[str, Any]:
@@ -5124,25 +6049,198 @@ def _calendar_list_result(context: DoctorContext) -> dict[str, Any]:
         return _get_calendar_list_result()
 
 
-def _configured_work_calendar(context: DoctorContext) -> str | None:
+_GOOGLE_CALENDAR_SETUP_ACTION = "Run /google-workspace-setup to connect Google Calendar."
+_GOOGLE_CALENDAR_LIST_URL = "https://www.googleapis.com/calendar/v3/users/me/calendarList"
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+def _configured_calendar_settings(context: DoctorContext) -> tuple[str | None, str | None]:
+    """Return (provider, work_calendar) from the user profile."""
     profile_path = context.core_path("USER_PROFILE_FILE")
     if not profile_path.exists():
-        return None
+        return None, None
     profile = _load_yaml(profile_path) or {}
     if not isinstance(profile, dict):
         raise ValueError("user-profile.yaml must contain an object")
     calendar = profile.get("calendar", {})
     if not isinstance(calendar, dict):
-        return None
+        return None, None
+    raw_provider = calendar.get("provider")
+    provider = str(raw_provider).strip().casefold() if raw_provider else None
+    if not provider:
+        provider = None
     configured = calendar.get("work_calendar")
-    return str(configured).strip() if configured else None
+    work_calendar = str(configured).strip() if configured else None
+    if not work_calendar:
+        work_calendar = None
+    return provider, work_calendar
+
+
+def _configured_work_calendar(context: DoctorContext) -> str | None:
+    _provider, configured = _configured_calendar_settings(context)
+    return configured
+
+
+def _google_calendar_token_payload(context: DoctorContext) -> dict[str, Any] | None:
+    path = context.vault_root / "System" / ".gmail-oauth-token.json"
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(_read_text(path))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _google_calendar_token_value(payload: dict[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    nested = payload.get("token")
+    if isinstance(nested, dict):
+        for key in keys:
+            value = nested.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def _google_calendar_access_token(context: DoctorContext) -> str | None:
+    payload = _google_calendar_token_payload(context)
+    if payload is None:
+        return None
+    return _google_calendar_token_value(payload, "access_token", "token")
+
+
+def _google_calendar_has_refresh_token(context: DoctorContext) -> bool:
+    payload = _google_calendar_token_payload(context)
+    if payload is None:
+        return False
+    return _google_calendar_token_value(payload, "refresh_token") is not None
+
+
+def _google_calendar_list_result(context: DoctorContext) -> dict[str, Any]:
+    """List calendars through the Google Calendar API calendarList path."""
+    token = _google_calendar_access_token(context)
+    if not token:
+        return {"success": False, "error": "Google Calendar authorization is missing"}
+    request = urllib.request.Request(_GOOGLE_CALENDAR_LIST_URL)
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+    opener = urllib.request.build_opener(_NoRedirectHandler)
+    try:
+        with opener.open(request, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        detail = _one_line(error.reason or f"HTTP {error.code}")
+        return {"success": False, "error": detail, "http_status": error.code}
+    except urllib.error.URLError as error:
+        return {"success": False, "error": _one_line(error.reason or error)}
+    except (OSError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError) as error:
+        return {"success": False, "error": _one_line(error)}
+    if not isinstance(payload, dict):
+        return {"success": False, "error": "Google Calendar list returned an invalid payload"}
+    items = payload.get("items", [])
+    if not isinstance(items, list):
+        return {"success": False, "error": "Google Calendar list returned an invalid payload"}
+    names: list[str] = []
+    ids: list[str] = []
+    primary_id: str | None = None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        calendar_id = str(item.get("id") or "").strip()
+        summary = str(item.get("summary") or "").strip()
+        if calendar_id:
+            ids.append(calendar_id)
+        if summary:
+            names.append(summary)
+        elif calendar_id:
+            names.append(calendar_id)
+        if item.get("primary") is True and calendar_id:
+            primary_id = calendar_id
+    return {
+        "success": True,
+        "calendars": names,
+        "calendar_ids": ids,
+        "primary_id": primary_id,
+    }
+
+
+def _google_work_calendar_found(configured: str, result: dict[str, Any]) -> bool:
+    names = {str(name) for name in result.get("calendars", [])}
+    ids = {str(calendar_id) for calendar_id in result.get("calendar_ids", [])}
+    if configured in names or configured in ids:
+        return True
+    if configured.casefold() == "primary" and result.get("primary_id"):
+        return True
+    return False
+
+
+def _google_calendar_setup_heal() -> Heal:
+    return Heal(tier=3, action=_GOOGLE_CALENDAR_SETUP_ACTION, applied=False)
+
+
+def _probe_google_calendar_access(context: DoctorContext, configured: str | None) -> ProbeResult:
+    result = _google_calendar_list_result(context)
+    if not result.get("success"):
+        detail = _one_line(result.get("error", "Google Calendar list failed"))
+        if _looks_like_sandbox_failure(detail):
+            return ProbeResult("UNKNOWN", f"The sandbox blocked the Google Calendar list: {detail}")
+        if "authorization is missing" in detail.lower():
+            return ProbeResult(
+                "UNKNOWN",
+                "Google Calendar is configured but a live calendar list could not be completed",
+            )
+        status = result.get("http_status")
+        if status == 401 and _google_calendar_has_refresh_token(context):
+            return ProbeResult(
+                "UNKNOWN",
+                "Google Calendar is configured but a live calendar list could not be completed",
+            )
+        if status in {401, 403} or "denied" in detail.lower() or "permission" in detail.lower():
+            return ProbeResult("BROKEN", detail, _google_calendar_setup_heal())
+        return ProbeResult("UNKNOWN", f"Google Calendar list could not complete: {detail}")
+
+    calendars = [str(name) for name in result.get("calendars", [])]
+    if configured and not _google_work_calendar_found(configured, result):
+        available = ", ".join(calendars) or "none"
+        return ProbeResult(
+            "BROKEN",
+            f"Configured work calendar '{configured}' was not found; available calendars are {available}",
+            Heal(
+                tier=3,
+                action="Set calendar.work_calendar in System/user-profile.yaml to one of the listed names.",
+                applied=False,
+            ),
+        )
+    return ProbeResult("OK", f"Calendar access works and {len(calendars)} calendar names were returned")
 
 
 def _probe_calendar_access(context: DoctorContext) -> ProbeResult:
-    configured = _configured_work_calendar(context)
+    provider, configured = _configured_calendar_settings(context)
+    if provider == "none":
+        return ProbeResult(
+            "OFF",
+            "Calendar access has never been requested and no work calendar is configured",
+        )
+    if provider and provider not in {"apple", "google"}:
+        return ProbeResult("UNKNOWN", "The configured calendar source is not a supported calendar source")
+    if provider == "google":
+        return _probe_google_calendar_access(context, configured)
     status = _calendar_permission_status(context)
     if status == "unsupported":
         return ProbeResult("UNKNOWN", "EventKit calendar access can only be checked on macOS")
+    if status == "helper_unusable":
+        return ProbeResult(
+            "BROKEN",
+            "Dex Helper is not installed, so Calendar cannot ask for permission in its own name",
+            Heal(tier=3, action=_HELPER_INSTALL_ACTION, applied=False),
+        )
     if status == "not_determined" and not configured:
         return ProbeResult("OFF", "Calendar access has never been requested and no work calendar is configured")
     if status == "write_only":
@@ -5200,12 +6298,45 @@ def _probe_calendar_access(context: DoctorContext) -> ProbeResult:
     return ProbeResult("OK", f"Calendar access works and {len(calendars)} calendar names were returned")
 
 
+def _probe_helper_privacy(context: DoctorContext) -> ProbeResult:
+    from core.utils.macos_privacy_helper import (
+        doctor_status_line,
+        helper_app_bundle,
+        helper_usability,
+        run_helper_op,
+    )
+
+    if not _is_macos():
+        return ProbeResult("OFF", "Dex Helper: not installed")
+    line = doctor_status_line(vault_root=context.vault_root)
+    app = helper_app_bundle(vault_root=context.vault_root)
+    if app is None:
+        return ProbeResult(
+            "BROKEN",
+            line,
+            Heal(tier=3, action=_HELPER_INSTALL_ACTION, applied=False),
+        )
+    kind, message = helper_usability(app)
+    if kind != "ok":
+        return ProbeResult(
+            "BROKEN",
+            message or line,
+            Heal(tier=3, action=_HELPER_INSTALL_ACTION, applied=False),
+        )
+    status = run_helper_op("status", vault_root=context.vault_root)
+    if status is None or not status[0]:
+        return ProbeResult("UNKNOWN", line)
+    return ProbeResult("OK", line)
+
+
 def _apple_mail_cli_present() -> bool:
     return shutil.which("apple-mail-mcp") is not None
 
 
 def _probe_apple_mail_search(context: DoctorContext) -> ProbeResult:
     """Adapt the focused Apple Mail checker to Doctor's normalized result."""
+    if not apple_mail_health.local_consent(context.home):
+        return ProbeResult("OFF", apple_mail_health.off_result().detail, feature_status="off")
     result = apple_mail_health.probe(
         apple_mail_health.Context(
             home=context.home,
@@ -5250,6 +6381,8 @@ def _qmd_status(binary: str) -> tuple[bool, str]:
         [binary, "status"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=QMD_STATUS_TIMEOUT_SECONDS,
         check=False,
     )
@@ -5330,6 +6463,8 @@ def _task_sync_health_check(
         cwd=context.vault_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         check=False,
     )
@@ -5370,6 +6505,8 @@ def _engine_integration_health(context: DoctorContext) -> tuple[list[dict[str, A
         cwd=context.vault_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         check=False,
         env={
@@ -5479,6 +6616,8 @@ def _mcp_import_check(
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
             check=False,
         )
@@ -5565,7 +6704,7 @@ def _read_smoke_history(context: DoctorContext) -> list[dict[str, Any]]:
     last_run_path = context.vault_root / "System" / ".smoke-last-run.json"
     history_unreadable = False
     if history_path.exists():
-        lines = history_path.read_text(encoding="utf-8").splitlines()
+        lines = _read_text(history_path).splitlines()
         entries = []
         for line in lines:
             try:
@@ -5578,7 +6717,7 @@ def _read_smoke_history(context: DoctorContext) -> list[dict[str, Any]]:
             return sorted(entries, key=lambda entry: _smoke_timestamp(entry) or datetime.min)
         history_unreadable = True
     if last_run_path.exists():
-        entry = _valid_smoke_entry(json.loads(last_run_path.read_text(encoding="utf-8")))
+        entry = _valid_smoke_entry(json.loads(_read_text(last_run_path)))
         if entry is None:
             raise ValueError("smoke last-run file is unreadable")
         return [entry]
@@ -5595,13 +6734,19 @@ def _smoke_attribution_paths(context: DoctorContext) -> list[Path]:
         context.vault_root / ".mcp.json",
     ]
     paths_to_check.extend(sorted((system / "integrations").glob("*.yaml")))
-    custom_skills = context.vault_root / ".claude" / "skills"
-    paths_to_check.extend(
-        path
-        for root in sorted(custom_skills.glob("*-custom"))
-        for path in sorted(root.rglob("*"))
-        if path.is_file()
-    )
+    legacy_custom = context.vault_root / ".claude" / "skills"
+    if legacy_custom.is_dir():
+        paths_to_check.extend(
+            path
+            for root in sorted(legacy_custom.glob("*-custom"))
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+        )
+    contract_custom = context.vault_root / ".claude" / "skills-custom"
+    if contract_custom.is_dir():
+        paths_to_check.extend(
+            path for path in sorted(contract_custom.rglob("*")) if path.is_file()
+        )
     return paths_to_check
 
 
@@ -5628,6 +6773,19 @@ def _probe_smoke_history(context: DoctorContext) -> ProbeResult:
 
     latest = entries[-1]
     latest_timestamp = _smoke_timestamp(latest)
+    if latest_timestamp is not None and context.now - latest_timestamp > SMOKE_LEDGER_STALE_AFTER:
+        # Report the ledger having stopped, not the verdict it stopped on. Without
+        # this the newest entry is presented as the current state however old it
+        # is, so a ledger that stopped weeks ago reads exactly like last night's
+        # run and the one fact worth knowing -- that these checks are no longer
+        # running -- is the only one never stated.
+        days = (context.now - latest_timestamp).days
+        return ProbeResult(
+            "UNKNOWN",
+            f"nightly checks have not run since {latest_timestamp.isoformat()} "
+            f"({days} days ago), so the last recorded verdict describes that run "
+            "and not the system now",
+        )
     journeys = latest["journeys"]
     broken = [journey for journey in journeys if journey["verdict"] == "BROKEN"]
     unknown = [journey for journey in journeys if journey["verdict"] == "UNKNOWN"]
@@ -5695,7 +6853,7 @@ def _probe_smoke_history(context: DoctorContext) -> ProbeResult:
 
 def _probe_smoke_journeys(context: DoctorContext) -> ProbeResult:
     smoke_path = context.repo_root / "core" / "utils" / "smoke.py"
-    vault_python = context.vault_root / ".venv" / "bin" / "python"
+    vault_python = _vault_python_interpreter(context)
     interpreter = (
         str(vault_python)
         if vault_python.is_file() and os.access(vault_python, os.X_OK)
@@ -5720,6 +6878,8 @@ def _probe_smoke_journeys(context: DoctorContext) -> ProbeResult:
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=35,
         check=False,
     )
@@ -5771,9 +6931,13 @@ def main(argv: list[str] | None = None, *, context: DoctorContext | None = None)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deep", action="store_true", help="Run live service probes.")
     parser.add_argument(
-        "--check",
-        metavar="ID",
-        help="Run one named check. Email-aware flows use --check mail.apple-search instead of --deep.",
+        "--only",
+        action="append",
+        metavar="CHECK_ID",
+        help=(
+            "Run only this check id (repeatable), e.g. --only mail.apple-search. "
+            "A narrowed run never replaces the saved health snapshot."
+        ),
     )
     parser.add_argument("--heal", action="store_true", help="Apply safe Tier-1 repairs before checking.")
     parser.add_argument("--credential-scan", action="store_true", help="Run the bounded local credential scan.")
@@ -5798,24 +6962,26 @@ def main(argv: list[str] | None = None, *, context: DoctorContext | None = None)
             action, _, journal_id = selected[0]
             root = context.vault_root if context is not None else paths.VAULT_ROOT
             credential_report = run_credential_workflow(root, action, journal_id=journal_id)
-            print(json.dumps(credential_report, indent=2))
+            _emit_utf8(json.dumps(credential_report, indent=2))
             return 2 if credential_report.get("migration_state") == "refused" and action != "status" else 0
-        if args.check and args.deep:
-            parser.error("--check cannot be combined with --deep")
         report = collect(
             deep=args.deep,
             heal=args.heal,
+            progress=True,
             context=context,
-            check_id=args.check,
+            only=args.only,
         )
         output = json.dumps(report, indent=2)
     except Exception as error:
-        print(f"dex-doctor could not produce JSON: {_one_line(error)}", file=sys.stderr)
+        _emit_utf8(f"dex-doctor could not produce JSON: {_one_line(error)}", stream=sys.stderr)
         return 1
 
-    if args.deep:
+    # A narrowed run answers one question; it must not overwrite the whole-system
+    # snapshot that the health pulse and Doctor's summary read.
+    if args.deep and not args.only:
+        _progress(SNAPSHOT_PROGRESS)
         _publish_health_snapshot(report, context)
-    print(output)
+    _emit_utf8(output)
     return 0
 
 

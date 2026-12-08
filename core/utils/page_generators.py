@@ -130,7 +130,7 @@ def generate_project_page(
     
     if description:
         content += f"{description}\n\n"
-    
+
     content += "## Status\n\n"
     if status:
         content += f"**Current Status:** {status}\n\n"

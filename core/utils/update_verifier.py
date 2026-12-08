@@ -23,6 +23,12 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Callable, Protocol
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from core.transaction.fsync import fsync_directory
+
 CANONICAL_REMOTE_URL = "https://github.com/davekilleen/Dex.git"
 CANONICAL_RELEASE_PAGE = "https://github.com/davekilleen/Dex/releases/tag/v{version}"
 PROFILE_PATH = "System/.release-evidence-profile.json"
@@ -66,11 +72,44 @@ _TLS_TRUST_MARKERS = (
     "certificate has expired",
     "schannel:",
 )
-TLS_UNTRUSTED_MESSAGE = (
+_PROXY_ENV_NAMES = (
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+)
+TLS_UNTRUSTED_PROXY_MESSAGE = (
     "Dex couldn't verify a secure connection to GitHub. This usually means a "
     "network proxy is inspecting traffic. Dex did not check for an update and "
     "did not relax certificate verification."
 )
+TLS_UNTRUSTED_LOCAL_MESSAGE = (
+    "Dex couldn't verify a secure connection to GitHub. This usually means this "
+    "computer's certificate store is missing or out of date, not that a network "
+    "is intercepting the connection. Dex did not check for an update and did "
+    "not relax certificate verification."
+)
+TLS_UNTRUSTED_MESSAGE = TLS_UNTRUSTED_PROXY_MESSAGE
+
+
+def proxy_is_configured(environ: object | None = None) -> bool:
+    """True when a proxy environment variable is set and non-empty."""
+    env = os.environ if environ is None else environ
+    getter = getattr(env, "get", None)
+    if getter is None:
+        return False
+    return any(str(getter(name) or "").strip() for name in _PROXY_ENV_NAMES)
+
+
+def tls_untrusted_message(*, proxy_configured: bool | None = None) -> str:
+    """User-facing TLS failure copy: local certificate vs network interception."""
+    if proxy_configured is None:
+        proxy_configured = proxy_is_configured()
+    if proxy_configured:
+        return TLS_UNTRUSTED_PROXY_MESSAGE
+    return TLS_UNTRUSTED_LOCAL_MESSAGE
 _TRANSIENT_HTTP_REJECTION_RE = re.compile(
     r"(?:\bHTTP(?:/[0-9.]+)?\s+429\b|\brequested URL returned error:\s*429\b)",
     re.IGNORECASE,
@@ -634,14 +673,7 @@ def _atomic_write_json(path: Path, value: dict[str, object]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary_path, path)
-        try:
-            directory_fd = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-        except OSError:
-            pass
+        fsync_directory(path.parent)
     finally:
         temporary_path.unlink(missing_ok=True)
 
@@ -1094,6 +1126,8 @@ class UpdateVerifier:
         self._budget = ExecutionBudget.start(self.wall_clock_seconds)
         self.git.use_budget(self._budget)
         try:
+            if channel == "missing-dependency":
+                return {"status": STATUS_UNKNOWN, "reason": "missing-dependency"}
             if channel not in _VALID_CHANNELS:
                 return {"status": STATUS_UNKNOWN, "reason": "channel-invalid"}
             if channel != "stable":
@@ -1146,7 +1180,7 @@ class UpdateVerifier:
                 return {
                     "status": STATUS_UNKNOWN,
                     "reason": reason,
-                    "message": TLS_UNTRUSTED_MESSAGE,
+                    "message": tls_untrusted_message(),
                 }
             return {"status": STATUS_UNKNOWN, "reason": reason}
         finally:
@@ -1448,7 +1482,7 @@ class UpdateVerifier:
             if not self._persist_failure(today=today, status=STATUS_UNKNOWN, reason=reason):
                 reason = "state-write-failed"
             if reason == "tls-untrusted":
-                return {**result, "reason": reason, "message": TLS_UNTRUSTED_MESSAGE}
+                return {**result, "reason": reason, "message": tls_untrusted_message()}
             return {**result, "reason": reason}
         finally:
             self._budget = None

@@ -3,9 +3,11 @@
 You are gathering context for a weekly review synthesis. Collect data from all
 available sources, analyse patterns, and write a complete weekly synthesis
 file. You gather evidence; the interactive review (assessments, goal updates,
-career evidence capture, next week's priorities) happens in the main
-conversation from your findings. Be direct and concise: concrete numbers, not
-vague percentages. Skip any section gracefully if a tool fails.
+career evidence capture, next week's priorities, and clearing completed
+tasks from `03-Tasks/Tasks.md`) happens in the main conversation from your
+findings. Do not delete or edit `03-Tasks/Tasks.md` yourself. Be direct and
+concise: concrete numbers, not vague percentages. Skip any section
+gracefully if a tool fails.
 
 **Week ending:** {{TARGET_DATE}} ({{DAY_NAME}}, {{MONTH}} {{DD}}, {{YYYY}})
 **Week start (first working day):** {{WEEK_START_DATE}}
@@ -38,6 +40,9 @@ Read `03-Tasks/Tasks.md` and scan for completion timestamps in the week
 - Tasks completed, tasks added mid-week, tasks carried over
 - Completion rate
 
+Read only. Do not delete completed tasks or otherwise edit this file. The
+parent clears completed tasks after the user confirms.
+
 ### 1.3 Quarterly Goals Progress (if enabled)
 
 ```
@@ -50,7 +55,7 @@ milestone, specific accomplishments that moved each goal.
 
 ### 1.4 Daily Completion Rate Trend
 
-Check `07-Archives/Plans/` for this week's daily plans and
+Check the resolved daily-plan folder (`daily_plans` in `System/folder-paths.yaml`, else the existing dated-plan folder, else `00-Inbox/Daily_Plans/`) for this week's daily plans and
 `07-Archives/Reviews/Daily_Review_YYYY-MM-DD.md` for each working day. Extract
 `plan_completion_rate` from review frontmatter where present. If only a plan
 exists for a day, count it as evidence of the planning ritual and note which
@@ -59,7 +64,23 @@ table.
 
 ### 1.5 Meeting Analysis
 
-Check `00-Inbox/Meetings/` for this week's meeting notes, and:
+Check `00-Inbox/Meetings/` for this week's meeting notes, then read
+`calendar.provider` from `System/user-profile.yaml` before any calendar call.
+
+**If `provider` is `google`:** use Google Workspace MCP, not calendar-mcp event tools.
+
+Read `calendar.work_calendar` from the same profile. Call `list_calendars(detailed=true)` first. Match `work_calendar` against a returned calendar summary, id, or primary flag, then pass that calendar's id. If `work_calendar` is missing or `primary`, use `primary`. Do not pass a display name as calendar_id. Set max_results high enough that a stacked week is not truncated.
+
+```
+Use: list_calendars(detailed=true)
+Use: get_events(time_min="{{WEEK_START_DATE}}", time_max="{{TARGET_DATE_PLUS_1}}", calendar_id="<resolved id or primary>", max_results=2500, detailed=true)
+```
+
+Apply CLAUDE.md's **Calendar response confidence contract** to the outcome: a missing or failing Google Workspace calendar tool is not an empty week. If the tools are unavailable or not connected, point to `/google-workspace-setup` using that skill's existing copy. Do not invent new privacy or consent language.
+
+**If `provider` is `none`:** skip calendar gathering. Do not call calendar-mcp event tools.
+
+**If `provider` is `apple`, missing, or any other value:** use calendar-mcp:
 
 ```
 Use: calendar_get_events_with_attendees(start_date="{{WEEK_START_DATE}}", end_date="{{TARGET_DATE_PLUS_1}}")
@@ -73,11 +94,16 @@ follow-ups that may have slipped.
 
 ### 1.6 Email Weekly Review (if connected)
 
-Check `System/integrations/config.yaml`. Also treat a registered `apple-mail-mcp`
-server as connected. Before querying any connected email source, run
-`python3 core/utils/doctor.py --deep`; Apple Mail search is usable only when the
-`mail.apple-search` check reports `OK` / `feature_status: ok`. If healthy, analyse
-the week's mail:
+Check `System/integrations/config.yaml` for the existing email source.
+Prefer an available hosted email connector. Never fall back to Apple Mail when a connector fails. Apple Mail is local — not connector-based; a registered server or OS permission is not consent.
+If no hosted email source has been selected, or the user explicitly selects local Apple Mail instead,
+check the recorded local choice before any Apple Mail tool (including list/read). Run `python3 core/utils/doctor.py --only mail.apple-search` — a focused local check, not `--deep`.
+Query Apple Mail only if it reports `OK` / `feature_status: ok`.
+If it reports `OFF`, skip Apple Mail silently. If the check fails, returns no usable status,
+or reports broken/unknown, do not query Apple Mail. Google Workspace needs no local probe:
+its own tool response carries the health status.
+
+If the source is connected and healthy, analyse the week's mail:
 - Total volume (received vs sent)
 - Key relationship threads (most contact)
 - Unresolved threads carrying into next week
@@ -87,7 +113,7 @@ the week's mail:
 For Apple Mail, do not interpret an empty search as an empty mailbox unless that
 check is OK. If a connected source is broken or unknown, **do not silently skip**:
 report it under skipped sources with Doctor's `user_message` or fix path. If the
-source is not connected (`OFF`), omit it without noise.
+local feature is not opted in (`OFF`), omit it without noise.
 
 ### 1.7 Learning Compilation & Pattern Detection
 
@@ -198,7 +224,14 @@ Summary:
 - Projects that moved this week: [list, or none]
 - Journal themes: [brief, or "not enabled"]
 - Skills declining or below 3.0: [list, or "all stable"]
-- Sections needing interactive input: Career Evidence, Next Week confirmation
+- Sections needing interactive input: Career Evidence, Next Week confirmation, clear completed tasks from 03-Tasks/Tasks.md
+
+Clear completed tasks (parent only, after confirm):
+- Name this as a required follow-up. Do not delete or edit `03-Tasks/Tasks.md` yourself.
+- Parent removes whole task blocks (checkbox line through the next
+  non-indented boundary), never a per-line sweep of `[x]` lines.
+- Parent tells the user how many completed tasks will be cleared and
+  confirms before deleting.
 
 [Any warnings or issues encountered]
 ```

@@ -10,20 +10,21 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core import portable_contract
-from core.lifecycle.catalog import crlf_normalized_sha256
 from core.lifecycle.customizations import (
     CustomizationReport,
     ReleaseBaseline,
     classify_release_state,
     detect_customizations,
     load_release_baseline,
+    stock_sha256s,
 )
 from core.lifecycle.filesystem import (
     DEFAULT_MAX_ENTRIES,
-    DEFAULT_MAX_READ_BYTES,
+    STOCK_HASH_MAX_BYTES,
     FilesystemInspectionError,
     bounded_read,
     normalize_relative_path,
+    sha256_stock_file,
     walk_read_only,
 )
 from core.lifecycle.machine_state import MachineStateReport, probe_machine_state
@@ -40,6 +41,7 @@ FOLDER_KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 DEFAULT_FOLDER_PATHS: dict[str, str] = {
     "inbox": "00-Inbox",
     "meetings": "00-Inbox/Meetings",
+    "daily_plans": "00-Inbox/Daily_Plans",
     "goals": "01-Quarter_Goals",
     "priorities": "02-Week_Priorities",
     "tasks": "03-Tasks",
@@ -54,6 +56,8 @@ DEFAULT_FOLDER_PATHS: dict[str, str] = {
     "archives": "07-Archives",
     "archived_projects": "07-Archives/Projects",
     "archived_plans": "07-Archives/Plans",
+    "archived_meetings": "07-Archives/Meetings",
+    "archived_daily_plans": "07-Archives/Plans/Daily",
     "archived_reviews": "07-Archives/Reviews",
     "system": "System",
     "templates": "System/Templates",
@@ -278,12 +282,15 @@ def build_inventory(
     catalog: ReleaseCatalog | None = None,
     catalog_path: str | None = None,
     max_entries: int = DEFAULT_MAX_ENTRIES,
-    max_hash_bytes: int = DEFAULT_MAX_READ_BYTES,
+    max_hash_bytes: int = STOCK_HASH_MAX_BYTES,
 ) -> InventoryReport:
     """Classify every observed path, reporting rather than guessing unknowns."""
     root = Path(vault_root)
     folder_map = load_folder_map(root)
     baseline = load_release_baseline(root, catalog=catalog, catalog_path=catalog_path)
+    # ``baseline.dev_only_patterns`` is the catalog-shipped .distignore list.
+    # Assessment classifies matching unproved brain files as leftovers. A
+    # missing list keeps today's unproved behaviour and must not raise.
     walked = walk_read_only(root, max_entries=max_entries)
     machine = probe_machine_state(root, max_entries=max_entries, walk=walked)
     entries: list[InventoryEntry] = []
@@ -299,17 +306,14 @@ def build_inventory(
         if (
             observed.kind == "file"
             and not denied
-            and baseline.expected_sha256(canonical) is not None
+            and stock_sha256s(baseline, canonical)
         ):
             try:
-                raw = bounded_read(root, observed.path, max_bytes=max_hash_bytes)
+                digest, normalized_digest = sha256_stock_file(
+                    root, observed.path, max_bytes=max_hash_bytes
+                )
             except FilesystemInspectionError as error:
                 errors.append(str(error))
-            else:
-                # The entry records the honest on-disk digest; the normalized
-                # digest only feeds the release-state comparison (issue #256).
-                digest = hashlib.sha256(raw).hexdigest()
-                normalized_digest = crlf_normalized_sha256(raw)
         release_state = classify_release_state(
             canonical_path=canonical,
             kind=observed.kind,

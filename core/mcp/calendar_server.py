@@ -44,9 +44,23 @@ from mcp.server.models import InitializationOptions
 _repo_root = str(Path(__file__).parent.parent.parent)
 if _repo_root not in sys.path:
     sys.path.append(_repo_root)
+from difflib import SequenceMatcher
+
+from core.entity_engine import index as entity_index
+from core.entity_engine.contract import parse_entity_page
+from core.mcp.calendar_attendees import attendee_is_non_responder, attendee_is_organizer
 from core.paths import PEOPLE_DIR
 from core.paths import VAULT_ROOT as VAULT_PATH
 from core.utils.feature_status import feature_status
+from core.utils.macos_privacy_helper import (
+    HELPER_MISSING_MESSAGE,
+    helper_is_available,
+    helper_unusable_payload,
+    run_mapped_helper,
+)
+from core.utils.reminders_host import (
+    reminders_blocked_without_helper,
+)
 
 # Health system — error queue and health reporting
 try:
@@ -144,6 +158,17 @@ def run_shell_script(script_name: str, *args) -> tuple[bool, str]:
     if script_name not in ALLOWED_SCRIPTS:
         return False, f"Script not allowed: {script_name}"
 
+    mapped = run_mapped_helper(script_name, args)
+    if mapped is not None:
+        return mapped
+
+    if sys.platform == "darwin" and script_name in {
+        "calendar_eventkit.py",
+        "reminders_eventkit.py",
+        "calendar_create_event.sh",
+    }:
+        return False, helper_unusable_payload(HELPER_MISSING_MESSAGE)
+
     script_path = (SCRIPTS_DIR / script_name).resolve()
     if not script_path.is_relative_to(SCRIPTS_DIR.resolve()):
         return False, "Invalid script path"
@@ -187,9 +212,30 @@ def run_shell_script(script_name: str, *args) -> tuple[bool, str]:
         return False, str(e)
 
 
+DELETE_TIMEOUT_MESSAGE = (
+    "Deleting that event took too long. Your calendar is still working — "
+    "try again, or delete it in Calendar."
+)
+
+
+def _script_timed_out(output: str) -> bool:
+    return "timed out after" in output
+
+
+def _human_script_error(error: str) -> str:
+    try:
+        parsed = json.loads(error)
+    except json.JSONDecodeError:
+        return error
+    if isinstance(parsed, dict) and parsed.get("error"):
+        return str(parsed["error"])
+    return error
+
+
 def _broken_feature_payload(feature: str, error: str) -> dict:
     """Preserve a legacy Calendar/Reminders error while adding status fields."""
-    return feature_status(feature, "broken", error, error=error)
+    message = _human_script_error(error)
+    return feature_status(feature, "broken", message, error=message)
 
 
 def _get_calendar_list_result() -> dict:
@@ -296,43 +342,73 @@ def normalize_name_for_filename(name: str) -> str:
     return safe_name
 
 
+def _normalized_person_label(value: str) -> str:
+    return re.sub(r"[\s_-]+", " ", value).strip().casefold()
+
+
+def _usable_attendee_name(name: str, email: str) -> str:
+    """Return a display name that is safe to match against a person page.
+
+    An address, or a name that is just the address, is not a name. Deriving
+    one from the mailbox (john.smith@…) used to fuzzy-match John Smithson.
+    """
+    usable = (name or "").strip()
+    normalized_email = (email or "").strip().casefold()
+    if not usable or "@" in usable or usable.casefold() == normalized_email:
+        return ""
+    return _normalized_person_label(usable)
+
+
 def find_person_page(name: str, email: str) -> Optional[Path]:
-    """Find an existing person page by name or email."""
-    # Try multiple name variations
-    name_variations = [
-        normalize_name_for_filename(name),
-        # Also try extracting name from email (firstname.lastname@domain)
-        normalize_name_for_filename(email.split('@')[0].replace('.', ' ').replace('_', ' ').title()) if '@' in email else None
-    ]
-    name_variations = [n for n in name_variations if n]
-    
-    # Check Internal and External folders
-    for folder in ['Internal', 'External']:
+    """Find an existing person page by email or a confident name match.
+
+    No match is better than the wrong person. A shared first name or a loose
+    filename similarity is not enough — same bar as lookup_person (#778).
+    """
+    normalized_email = (email or "").strip().casefold()
+    requested_name = _usable_attendee_name(name, email)
+    email_hit = None
+    exact_name_hit = None
+    fuzzy_hits: list[Path] = []
+
+    for folder in ["Internal", "External"]:
         folder_path = PEOPLE_DIR / folder
-        if folder_path.exists():
-            for file in folder_path.glob('*.md'):
-                file_stem_lower = file.stem.lower().replace('_', ' ').replace('-', ' ')
-                
-                # Check by filename variations
-                for name_var in name_variations:
-                    name_var_lower = name_var.lower().replace('_', ' ')
-                    # Check if names match (allowing for partial matches)
-                    if name_var_lower in file_stem_lower or file_stem_lower in name_var_lower:
-                        return file
-                    # Check individual name parts
-                    name_parts = name_var_lower.split()
-                    if len(name_parts) >= 2:
-                        # Check if first and last name are in filename
-                        if name_parts[0] in file_stem_lower and name_parts[-1] in file_stem_lower:
-                            return file
-                
-                # Check by email in file content
-                try:
-                    content = file.read_text()
-                    if email.lower() in content.lower():
-                        return file
-                except:
-                    pass
+        if not folder_path.exists():
+            continue
+        for file in folder_path.glob("*.md"):
+            try:
+                person_emails = parse_entity_page(file).get("emails", [])
+                if normalized_email and normalized_email in {
+                    str(person_email).strip().casefold()
+                    for person_email in person_emails
+                }:
+                    email_hit = file
+                    break
+            except (OSError, UnicodeError):
+                pass
+
+            file_stem = _normalized_person_label(file.stem)
+            if requested_name and requested_name == file_stem:
+                exact_name_hit = exact_name_hit or file
+                continue
+            if requested_name:
+                similarity = SequenceMatcher(None, requested_name, file_stem).ratio()
+                if similarity >= entity_index.FUZZY_PERSON_MIN_SCORE and (
+                    entity_index.fuzzy_person_match_is_safe(
+                        requested_name,
+                        {"name": file_stem, "_score": similarity},
+                    )
+                ):
+                    fuzzy_hits.append(file)
+        if email_hit is not None:
+            break
+
+    if email_hit is not None:
+        return email_hit
+    if exact_name_hit is not None:
+        return exact_name_hit
+    if len(fuzzy_hits) == 1:
+        return fuzzy_hits[0]
     return None
 
 
@@ -662,6 +738,15 @@ async def _handle_call_tool_inner(
 
     arguments = arguments or {}
 
+    blocked = reminders_blocked_without_helper()
+    if name.startswith("reminders_") and blocked and not helper_is_available():
+        result = feature_status(
+            REMINDERS_FEATURE,
+            "off",
+            blocked,
+        )
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
+
     if name == "calendar_list_calendars":
         result = _get_calendar_list_result()
         return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
@@ -705,6 +790,8 @@ async def _handle_call_tool_inner(
                     if event.get('all_day'):
                         # Only include all-day events that start within our range
                         event_start = datetime.fromisoformat(event['start'].replace(' +0000', ''))
+                        if event_start.tzinfo is not None:
+                            event_start = event_start.replace(tzinfo=None)
                         if start_dt <= event_start < end_dt:
                             filtered_events.append(event)
                     else:
@@ -838,16 +925,24 @@ async def _handle_call_tool_inner(
         day_offset = (target_dt - today_dt).days
         
         success, output = run_shell_script(
-            "calendar_delete_event.sh",
+            "calendar_eventkit.py",
+            "delete",
             calendar_name,
             title,
-            str(day_offset)
+            str(day_offset),
         )
         
         if success:
             result = {
                 "success": True,
                 "message": output
+            }
+        elif _script_timed_out(output):
+            # A slow delete is not a broken calendar. Reads and creates on
+            # the same calendar still work (DEX-249).
+            result = {
+                "success": False,
+                "error": DELETE_TIMEOUT_MESSAGE,
             }
         else:
             result = _broken_feature_payload(CALENDAR_FEATURE, output)
@@ -914,11 +1009,16 @@ async def _handle_call_tool_inner(
             try:
                 events = json.loads(output)
                 
-                # Enhance attendees with person page links
+                # Enhance attendees with person page links and RSVP flags
                 for event in events:
+                    organizer = event.get("organizer")
                     if "attendees" in event:
                         for att in event["attendees"]:
-                            # Check if person page exists
+                            if attendee_is_organizer(att, organizer):
+                                att["is_organizer"] = True
+                            att["is_non_responder"] = attendee_is_non_responder(
+                                att, organizer
+                            )
                             person_page = find_person_page(att.get('name', ''), att.get('email', ''))
                             att['has_person_page'] = person_page is not None
                             if person_page:

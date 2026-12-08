@@ -51,6 +51,7 @@ const {
   classifyAttendee,
   filterOwner,
 } = require('./lib/attendees.cjs');
+const { routeAtMentionActionItems } = require('./lib/action-items.cjs');
 const { processEntityCreation } = require('./lib/entity-creation.cjs');
 const {
   retryEntityPhases,
@@ -87,9 +88,14 @@ function getGranolaApiKey() {
   return readGranolaApiKey({ vaultRoot: VAULT_ROOT });
 }
 
-const STATE_FILE = path.join(__dirname, 'processed-meetings.json');
+const LEGACY_STATE_REL = path.join('.scripts', 'meeting-intel', 'processed-meetings.json');
+const RUNTIME_STATE_REL = path.join('System', '.dex', 'processed-meetings.json');
 const MEETINGS_DIR = path.join(VAULT_ROOT, '00-Inbox', 'Meetings');
 const QUEUE_FILE = path.join(MEETINGS_DIR, 'queue.md');
+const ARCHIVED_MEETINGS_DIR = path.join(
+  VAULT_ROOT,
+  path.relative(_paths.VAULT_ROOT || VAULT_ROOT, _paths.ARCHIVED_MEETINGS_DIR),
+);
 const LOG_DIR = path.join(VAULT_ROOT, '.scripts', 'logs');
 const PILLARS_FILE = path.join(VAULT_ROOT, 'System', 'pillars.yaml');
 const PROFILE_FILE = path.join(VAULT_ROOT, 'System', 'user-profile.yaml');
@@ -183,25 +189,109 @@ function loadUserProfile() {
 // STATE MANAGEMENT
 // ============================================================================
 
-function loadState() {
-  if (!fs.existsSync(STATE_FILE)) {
+function processedMeetingsPaths(vaultRoot = VAULT_ROOT) {
+  return {
+    runtime: path.join(vaultRoot, RUNTIME_STATE_REL),
+    legacy: path.join(vaultRoot, LEGACY_STATE_REL),
+  };
+}
+
+function resolveProcessedMeetingsFile(vaultRoot = VAULT_ROOT) {
+  const { runtime, legacy } = processedMeetingsPaths(vaultRoot);
+  if (fs.existsSync(runtime)) return runtime;
+  if (fs.existsSync(legacy)) return legacy;
+  return runtime;
+}
+
+function addGranolaIdsFromNotes(rootDir, ids, { includeQueue = false } = {}) {
+  function addFromNote(filePath) {
+    const granolaId = readGranolaId(filePath);
+    if (granolaId) ids.add(granolaId);
+  }
+
+  function addFromQueue(filePath) {
+    try {
+      const queued = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const queuedId = queued?.id;
+      if (queuedId === undefined || queuedId === null) return;
+      const trimmed = String(queuedId).trim();
+      if (trimmed) ids.add(trimmed);
+    } catch (error) {
+      // Unreadable queue items stay visible to the session-start count.
+    }
+  }
+
+  let entries;
+  try {
+    entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  } catch (error) {
+    return ids;
+  }
+
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name.endsWith('.md')) {
+      addFromNote(path.join(rootDir, entry.name));
+    }
+  }
+
+  for (const dayDirectory of entries) {
+    if (!dayDirectory.isDirectory()) continue;
+    const directoryPath = path.join(rootDir, dayDirectory.name);
+    let files;
+    try {
+      files = fs.readdirSync(directoryPath, { withFileTypes: true });
+    } catch (error) {
+      continue;
+    }
+    for (const file of files) {
+      if (!file.isFile()) continue;
+      const filePath = path.join(directoryPath, file.name);
+      if (file.name.endsWith('.md')) addFromNote(filePath);
+      if (includeQueue && dayDirectory.name === 'queue' && file.name.endsWith('.json')) {
+        addFromQueue(filePath);
+      }
+    }
+    if (!includeQueue) {
+      // Archived notes may be nested by year or day; keep walking.
+      addGranolaIdsFromNotes(directoryPath, ids, { includeQueue: false });
+    }
+  }
+
+  return ids;
+}
+
+function collectExistingMeetingIds(meetingsDir = MEETINGS_DIR, extraDirs = [ARCHIVED_MEETINGS_DIR]) {
+  const ids = new Set();
+  addGranolaIdsFromNotes(meetingsDir, ids, { includeQueue: true });
+  for (const extraDir of extraDirs) {
+    if (!extraDir || extraDir === meetingsDir) continue;
+    addGranolaIdsFromNotes(extraDir, ids, { includeQueue: false });
+  }
+  return ids;
+}
+
+function loadState(vaultRoot = VAULT_ROOT) {
+  const stateFile = resolveProcessedMeetingsFile(vaultRoot);
+  if (!fs.existsSync(stateFile)) {
     return { processedMeetings: {}, lastSync: null };
   }
   try {
-    return JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8'));
+    return JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
   } catch (e) {
     log(`Warning: Could not read state file: ${e.message}`);
     return { processedMeetings: {}, lastSync: null };
   }
 }
 
-function saveState(state) {
+function saveState(state, vaultRoot = VAULT_ROOT) {
   state.lastSync = new Date().toISOString();
-  persistState(state);
+  persistState(state, vaultRoot);
 }
 
-function persistState(state) {
-  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+function persistState(state, vaultRoot = VAULT_ROOT) {
+  const { runtime } = processedMeetingsPaths(vaultRoot);
+  fs.mkdirSync(path.dirname(runtime), { recursive: true });
+  fs.writeFileSync(runtime, JSON.stringify(state, null, 2));
 }
 
 function retryPendingEntityWork(state, profile, now = new Date()) {
@@ -453,15 +543,15 @@ function captureIdentityFromDetail(detail) {
  * Build the list of NEW meetings (full detail) from the official API.
  *
  * 1. List notes within the lookback window (cursor-paged).
- * 2. Filter to notes not already processed (unless forcing today's meetings)
- *    and within the lookback cutoff.
+ * 2. Filter to notes not already processed or queued (unless forcing today's
+ *    meetings) and within the lookback cutoff.
  * 3. Fetch per-note detail (summary + attendees + transcript) sequentially.
  * 4. Keep notes that have meaningful content (notes OR transcript).
  *
  * Returns an array of meeting objects (possibly empty), or null if the API
  * was unavailable / auth was rejected so the caller can exit cleanly.
  */
-async function getNewMeetingsFromApi(apiKey, state, forceToday = false, profile = {}) {
+async function getNewMeetingsFromApi(apiKey, state, forceToday = false, profile = {}, options = {}) {
   const lookbackDays = deriveLookbackDays(state);
   const listed = await listGranolaNotes(apiKey, lookbackDays);
   if (listed === null) return null; // auth/network failure already logged
@@ -471,6 +561,8 @@ async function getNewMeetingsFromApi(apiKey, state, forceToday = false, profile 
   const cutoffDate = new Date();
   cutoffDate.setDate(cutoffDate.getDate() - lookbackDays);
   const today = new Date().toISOString().split('T')[0];
+  const meetingsDir = options.meetingsDir || MEETINGS_DIR;
+  const existingIds = collectExistingMeetingIds(meetingsDir);
 
   // Decide which listed notes are new and in-window before paying for detail fetches.
   const toFetch = [];
@@ -478,9 +570,14 @@ async function getNewMeetingsFromApi(apiKey, state, forceToday = false, profile 
     if (!note || !note.id) continue;
 
     const noteDate = note.created_at ? note.created_at.split('T')[0] : '';
+    const alreadyKnown = Boolean(
+      state.processedMeetings[note.id]
+      || state.queuedMeetings?.[note.id]
+      || existingIds.has(String(note.id).trim()),
+    );
     if (forceToday && noteDate === today) {
       // Allow reprocessing today's meetings.
-    } else if (state.processedMeetings[note.id]) {
+    } else if (alreadyKnown) {
       continue;
     }
 
@@ -596,10 +693,14 @@ Generate a structured analysis in this exact markdown format:
 ## Action Items
 
 ### For Me
-- [ ] [Specific task] - by [timeframe if mentioned]
+- [ ] [Something THIS PERSON (the Dex user) committed to doing] - by [timeframe if mentioned]
 
 ### For Others
-- [ ] @[Person]: [Specific task]
+- [ ] @[Person]: [Something they committed to doing]
+
+A line that starts with @Name or @[Name] is never a For Me item. Put it under For Others, even if you also think the user should track it. Only @-mention the user themselves under For Me.
+
+Only list an action item that someone actually committed to. Ideas, things to "consider" or "think about", and topics that were merely raised belong under Key Discussion Points, not here. Keep the timeframe when one was said.
 
 ${intelSection}
 
@@ -778,6 +879,7 @@ function createMeetingNote(meeting, analysis, profile, pillars, options = {}) {
   const pillarMatch = analysis.match(/## Pillar Assignment\n\n([^\n]+)/i);
   let pillar = pillarMatch ? pillarMatch[1].trim() : pillars[0];
   pillar = pillar.replace(/[\[\]"']/g, '').trim();
+  analysis = routeAtMentionActionItems(analysis, profile && profile.name);
 
   const filteredAttendees = getOwnerFilteredAttendees(meeting, profile);
   const filteredParticipants = filteredAttendees.map(attendee => attendee.name);
@@ -1361,4 +1463,9 @@ module.exports = {
   refreshEntityRelationshipsFeed,
   retryDeadLetteredEntityWork,
   retryPendingEntityWork,
+  collectExistingMeetingIds,
+  processedMeetingsPaths,
+  resolveProcessedMeetingsFile,
+  loadState,
+  persistState,
 };

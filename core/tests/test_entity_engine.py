@@ -511,8 +511,8 @@ def test_dismiss_then_identical_evidence_resync_cannot_resurrect(
 @pytest.mark.parametrize(
     ("status", "expected_targets"),
     [
-        ("suggested", ["[[Acme Holdings]]"]),
-        ("confirmed", ["[[Acme]]", "[[Acme Holdings]]"]),
+        ("suggested", ["[[Acme_Holdings]]"]),
+        ("confirmed", ["[[Acme]]", "[[Acme_Holdings]]"]),
     ],
 )
 def test_engine_retarget_intent_respects_per_edge_ownership(
@@ -553,6 +553,7 @@ def test_engine_retarget_intent_respects_per_edge_ownership(
                 {
                     "type": "works_at",
                     "target_ref": "[[Acme Holdings]]",
+                    "target_id": "05-Areas/Companies/Acme_Holdings.md",
                     "source": {
                         "kind": "domain-match",
                         "id": "holdings.test",

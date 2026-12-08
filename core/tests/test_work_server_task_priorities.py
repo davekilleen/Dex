@@ -136,6 +136,8 @@ def test_create_task_source_is_rendered_and_round_trips(tmp_path, monkeypatch):
     parsed = work_server.parse_tasks_file(tasks_file)
     assert len(parsed) == 1
     assert source in parsed[0]["raw_title"]
+    assert source not in parsed[0]["title"]
+    assert parsed[0]["source_paths"] == [source]
     assert source in work_server.extract_file_refs_from_task(task_text)
     assert "Prepare roadmap decisions" in meeting.read_text()
 
@@ -240,14 +242,14 @@ def test_update_task_status_everywhere_reports_partial_write_failure(tmp_path, m
         ],
     )
 
-    original_write_text = Path.write_text
+    original_write_text = work_server.write_vault_text
 
     def fail_one_write(path, content, *args, **kwargs):
-        if path == failed_file:
+        if Path(path) == failed_file:
             raise OSError("disk full")
         return original_write_text(path, content, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_text", fail_one_write)
+    monkeypatch.setattr(work_server, "write_vault_text", fail_one_write)
 
     result = work_server.update_task_status_everywhere(task_id, completed=True)
 
@@ -263,6 +265,37 @@ def test_update_task_status_everywhere_reports_partial_write_failure(tmp_path, m
     assert result["error"] == (
         f"task updated in 2 of 3 locations; failures: {failed_file}: disk full"
     )
+
+
+def test_skipped_canonical_write_is_not_reported_as_success(tmp_path, monkeypatch):
+    """A no-op write of the main list must not come back as success.
+
+    The blocked line stays blocked on disk. Copies can still change. Callers
+    have to see an error instead of a success payload.
+    """
+    task_id = "task-20260921-163"
+    tasks_file = tmp_path / "03-Tasks" / "Tasks.md"
+    note_file = tmp_path / "note.md"
+    tasks_file.parent.mkdir(parents=True)
+    tasks_file.write_text(f"# Tasks\n- [b] Ship the brief ^{task_id}\n", encoding="utf-8")
+    note_file.write_text(f"- [ ] Ship the brief ^{task_id}\n", encoding="utf-8")
+    monkeypatch.setattr(work_server, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(work_server, "get_tasks_file", lambda: tasks_file)
+
+    original_write_text = work_server.write_vault_text
+
+    def skip_canonical_write(path, content, *args, **kwargs):
+        if Path(path) == tasks_file:
+            return 0
+        return original_write_text(path, content, *args, **kwargs)
+
+    monkeypatch.setattr(work_server, "write_vault_text", skip_canonical_write)
+
+    result = work_server.update_task_status_everywhere(task_id, "d")
+
+    assert result["success"] is False
+    assert "still blocked" in result["error"].lower()
+    assert "- [b] Ship the brief" in tasks_file.read_text(encoding="utf-8")
 
 
 def test_update_task_status_tool_surfaces_title_match_write_failure(monkeypatch):
@@ -337,7 +370,38 @@ def test_load_pillars_coerces_non_string_keywords(tmp_path, monkeypatch):
     # guess_pillar iterates `keyword in text` over module-level PILLARS — the
     # int-coerced keyword must not raise a TypeError on `61 in "..."`.
     monkeypatch.setattr(work_server, "PILLARS", pillars)
+    monkeypatch.setattr(
+        work_server, "_PILLARS_SIGNATURE", work_server._pillars_file_signature()
+    )
     assert work_server.guess_pillar("let's sync on the pipeline") == "sales"
+
+
+def test_create_task_reloads_pillars_written_after_startup(tmp_path, monkeypatch):
+    """Onboarding rewrites pillars.yaml while Work MCP is already running."""
+    pillars_file = tmp_path / "pillars.yaml"
+    pillars_file.write_text(
+        "pillars:\n"
+        "  - id: pillar_1\n"
+        "    name: Pillar 1\n"
+        "    keywords: []\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(work_server, "get_pillars_file", lambda: pillars_file)
+    monkeypatch.setattr(work_server, "PILLARS", work_server.DEFAULT_PILLARS.copy())
+    monkeypatch.setattr(work_server, "_PILLARS_SIGNATURE", ("stale", 0, 0))
+
+    pillars_file.write_text(
+        "pillars:\n"
+        "  - id: revenue\n"
+        "    name: Revenue\n"
+        "    keywords:\n"
+        "      - pipeline\n",
+        encoding="utf-8",
+    )
+
+    assert work_server.resolve_pillar_id("Revenue") == "revenue"
+    assert work_server.resolve_pillar_id("revenue") == "revenue"
+    assert "Pillar 1" not in work_server.get_pillar_ids()
 
 
 def test_empty_keywords_does_not_discard_all_pillars(tmp_path, monkeypatch):

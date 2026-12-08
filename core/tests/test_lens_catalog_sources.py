@@ -12,6 +12,7 @@ import pytest
 
 from core.lens_catalog_sources import (
     SkillSourceError,
+    _require_tracked,
     resolve_room_skill_sources,
     resolve_skill_source,
 )
@@ -415,3 +416,33 @@ def test_source_pin_rejects_actual_byte_drift(tmp_path: Path) -> None:
 
     with pytest.raises(SkillSourceError, match="sha256|byte_size|bytes"):
         _resolve(tmp_path, fixture["lifecycle"], fixture)
+
+
+def test_require_tracked_retries_once_on_git_timeout(monkeypatch, tmp_path: Path) -> None:
+    import core.lens_catalog_sources as sources
+
+    calls = {"n": 0}
+    ok = subprocess.CompletedProcess(args=["git"], returncode=0, stdout=b"", stderr=b"")
+
+    def fake_git_result(*_args, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise subprocess.TimeoutExpired(cmd="git", timeout=3)
+        return ok
+
+    monkeypatch.setattr(sources, "git_result", fake_git_result)
+    (tmp_path / ".git").mkdir()
+    _require_tracked(tmp_path, "some/file.md", context="skill")
+    assert calls["n"] == 2
+
+
+def test_require_tracked_still_fails_after_two_git_timeouts(monkeypatch, tmp_path: Path) -> None:
+    import core.lens_catalog_sources as sources
+
+    def fake_git_result(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd="git", timeout=3)
+
+    monkeypatch.setattr(sources, "git_result", fake_git_result)
+    (tmp_path / ".git").mkdir()
+    with pytest.raises(SkillSourceError, match="cannot prove skill is tracked"):
+        _require_tracked(tmp_path, "some/file.md", context="skill")

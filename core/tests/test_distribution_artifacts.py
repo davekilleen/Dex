@@ -3,7 +3,9 @@
 The subprocess timeouts in this module are hang-guards, not performance
 assertions: under pytest-xdist the release builds here run while other workers
 keep every core busy, so the guards carry several multiples of headroom over
-the serial runtime. Tightening them re-introduces load flakes.
+the serial runtime. Tightening them re-introduces load flakes. Vault-bundle
+hang-guards start a new process group and kill it on timeout so a descendant
+such as npm cannot hold captured pipes after bash is gone.
 """
 
 from __future__ import annotations
@@ -14,9 +16,11 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 from types import ModuleType
 
@@ -81,10 +85,12 @@ RELEASE_BUILD_INPUTS = (
     "core/lifecycle/service.py",
     "core/lifecycle/schemas/release-catalog-v1.schema.json",
     "core/lifecycle/schemas/release-catalog-v2.schema.json",
+    "core/harnesses/templates/product-AGENTS.md",
     "core/portable_contract.py",
     "core/provision.cjs",
     "core/transaction/engine.py",
     "core/transaction/journal.py",
+    "core/update/apply_update.py",
     "core/update/journey_protocol.py",
     "core/utils/tracked_ignored.py",
     "core/utils/manifest.py",
@@ -96,8 +102,10 @@ RELEASE_BUILD_INPUTS = (
     "scripts/build-release.sh",
     "scripts/build-vault-bundle.sh",
     "scripts/check-catalog-coverage.py",
+    "scripts/check-integration-template-state.py",
     "scripts/check-release-catalog-tag-identity.py",
     "scripts/check-tau-removal.py",
+    "scripts/compose-vault-gitignore.py",
     "scripts/dex_update_bridge.py",
     "scripts/generate-manifest.sh",
     "scripts/generate-release-catalog.py",
@@ -115,6 +123,139 @@ RELEASE_BUILD_ABSENT = (
     "System/integrations/slack.yaml",
 )
 
+_VAULT_BUNDLE_TIMEOUT_SECONDS = 240
+_PROCESS_GROUP_DRAIN_SECONDS = 5
+
+
+def _kill_process_group(process: subprocess.Popen[str]) -> None:
+    if process.poll() is not None:
+        return
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+            return
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            # macOS CI can deny killpg with EPERM while the child is still
+            # ours to kill. Fall back to the process handle so a timeout
+            # stays a timeout instead of hanging on captured pipes.
+            pass
+    try:
+        process.kill()
+    except ProcessLookupError:
+        return
+
+
+def _run_captured_timed(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    timeout: int = _VAULT_BUNDLE_TIMEOUT_SECONDS,
+    check: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Run a hang-guarded command; kill the whole process group on timeout.
+
+    ``subprocess.run(..., capture_output=True, timeout=...)`` SIGKILLs only
+    the parent. ``communicate()`` can then wait forever while a descendant
+    still holds the captured stdout/stderr pipes, so the hang-guard never
+    flushes. A new session plus ``killpg`` lets those pipes drain.
+    """
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=(os.name == "posix"),
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _kill_process_group(process)
+        try:
+            stdout, stderr = process.communicate(timeout=_PROCESS_GROUP_DRAIN_SECONDS)
+        except subprocess.TimeoutExpired as drain_exc:
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            stdout = drain_exc.stdout
+            stderr = drain_exc.stderr
+        raise subprocess.TimeoutExpired(
+            cmd=command,
+            timeout=timeout,
+            output=stdout,
+            stderr=stderr,
+        ) from exc
+    completed = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    if check:
+        completed.check_returncode()
+    return completed
+
+
+def _run_vault_bundle(
+    clone: Path,
+    output: Path,
+    *,
+    env: dict[str, str] | None = None,
+    check: bool = False,
+    timeout: int = _VAULT_BUNDLE_TIMEOUT_SECONDS,
+) -> subprocess.CompletedProcess[str]:
+    merged = dict(env) if env is not None else os.environ.copy()
+    merged["DEX_VAULT_BUNDLE_PHASE_TIMING"] = "1"
+    # Covering Mac CI hung for 240s in the staged
+    # `npm ci --omit=dev --ignore-scripts` after one deprecation warning,
+    # never reaching after-npm-ci. The job already ran npm ci for this
+    # checkout, so the cache is warm. Stay offline and skip audit/fund
+    # so a miss fails fast instead of waiting on the registry under xdist.
+    merged.setdefault("npm_config_offline", "true")
+    merged.setdefault("npm_config_audit", "false")
+    merged.setdefault("npm_config_fund", "false")
+    merged.setdefault("npm_config_progress", "false")
+    try:
+        return _run_captured_timed(
+            ["bash", "scripts/build-vault-bundle.sh", str(output)],
+            cwd=clone,
+            env=merged,
+            timeout=timeout,
+            check=check,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError(
+            "build-vault-bundle timed out after "
+            f"{timeout}s; last phases:\n"
+            f"stdout:\n{exc.stdout}\nstderr:\n{exc.stderr}"
+        ) from exc
+
+
+def test_captured_timeout_kills_pipe_holding_descendant(tmp_path: Path) -> None:
+    """A grandchild holding captured pipes must not stall the hang-guard."""
+
+    script = tmp_path / "hold-pipes.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        "python3 -c "
+        "'import sys, time; sys.stderr.write(\"child-start\\n\"); "
+        "sys.stderr.flush(); time.sleep(30)' &\n"
+        "wait\n",
+        encoding="utf-8",
+    )
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        _run_captured_timed(["bash", str(script)], cwd=tmp_path, timeout=1)
+    elapsed = time.monotonic() - started
+    assert elapsed < 8, elapsed
+    assert "child-start" in (caught.value.stderr or "")
+
 
 def _load_tau_checker() -> ModuleType:
     path = REPO_ROOT / "scripts/check-tau-removal.py"
@@ -123,6 +264,7 @@ def _load_tau_checker() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
 
 def _archive_members() -> set[str]:
     """Return paths from the archive users receive from the current checkout."""
@@ -140,6 +282,7 @@ def test_release_builders_gate_frozen_lifecycle_contract_artifacts() -> None:
     from core.utils.manifest import REQUIRED_LIFECYCLE_RELEASE_PATHS
 
     assert REQUIRED_LIFECYCLE_RELEASE_PATHS == (
+        "AGENTS.md",
         "core/update/journey-protocol-v1.json",
         "core/lifecycle/bridge.py",
         "core/lifecycle/catalog/bridge-release.json",
@@ -279,6 +422,61 @@ def _build_release_in_clone(
         text=True,
     )
     return clone, set(result.stdout.splitlines())
+
+
+def test_first_release_with_vault_gitignore_repair_tracks_para_files(
+    tmp_path: Path,
+) -> None:
+    """The release bytes must be vault-safe before an older updater writes them.
+
+    A release cannot rely on a composer introduced by that same release: the
+    already-running updater plans and writes the release before its replacement
+    module is installed.  Exercise the built release artifact directly, which
+    is therefore the earliest seam shared by every historic updater.
+    """
+    clone, members = _build_release_in_clone(
+        tmp_path,
+        name="release-vault-gitignore",
+    )
+    assert ".gitignore" in members
+    release_gitignore = subprocess.run(
+        ["git", "show", "release:.gitignore"],
+        cwd=clone,
+        check=True,
+        capture_output=True,
+    ).stdout
+
+    vault = tmp_path / "vault-gitignore"
+    vault.mkdir()
+    (vault / ".gitignore").write_bytes(release_gitignore)
+    user_paths = (
+        "00-Inbox/capture.md",
+        "04-Projects/active.md",
+        "07-Archives/finished.md",
+    )
+    for relative in (*user_paths, ".env", "README.md"):
+        target = vault / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("fixture\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet"], cwd=vault, check=True)
+
+    user_check = subprocess.run(
+        ["git", "check-ignore", "-v", "--", *user_paths],
+        cwd=vault,
+        capture_output=True,
+        text=True,
+    )
+    assert user_check.returncode == 1, user_check.stdout
+    assert user_check.stdout == ""
+
+    protected_check = subprocess.run(
+        ["git", "check-ignore", "--", ".env", "README.md"],
+        cwd=vault,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert set(protected_check.stdout.splitlines()) == {".env", "README.md"}
 
 
 def _run_tau_check(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -450,7 +648,23 @@ def test_release_branch_strips_dev_files_and_untracks_v1_local_only_files(tmp_pa
     assert "core/lifecycle/contracts/api.schema.json" in manifest
     assert "core/update/journey-protocol-v1.json" in manifest
     assert "core/update/journey_protocol.py" in manifest
+    assert "AGENTS.md" in manifest
     assert "System/.dex/lifecycle/activation.json" not in manifest
+    release_agents = subprocess.run(
+        ["git", "show", "release:AGENTS.md"],
+        cwd=clone,
+        check=True,
+        capture_output=True,
+    ).stdout
+    source_agents = subprocess.run(
+        ["git", "show", "main:AGENTS.md"],
+        cwd=clone,
+        check=True,
+        capture_output=True,
+    ).stdout
+    product_agents = (REPO_ROOT / "core/harnesses/templates/product-AGENTS.md").read_bytes()
+    assert release_agents == product_agents
+    assert source_agents != product_agents
     catalog = _git_json(clone, "release:System/.release-catalog.json")
     package = _git_json(clone, "release:package.json")
     bridge_release = _git_json(
@@ -732,19 +946,13 @@ def test_raw_vault_bundle_has_package_profile_manifest_agreement(tmp_path: Path)
         json.dumps({"profile": "legacy-v1", "release_version": "0.0.1", "schema_version": 1}, indent=2) + "\n"
     )
     output = tmp_path / "bundle-output"
-    subprocess.run(
-        ["bash", "scripts/build-vault-bundle.sh", str(output)],
-        cwd=clone,
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=240,
-    )
+    _run_vault_bundle(clone, output, check=True)
     archive_path = next(output.glob("dex-vault-bundle-v*.tar.gz"))
     with tarfile.open(archive_path, "r:gz") as archive:
         package = json.load(archive.extractfile("./package.json"))
         profile = json.load(archive.extractfile("./System/.release-evidence-profile.json"))
         manifest = archive.extractfile("./System/.installed-files.manifest").read().decode().splitlines()
+        gitignore = archive.extractfile("./.gitignore").read().decode()
         shipped = {
             member.name.removeprefix("./")
             for member in archive.getmembers()
@@ -753,6 +961,9 @@ def test_raw_vault_bundle_has_package_profile_manifest_agreement(tmp_path: Path)
     }
     assert package["version"] == profile["release_version"]
     assert profile["profile"] == "legacy-v1"
+    assert "\n!/04-Projects/\n" in gitignore
+    assert "\n.env\n" in gitignore
+    assert "\n/README.md\n" in gitignore
     for script_name in (
         "test:hooks",
         "test:scripts",
@@ -763,6 +974,11 @@ def test_raw_vault_bundle_has_package_profile_manifest_agreement(tmp_path: Path)
         assert script_name not in package.get("scripts", {})
     assert manifest == sorted(set(manifest))
     assert set(manifest) == shipped
+    product_agents = (REPO_ROOT / "core/harnesses/templates/product-AGENTS.md").read_bytes()
+    assert "AGENTS.md" in shipped
+    assert "AGENTS.md" in manifest
+    with tarfile.open(archive_path, "r:gz") as archive:
+        assert archive.extractfile("./AGENTS.md").read() == product_agents
 
 
 def test_raw_vault_bundle_publishes_standalone_verified_bridge(tmp_path: Path) -> None:
@@ -771,14 +987,7 @@ def test_raw_vault_bundle_publishes_standalone_verified_bridge(tmp_path: Path) -
     clone = _clone_repo(tmp_path, "raw-vault-bundle-bridge-asset")
     _commit_release_inputs_if_changed(clone)
     output = tmp_path / "bridge-asset-output"
-    subprocess.run(
-        ["bash", "scripts/build-vault-bundle.sh", str(output)],
-        cwd=clone,
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=240,
-    )
+    _run_vault_bundle(clone, output, check=True)
 
     version = json.loads((clone / "package.json").read_text(encoding="utf-8"))["version"]
     bridge = output / f"dex-update-bridge-v{version}.py"
@@ -821,13 +1030,8 @@ def test_raw_vault_bundle_rejects_dirty_protocol_inputs_not_in_source_commit(
     environment = os.environ.copy()
     environment["PATH"] = f"{spy_dir}{os.pathsep}{environment['PATH']}"
 
-    result = subprocess.run(
-        ["bash", "scripts/build-vault-bundle.sh", str(tmp_path / "blocked-bundle")],
-        cwd=clone,
-        capture_output=True,
-        text=True,
-        timeout=240,
-        env=environment,
+    result = _run_vault_bundle(
+        clone, tmp_path / "blocked-bundle", env=environment
     )
 
     assert result.returncode == 1
@@ -1404,10 +1608,9 @@ def test_update_rescue_acquires_verifies_then_runs_released_bridge() -> None:
 
 
 def test_distribution_check_rejects_enabled_integration_templates(tmp_path: Path) -> None:
-    clone = _clone_repo(tmp_path, "integration-template-check")
-
-    shutil.copy2(REPO_ROOT / "scripts/verify-distribution.sh", clone / "scripts/verify-distribution.sh")
-    integrations = clone / "System/integrations"
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    integrations = tmp_path / "System/integrations"
+    integrations.mkdir(parents=True)
     (integrations / "config.yaml").write_text(
         "enabled:\n  notion: false\nhooks:\n  meeting_prep:\n    use_notion: false\n",
         encoding="utf-8",
@@ -1422,41 +1625,38 @@ def test_distribution_check_rejects_enabled_integration_templates(tmp_path: Path
         encoding="utf-8",
     )
     subprocess.run(
-        [
-            "git",
-            "rm",
-            "--quiet",
-            "--ignore-unmatch",
-            "--",
-            "System/integrations/slack.yaml",
-        ],
-        cwd=clone,
+        ["git", "add", "--", "System/integrations/config.yaml"],
+        cwd=tmp_path,
         check=True,
     )
+    command = [sys.executable, str(REPO_ROOT / "scripts/check-integration-template-state.py")]
+    safe = subprocess.run(
+        command,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=240,
+    )
+    assert safe.returncode == 0, safe.stderr
+    assert safe.stdout == ""
+
     subprocess.run(
         [
             "git",
             "add",
             "-f",
             "--",
-            "scripts/verify-distribution.sh",
-            "System/integrations/config.yaml",
             "System/integrations/enabled-fixture.yaml",
             "System/integrations/flow-fixture.yaml",
             "System/integrations/hooks-fixture.yaml",
         ],
-        cwd=clone,
-        check=True,
-    )
-    subprocess.run(
-        ["git", "commit", "--quiet", "-m", "test: add unsafe integration templates"],
-        cwd=clone,
+        cwd=tmp_path,
         check=True,
     )
 
     result = subprocess.run(
-        ["bash", "scripts/verify-distribution.sh"],
-        cwd=clone,
+        command,
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=240,
@@ -1466,6 +1666,10 @@ def test_distribution_check_rejects_enabled_integration_templates(tmp_path: Path
     assert "enabled-fixture.yaml:1:enabled: true" in result.stdout
     assert "flow-fixture.yaml:1:slack: {enabled: true}" in result.stdout
     assert "hooks-fixture.yaml:3:  meeting_prep: true" in result.stdout
+    assert len(result.stdout.splitlines()) == 3
+    assert "python3 scripts/check-integration-template-state.py" in (
+        REPO_ROOT / "scripts/verify-distribution.sh"
+    ).read_text(encoding="utf-8")
 
 
 def test_tau_removal_source_package_lock_reference_and_quarantine_contract() -> None:
@@ -1692,14 +1896,7 @@ def test_vault_bundle_tree_manifest_and_archive_contain_no_tau(tmp_path: Path) -
     output_dir = tmp_path / "bundle-output"
     environment = os.environ.copy()
     environment["npm_config_offline"] = "true"
-    build_result = subprocess.run(
-        ["bash", "scripts/build-vault-bundle.sh", str(output_dir)],
-        cwd=clone,
-        capture_output=True,
-        text=True,
-        timeout=240,
-        env=environment,
-    )
+    build_result = _run_vault_bundle(clone, output_dir, env=environment)
     assert build_result.returncode == 0, build_result.stdout + build_result.stderr
 
     archive_path = next(output_dir.glob("dex-vault-bundle-v*.tar.gz"))
@@ -1720,6 +1917,10 @@ def test_vault_bundle_tree_manifest_and_archive_contain_no_tau(tmp_path: Path) -
         }
         assert "core/lifecycle/catalog/bridge-release.json" in manifest
         assert "core/lifecycle/contracts/api.schema.json" in manifest
+        assert "AGENTS.md" in manifest
+        assert "AGENTS.md" in {
+            member.removeprefix("./") for member in members
+        }
         assert "System/.dex/lifecycle/activation.json" not in manifest
         bridge_member = archive.extractfile(
             "./core/lifecycle/catalog/bridge-release.json"
@@ -1738,6 +1939,7 @@ def test_vault_bundle_tree_manifest_and_archive_contain_no_tau(tmp_path: Path) -
     )
     assert not any(path.startswith("core/tests/") for path in archive_paths)
     assert not any(path.startswith("scripts/") for path in archive_paths)
+    assert (Path("AGENTS.md") in {Path(path) for path in manifest})
     tau_check = _run_tau_check(clone, "--archive", str(archive_path))
     assert tau_check.returncode == 0, tau_check.stdout + tau_check.stderr
 
@@ -2125,14 +2327,7 @@ def test_vault_build_rejects_tau_before_build_package_or_archive_commands(
     environment["PATH"] = f"{spy_dir}{os.pathsep}{environment['PATH']}"
     output_dir = tmp_path / "blocked-output"
 
-    result = subprocess.run(
-        ["bash", "scripts/build-vault-bundle.sh", str(output_dir)],
-        cwd=clone,
-        capture_output=True,
-        text=True,
-        timeout=240,
-        env=environment,
-    )
+    result = _run_vault_bundle(clone, output_dir, env=environment)
     assert result.returncode == 1
     assert "Tau Mirror npx loader" in result.stdout
     assert not sentinel.exists()

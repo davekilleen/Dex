@@ -10,7 +10,7 @@ search index, so mail search reports honestly instead of failing silently.
 
 **When to run:**
 - User types `/apple-mail-setup`
-- User asks about connecting Apple Mail, or wants Dex to read their inbox
+- User explicitly asks about enabling or disabling Apple Mail (do not assume consent from a general inbox request)
 - `/dex-doctor` reports `mail.apple-search` as broken
 - User says mail search "finds nothing" or their daily plan misses obvious emails
 
@@ -43,12 +43,45 @@ index exists, the serving process can read `~/Library/Mail`, and `/dex-doctor` r
 
 ## Process
 
+If the request is to disable Apple Mail, go directly to **Disable Apple Mail** below. Do not run setup or health checks.
+
 ### 1. Confirm the platform
 
 Apple Mail is macOS-only. On any other platform, say so plainly and stop:
 "Apple Mail integration only works on macOS. For Gmail, run `/google-workspace-setup`."
 
-### 2. Install the server
+### 2. Ask for explicit local consent before doing anything with Mail
+
+Apple Mail is **local — not connector-based**, off by default. Prefer an available hosted
+email connector for the requested source; never switch to the local feature on connector failure.
+
+Before checking registration, installing anything, requesting permissions or touching the
+index or mailbox, explain all of the following and ask whether the user wants to enable it:
+
+- The community server uses local Mail.app (Automation permission for list/read), and
+  needs Full Disk Access to build and refresh its index. Full Disk Access is broad, not
+  restricted to Mail.
+- The local index stores message subjects, senders, bodies, local paths, attachment
+  metadata and sync records. Mail results sent to the AI client may reach its model provider.
+- The server's watcher refreshes that private index in the background while a registered
+  host session runs; search is read-only, and no send, delete or other Mail write is authorised.
+- Turning it off stops Dex using the source; keep the existing index and messages.
+
+A prior registration, index, permission grant or old configuration is not consent.
+If the user declines, stop without probing or accessing Mail; do not offer again unprompted.
+After an explicit yes, ask the user to record the local choice in their terminal:
+
+```sh
+umask 077
+mkdir -p "$HOME/.apple-mail-mcp"
+printf '%s\n' 'apple-mail-local-v1: enabled' > "$HOME/.apple-mail-mcp/dex-local-consent"
+```
+
+Doctor requires this exact record. It is independent of the server configuration. If the user
+denies the required OS permissions, stop setup without indexing or reading Mail, remove the consent
+record, and help them stop any legacy watching registration as described under Disable Apple Mail.
+
+### 3. Install the server
 
 Check whether it is already installed: `which apple-mail-mcp`
 
@@ -60,14 +93,6 @@ contract for its index schema and CLI. Do not upgrade it during setup; a newer c
 release should be adopted only after Dex's health checks and macOS CI prove compatibility.
 
 If `pipx` itself is missing: `brew install pipx && pipx ensurepath`
-
-### 3. Register the server at user scope
-
-Dex requires an explicit scope (a hook enforces this). Register it for the user:
-
-```
-claude mcp add --scope user apple-mail -- apple-mail-mcp serve
-```
 
 ### 4. Grant Full Disk Access to two apps — the terminal *and* the app that launches Mail search
 
@@ -104,6 +129,10 @@ reading nothing."
 
 ### 5. Build the index
 
+If any Dex, Claude, or Cursor session is using Mail search, quit those first. A live
+Mail server holds the search-index lock for its whole life, so the command below fails
+while those sessions are open.
+
 Have the user run, in the terminal they just granted access to:
 
 ```
@@ -116,21 +145,33 @@ build, leave Full Disk Access on for the app that launches the Mail server. Back
 sync reads `~/Library/Mail` the same way the indexer does; if that grant is missing,
 every refresh can return zero changes and still write a fresh "last synced" time.
 
-### 6. Verify — do not skip this
+### 6. Register the server at user scope
+
+Dex requires an explicit scope (a hook enforces this). Register it for the user
+with live watching, so the search copy stays current after start-up:
+
+```
+claude mcp add --scope user apple-mail -- apple-mail-mcp serve --watch
+```
+
+`--watch` is safe with several Dex, Claude, or Cursor sessions on the supported
+0.4.3 server: only one of them writes the index; the others keep searching.
+
+### 7. Verify — do not skip this
 
 ```
 apple-mail-mcp status
 ```
 
 - **"No index found"** → Full Disk Access was not actually in effect. The most common cause is
-  not quitting and reopening Terminal after toggling it. Go back to step 4, then step 5.
+  not quitting and reopening Terminal after toggling it. Go back to the permission step, then the index build.
 - **A non-zero email count and a recent last-sync time** → continue to the Doctor check.
 
-Then confirm through Dex itself: `/dex-doctor` — check `mail.apple-search` reports `OK`.
+Then confirm through Dex itself: `python3 core/utils/doctor.py --only mail.apple-search` — check `mail.apple-search` reports `OK`.
 Doctor also verifies that the database and any `-wal` / `-shm` sidecars are exactly `0600`
 (readable and writable only by this Mac account).
 
-### 7. After success
+### 8. After success
 
 Confirm: "✅ Mail search is working — indexed and fresh."
 
@@ -145,24 +186,45 @@ Then tell them the two maintenance facts that matter:
 
 ---
 
+## Disable Apple Mail
+
+When the user asks to disable Apple Mail, confirm the local feature is being turned off,
+remove only the local consent record (not the index or messages), and stop the watching server:
+
+```sh
+rm -f "$HOME/.apple-mail-mcp/dex-local-consent"
+claude mcp remove --scope user apple-mail
+```
+
+Quit any running host sessions that launched the server so their watcher stops. If an older
+Apple Mail registration exists at another scope or in another host, help the user disable
+that registration there too. Do not delete their Mail data, index or other integrations.
+A host registration is managed by that host, not by Doctor. Never use it after consent is
+removed. The user may also revoke the app's Full Disk Access and Automation permissions
+in System Settings if no other intended use requires them.
+
 ## Ongoing health
 
-`/dex-doctor` runs `mail.apple-search` as a deep check and reports:
+`/dex-doctor` runs `mail.apple-search` in quick mode (or alone with
+`python3 core/utils/doctor.py --only mail.apple-search`) and reports:
 
 | Verdict | Meaning |
 |---|---|
-| `OFF` | No Apple Mail server registered — opt-in, not a problem |
+| `OFF` | No explicit local opt-in — not a problem; skip silently |
 | `OK` | The configured SQLite index has real schema and data, a successful sync within its configured freshness limit, private file permissions, *and* this process can read `~/Library/Mail` |
-| `BROKEN` | Command missing; config invalid; index missing, empty, unreadable, corrupt, incomplete, stale, readable by other local accounts, or the serving process cannot read the Mail store — each with the exact fix and the Full Disk Access prerequisite |
-| `UNKNOWN` | A server is registered but this isn't macOS |
+| `BROKEN` | Enabled but registration or command missing; older registration without live watching; config invalid; index missing, empty, unreadable, corrupt, incomplete, stale, or readable by other local accounts — each with the exact fix and the Full Disk Access prerequisite |
+| `UNKNOWN` | Enabled, but this isn't macOS or the current process cannot verify Mail store access |
 
 ---
 
 ## Troubleshooting
 
+Only after explicit local opt-in; do not access Mail or its index otherwise.
+
 **Search returns empty but `status` says an index exists:**
 Run `/dex-doctor`. A file can exist while its schema is broken, it contains zero messages,
-or its recorded sync is stale. Rebuild with `apple-mail-mcp rebuild --verbose` if instructed.
+or its recorded sync is stale. If Doctor asks you to rebuild, quit every Dex, Claude, or Cursor session that is using Mail search first, then run `apple-mail-mcp rebuild --verbose`.
+A live Mail server holds the search-index lock for its whole life.
 
 **The index is in a custom location:**
 Dex follows `APPLE_MAIL_INDEX_PATH` from the registered MCP server first, then `[index] path`
@@ -176,6 +238,11 @@ the permission at launch.
 Run `apple-mail-mcp status`, then `/dex-doctor`. A recent last-sync time is not enough —
 if Doctor says the serving process cannot read `~/Library/Mail`, grant Full Disk Access
 to Dex / Claude / Cursor (not only Terminal), quit and reopen that app, then rebuild.
+If Doctor says the server was registered without live watching, add `--watch` to the
+server command (`apple-mail-mcp serve --watch`), then restart Dex — that is the one
+change. The older registration only refreshes the copy at start-up, so mail that
+arrives later stays invisible.
+If Doctor asks you to refresh or rebuild the index, quit every Dex, Claude, or Cursor session that is using Mail search first — a live Mail server holds the search-index lock for its whole life, so the refresh command fails while those sessions stay open.
 
 **Search returns subject-looking hits labelled as body matches:**
 On 0.4.3, body search with no usable index falls through to a live Mail query of

@@ -140,6 +140,62 @@ def test_capability_cli_starts_from_its_shipped_script_entrypoint() -> None:
     }
 
 
+def test_capability_cli_preflight_checks_each_shipped_skill_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from core import lens_catalog_sources
+
+    vault = _fake_vault(tmp_path)
+    contract_path = _fake_contract_with_skill_pins(tmp_path, vault)
+    monkeypatch.setattr(capabilities, "REPO_ROOT", vault)
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    subprocess.run(["git", "-C", str(vault), "add", ".claude"], check=True)
+    git_result = lens_catalog_sources.git_result
+    tracked_checks = []
+
+    def count_git(root, *args, **kwargs):
+        if args[0] == "ls-files":
+            tracked_checks.append(args[-1])
+        return git_result(root, *args, **kwargs)
+
+    monkeypatch.setattr(lens_catalog_sources, "git_result", count_git)
+    mutation_targets = [{"path": "System/user-profile.yaml", "kind": "file"}]
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "capabilities.py",
+            "--preflight",
+            "--vault",
+            str(vault),
+            "--contract",
+            str(contract_path),
+            "--mutation-targets-json",
+            json.dumps(mutation_targets),
+        ],
+    )
+    assert capabilities._main() == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["preflight"] == "passed"
+    assert report["rooms"] == list(ROOM_SKILLS)
+    assert report["mutation_targets"] == mutation_targets
+    assert report["skill_targets"] == {
+        room: [
+            {"skill": skill, "target_path": f".claude/skills/{skill}/SKILL.md", "state": "missing"}
+            for skill in skills
+        ]
+        for room, skills in ROOM_SKILLS.items()
+    }
+    assert sorted(tracked_checks) == sorted(
+        f".claude/skills/_available/capabilities/{room}/skills/{skill}/SKILL.md"
+        for room, skills in ROOM_SKILLS.items()
+        for skill in skills
+    )
+    assert not (vault / "System/user-profile.yaml").exists()
+
+
 def test_capability_cli_preflight_fails_closed_on_room_source_drift(
     tmp_path: Path,
 ) -> None:
@@ -925,7 +981,7 @@ def test_setup_defers_rooms_to_the_onboarding_flow_and_creates_nothing_itself() 
 
     # Routes into the one deterministic flow.
     assert "start_onboarding_session()" in setup
-    assert ".claude/flows/onboarding.md" in setup
+    assert "core/onboarding/FLOW.md" in setup
 
     # Hand-rolls nothing: no room reconciliation, no folder creation.
     assert "--reconcile" not in setup

@@ -25,6 +25,7 @@ crash window.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -38,12 +39,43 @@ from pathlib import Path
 from core import portable_contract
 from core.lifecycle.filesystem import bounded_read
 from core.path_safety import unsafe_existing_parent
-from core.transaction.fsync import fsync_directory
+from core.transaction.byte_mode_flag import (
+    HASH_READ_MODE_BINARY,
+    refuse_pre_repair_restore,
+    write_operation_flag,
+)
+from core.transaction.fsync import (
+    fsync_directory,
+    fsync_file,
+    posix_permission_bits_apply,
+)
 from core.transaction.journal import Journal, JournalCorruptError, JournalSchemaError
 from core.transaction.lock import acquire_owned_lock
 from core.transaction.snapshot import Snapshot
+from core.utils.os_flags import binary_read_flags
 
 TX_ROOT_RELATIVE = Path("System") / ".dex" / "tx"
+_LOG = logging.getLogger(__name__)
+_WINDOWS_PLANNED_CONTENT_SHORTCUT_LOGGED = False
+
+
+def _log_windows_planned_content_shortcut_once() -> None:
+    """Explain once why the planned-content shortcut is refused on Windows."""
+    global _WINDOWS_PLANNED_CONTENT_SHORTCUT_LOGGED
+    if _WINDOWS_PLANNED_CONTENT_SHORTCUT_LOGGED:
+        return
+    _WINDOWS_PLANNED_CONTENT_SHORTCUT_LOGGED = True
+    _LOG.debug(
+        "Windows planned-content probe refuses the no-follow shortcut until "
+        "the handle-verified open lands"
+    )
+
+
+# Operations that only append their own small receipt. They are committed and
+# byte-verified like any other transaction, but there is nothing in them a user
+# would ask to undo, so they must not consume the retention budget that adoption
+# and release snapshots depend on. See ``Transaction._prune_committed``.
+BOOKKEEPING_OPERATIONS = frozenset({"analytics-receipt", "automation-ownership"})
 
 
 class TransactionError(RuntimeError):
@@ -85,6 +117,21 @@ def _stop_seam(seam: str) -> None:
         os._exit(137)
 
 
+def _posix_permission_bits_apply() -> bool:
+    """Whether this OS stores the POSIX permission bits we verify.
+
+    Windows does not. ``os.chmod(path, 0o600)`` only maps the owner-write
+    bit onto FILE_ATTRIBUTE_READONLY; ``stat().st_mode & 0o777`` then
+    reports a synthetic mode (commonly 0o666). A check for 0o600 would
+    fail a write that actually succeeded, which is how a Windows install
+    can die in transaction verify after every file is already on disk.
+
+    macOS and Linux store the bits for real. The check stays load-bearing
+    there — a planned 0o600 that lands as 0o644 is still a verify failure.
+    """
+    return posix_permission_bits_apply()
+
+
 def _unsafe_infrastructure_directory(vault_root: Path, directory: Path) -> str | None:
     try:
         relative = directory.relative_to(vault_root)
@@ -121,6 +168,7 @@ class Transaction:
         self._release = None
         self._plan: list[PlanEntry] | None = None
         self._resumed = _resumed
+        self._created_directories: list[Path] = []
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -173,6 +221,12 @@ class Transaction:
             required_limit = {
                 portable_contract.ANALYTICS_ATTEMPT_RECEIPT_RELATIVE: (
                     portable_contract.ANALYTICS_ATTEMPT_RECEIPT_TRANSACTION_MAX_BYTES
+                )
+            }
+        elif operation == "usage-log":
+            required_limit = {
+                portable_contract.USAGE_LOG_RELATIVE: (
+                    portable_contract.USAGE_LOG_TRANSACTION_MAX_BYTES
                 )
             }
         elif operation == "automation-ownership":
@@ -259,6 +313,9 @@ class Transaction:
                     f"refusing unsafe transaction directory {unsafe_directory}"
                 )
             tx.tx_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # Written at the start of the operation — never a clock comparison.
+            # Presence of this flag is how restore decides "pre-repair".
+            write_operation_flag(tx.tx_dir, HASH_READ_MODE_BINARY)
             tx.journal.append(
                 "BEGIN",
                 {
@@ -405,9 +462,11 @@ class Transaction:
                     "NOT-APPLIED",
                     {"index": index, "relative": entry.relative},
                 )
+                self._remove_empty_created_directories()
                 raise
             self.journal.append("APPLIED", {"index": index, "relative": entry.relative})
             _stop_seam(f"mid-apply:{index}")
+        self._remove_empty_created_directories()
         self.journal.append("APPLY-DONE")
 
     def _verify_deletion_precondition(
@@ -452,7 +511,11 @@ class Transaction:
             and target.is_file()
             and hashlib.sha256(self._read_entry_bytes(entry)).hexdigest()
             == entry.expected_current_sha256
-            and (not check_mode or target.stat().st_mode & 0o777 == entry.mode)
+            and (
+                not check_mode
+                or not _posix_permission_bits_apply()
+                or target.stat().st_mode & 0o777 == entry.mode
+            )
         )
 
     def _read_entry_bytes(self, entry: PlanEntry) -> bytes:
@@ -481,15 +544,15 @@ class Transaction:
             return
 
         staged = self.tx_dir / "staged" / f"{index:06d}.bin"
+        self._record_created_parents(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.parent / f".{target.name}.tx-{self.tx_id}"
         shutil.copyfile(staged, temporary)
+        # Flush data while the temp is still writable. On Windows, chmod
+        # of a no-write mode (0o444) would set FILE_ATTRIBUTE_READONLY and
+        # then O_RDWR fsync would fail; fsync-then-chmod keeps durability.
+        fsync_file(temporary)
         os.chmod(temporary, entry.mode)
-        descriptor = os.open(temporary, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
         if entry.expected_current_sha256 is not None:
             try:
                 self._verify_content_precondition(
@@ -531,6 +594,39 @@ class Transaction:
         os.replace(temporary, target)
         fsync_directory(target.parent)
 
+    def _record_created_parents(self, target: Path) -> None:
+        """Remember parent folders this write will create so apply can remove leftovers."""
+        current = target.parent
+        missing: list[Path] = []
+        while current != self.vault_root and not current.exists():
+            missing.append(current)
+            current = current.parent
+            try:
+                current.relative_to(self.vault_root)
+            except ValueError:
+                break
+        self._created_directories.extend(reversed(missing))
+
+    def _remove_empty_created_directories(self) -> None:
+        """Drop empty folders this apply created and then had nothing to put in."""
+        for directory in sorted(
+            self._created_directories,
+            key=lambda path: len(path.parts),
+            reverse=True,
+        ):
+            if directory.is_symlink() or not directory.is_dir():
+                continue
+            try:
+                directory.relative_to(self.vault_root)
+            except ValueError:
+                continue
+            if directory == self.vault_root:
+                continue
+            try:
+                directory.rmdir()
+            except OSError:
+                continue
+
     def _verify_phase(self) -> None:
         assert self._plan is not None
         self.journal.append("VERIFY-START")
@@ -543,12 +639,13 @@ class Transaction:
             digest = hashlib.sha256(self._read_entry_bytes(entry)).hexdigest()
             if digest != entry.sha256():
                 raise TransactionError(f"verification failed for {entry.relative}: applied bytes do not match the plan")
-            actual_mode = target.stat().st_mode & 0o777
-            if actual_mode != entry.mode:
-                raise TransactionError(
-                    f"verification failed for {entry.relative}: applied mode "
-                    f"{oct(actual_mode)} does not match planned {oct(entry.mode)}"
-                )
+            if _posix_permission_bits_apply():
+                actual_mode = target.stat().st_mode & 0o777
+                if actual_mode != entry.mode:
+                    raise TransactionError(
+                        f"verification failed for {entry.relative}: applied mode "
+                        f"{oct(actual_mode)} does not match planned {oct(entry.mode)}"
+                    )
         self.journal.append("VERIFY-DONE")
 
     def _commit_phase(self) -> dict:
@@ -570,20 +667,41 @@ class Transaction:
         """Retention (owner decision, lean): keep the newest ``keep`` COMMITTED
         transactions' snapshots for undo; delete older COMMITTED ones. Only
         transactions that verifiably reached COMMITTED are ever pruned —
-        anything unreadable or unfinished is left for resume()."""
+        anything unreadable or unfinished is left for resume().
+
+        ``keep`` is applied per class. Bookkeeping operations append a receipt
+        line and have nothing a user would ever ask to rewind, but they are
+        frequent: ``analytics-receipt`` alone fires on every session start. When
+        they shared one budget with the operations that matter, three ordinary
+        session opens were enough to evict an adoption snapshot, and
+        ``rewind_adoption`` would then refuse with "no longer available under
+        keep-last-3 retention" through no action of the user's. Counting the two
+        classes separately keeps the documented promise -- rewind available
+        while the snapshot is among the newest three -- true against the
+        operations that promise is about.
+        """
         tx_root = self.vault_root / TX_ROOT_RELATIVE
-        committed: list[Path] = []
+        rewindable: list[Path] = []
+        bookkeeping: list[Path] = []
         for candidate in sorted(tx_root.iterdir()):
             if not candidate.is_dir():
                 continue
             try:
-                events = {entry.event for entry in Journal(candidate / "journal.jsonl").read()}
+                entries = Journal(candidate / "journal.jsonl").read()
             except JournalCorruptError:
                 continue
-            if "COMMITTED" in events:
-                committed.append(candidate)
-        for stale in committed[:-keep] if keep else committed:
-            shutil.rmtree(stale, ignore_errors=True)
+            if not any(entry.event == "COMMITTED" for entry in entries):
+                continue
+            operation = None
+            for entry in entries:
+                if entry.event == "BEGIN":
+                    operation = entry.payload.get("operation")
+                    break
+            bucket = bookkeeping if operation in BOOKKEEPING_OPERATIONS else rewindable
+            bucket.append(candidate)
+        for group in (rewindable, bookkeeping):
+            for stale in group[:-keep] if keep else group:
+                shutil.rmtree(stale, ignore_errors=True)
 
     # -- recovery / undo -------------------------------------------------------
 
@@ -597,6 +715,11 @@ class Transaction:
     ) -> bool:
         if max_bytes is not None and planned_size > max_bytes:
             return False
+        if os.name == "nt":
+            # Phase 4 replaces this with the handle-verified open. Until then
+            # refuse the shortcut so recovery never follows a reparse point.
+            _log_windows_planned_content_shortcut_once()
+            return False
         try:
             nofollow = os.O_NOFOLLOW
         except AttributeError:
@@ -604,7 +727,7 @@ class Transaction:
         try:
             descriptor = os.open(
                 target,
-                os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0),
+                binary_read_flags(os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)),
             )
         except OSError:
             return False
@@ -733,18 +856,25 @@ class Transaction:
         the snapshot manifest (assuming everything was applied — the safe
         over-approximation for restoring PRE-EXISTING files, and creations
         are then deleted only if present). The lock is always released.
+
+        Snapshots taken before the Windows bookkeeping repair are refused on
+        Windows: restoring them could put back altered line endings. The
+        decision uses the flag written at the start of the operation, not a
+        clock.
         """
-        try:
-            entries = self.journal.read()
-            events = {entry.event for entry in entries}
-            applied = self._applied_relatives(entries)
-            journal_ok = True
-        except JournalCorruptError:
-            events = set()
-            applied = set()
-            journal_ok = False
         restored: list[str] = []
+        journal_ok = True
         try:
+            refuse_pre_repair_restore(self.tx_dir)
+            try:
+                entries = self.journal.read()
+                events = {entry.event for entry in entries}
+                applied = self._applied_relatives(entries)
+                journal_ok = True
+            except JournalCorruptError:
+                events = set()
+                applied = set()
+                journal_ok = False
             if journal_ok:
                 if "SNAPSHOT-DONE" in events:
                     restored = self.snapshot.restore(
@@ -803,6 +933,12 @@ class Transaction:
             required_limit = {
                 portable_contract.ANALYTICS_ATTEMPT_RECEIPT_RELATIVE: (
                     portable_contract.ANALYTICS_ATTEMPT_RECEIPT_TRANSACTION_MAX_BYTES
+                )
+            }
+        elif operation == "usage-log":
+            required_limit = {
+                portable_contract.USAGE_LOG_RELATIVE: (
+                    portable_contract.USAGE_LOG_TRANSACTION_MAX_BYTES
                 )
             }
         elif operation == "automation-ownership":

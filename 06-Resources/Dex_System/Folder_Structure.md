@@ -1,5 +1,7 @@
 # Dex Folder Structure (PARA Method)
 
+The vault layout is shared across apps. Open the existing vault when changing apps; do not recreate it. Product instructions such as `CLAUDE.md` belong to a specific app surface, while your notes, people, tasks and priorities remain yours. Automatic filing and scheduled work below require their configured full-vault services; a portable plugin alone does not enable them.
+
 Dex uses the PARA method for organization: **Projects**, **Areas**, **Resources**, and **Archives**.
 
 ## What is PARA?
@@ -159,18 +161,19 @@ Archives = historical record, rarely consulted
 ```
 07-Archives/
 ├── Projects/        # Completed or cancelled projects
-├── Plans/           # Daily and weekly plans (auto-archived)
+├── Plans/           # Weekly plans (auto-archived)
 └── Reviews/         # Daily, weekly, and quarterly reviews (auto-archived)
 ```
 
 ### Auto-Archiving
 
-Plans and reviews automatically move here:
-- Daily plans → after `/daily-plan` runs
+Configured archive workflows move plans and reviews here:
 - Daily reviews → after `/daily-review` runs
 - Weekly plans → after `/week-plan` runs
 - Weekly reviews → after `/week-review` runs
 - Quarterly reviews → after `/quarter-review` runs
+
+Daily plans stay in `00-Inbox/Daily_Plans/` so today's plan is with the rest of today's capture. If a vault already keeps daily plans in another folder, an update leaves that folder where it is.
 
 ### Manual Archiving
 
@@ -193,6 +196,7 @@ Keep archives indefinitely—they're your historical record and learning source 
 00-Inbox/
 ├── Meetings/        # Meeting notes (auto-created by /process-meetings)
 │   └── YYYY-MM-DD/  # Meetings organized by date
+├── Daily_Plans/     # Today's plan from /daily-plan
 └── Ideas/           # Quick captures and random thoughts
 ```
 
@@ -222,7 +226,7 @@ Aim to triage weekly. If something sits 30+ days:
 ```
 System/
 ├── Templates/                # Note templates (5 core templates)
-├── Session_Learnings/        # Auto-captured improvements during /review
+├── Session_Learnings/        # Candidate lessons from sessions; confirmed in /daily-review
 ├── pillars.yaml              # Strategic pillars (your main focus areas)
 ├── user-profile.yaml         # User preferences and settings
 ├── claude-code-state.json    # Tracks last changelog check
@@ -232,7 +236,7 @@ System/
 
 Most users won't edit this directly—Dex manages it. But when you want to adjust strategic direction or preferences, the key files are here.
 
-**Background automation:** Dex also includes scripts in `.scripts/` that run automatically:
+**Background automation:** Dex includes scripts in `.scripts/` that run after their operating-system jobs have been separately installed and enabled:
 - `meeting-intel/sync-from-granola.cjs` — Syncs meetings, records attendee emails and locations, creates or suggests eligible people and companies, and verifies entity coverage. In Obsidian mode, names link to their actual person pages.
 - `check-anthropic-changelog.cjs` — Checks for Claude updates every 6 hours
 - `learning-review-prompt.sh` — Daily 5pm check for pending learnings
@@ -253,11 +257,11 @@ If you enable quarterly and weekly planning, everything connects from pillars �
 3. **Week Priorities** (`02-Week_Priorities/Week_Priorities.md`)  
    Top 3 this week advancing quarterly goals (via `/week-plan`)
 
-4. **Daily Plan** (`07-Archives/Plans/`)  
-   Today's work supporting weekly priorities (auto-archived after `/daily-plan`)
+4. **Daily Plan** (`00-Inbox/Daily_Plans/`)  
+   Today's work supporting weekly priorities (created by `/daily-plan`)
 
 5. **Tasks** (`03-Tasks/Tasks.md`)  
-   Backlog tagged with `#pillar [Q1-2] [Week-1]` connecting to goals
+   Backlog linked to goals through child bullets (e.g. `- Goal: Q1-2026-goal-2`)
 
 **Note:** Both weekly planning (`02-Week_Priorities/`) and quarterly planning (`01-Quarter_Goals/`) are set up from the start. Quarterly planning can be switched off with `/manage-capabilities` if you don't work that way.
 

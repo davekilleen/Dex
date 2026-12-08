@@ -1,5 +1,9 @@
 # Dex Technical Guide
 
+**Scope, v1.97.13:** this guide describes the full Core/vault installation and retains Claude Code-specific examples. Portable package distribution is released; complete supported new-app journeys are unverified. The four-tool package does not include Work MCP mutation workflows, onboarding, Doctor, updates, feedback or session-end capture. [Exact surface limits](../../docs/HARNESS-PORTABILITY.md).
+
+Shared vault semantics, an app adapter and the model doing the reasoning are separate boundaries. An adapter translates selected-folder access, tool registration and verified events; it does not make every Core service available. Agent Skills syntax alone proves neither execution dependencies nor workflow results. OS jobs require separate installation; app hooks require their actual event, runtime and trust configuration.
+
 **Version:** 1.0  
 **Last Updated:** July 2026
 
@@ -21,7 +25,7 @@
 10. [Design Constraints](#design-constraints)
 
 **Related Guides:**
-- [Cursor Compatibility](Cursor_Compatibility.md) - Working with both Cursor and Claude Code
+- [App capability guide](../../docs/HARNESS-PORTABILITY.md) - Working with both Cursor and Claude Code
 
 ---
 
@@ -641,7 +645,7 @@ Quarter Goals (01-Quarter_Goals/)
     ↓
 Week Priorities (02-Week_Priorities/)
     ↓
-Daily Plan (07-Archives/Plans/)
+Daily Plan (00-Inbox/Daily_Plans/)
     ↓
 Tasks (03-Tasks/)
 ```
@@ -673,29 +677,46 @@ Tasks (03-Tasks/)
 - 2pm: Test signup flow end-to-end
 
 **Tasks:**
-- `- [ ] Review onboarding mockups ^task-20260128-001 #product [Q1-1] [Week-3]`
-- `- [ ] Implement OAuth with Google ^task-20260128-002 #product [Q1-1] [Week-3]`
+
+```markdown
+- [ ] **Review onboarding mockups** ^task-20260128-001
+	- Pillar: Product | Priority: P1
+	- Goal: Q1-2026-goal-1
+	- Weekly priority: [week-2026-W05-p1]
+- [ ] **Implement OAuth with Google** ^task-20260128-002
+	- Pillar: Product | Priority: P1 | Due: 2026-02-06
+	- Goal: Q1-2026-goal-1
+```
 
 **Why this works:**
 
 1. **Tasks are contextualized:** You know *why* you're doing them (goal linkage)
 2. **Priority is clear:** Week priorities = top 3 things advancing quarterly goals
-3. **Reviews are meaningful:** "Did I advance Q1-1 this week?" (measurable)
+3. **Reviews are meaningful:** "Did I advance Q1-2026-goal-1 this week?" (measurable)
 4. **System learns:** Patterns emerge (e.g., "onboarding always takes 2x estimate")
 
-### Tags as Metadata
+### Metadata as Child Bullets
 
-Tasks use three tag types:
+Each task line ends with a caret ID (`^task-YYYYMMDD-XXX`) so Dex can sync its
+status everywhere it appears. Everything else lives in indented child bullets
+directly under the task:
 
-- **Pillar tags:** `#product`, `#growth`, `#operations`
-- **Goal tags:** `[Q1-1]`, `[Q1-2]` (quarter-goal linkage)
-- **Week tags:** `[Week-3]` (which week to focus on)
+- **Pillar:** `- Pillar: Product` (a pillar name from `System/pillars.yaml`)
+- **Priority:** `- Priority: P1` (P0–P3; when absent, Dex falls back to the section heading, e.g. `## P1 - Important`)
+- **Due date:** `- Due: 2026-02-06` (YYYY-MM-DD)
+- **Goal link:** `- Goal: Q1-2026-goal-1` (the `^Qn-YYYY-goal-N` ID from your quarter goals; a trailing `(?)` marks a tentative link awaiting confirmation)
+- **Weekly priority link:** `- Weekly priority: [week-2026-W05-p1]`
+- **Project link:** `- Project: 04-Projects/Mobile_App.md`
+- **Next up:** `- Next up: 1` (optional "take this first" position within the task's goal — or its pillar when it has no goal; set during `/goal-backlog` grooming, pulled first by `/week-plan`)
 
-**Why tags not folders?**
+Several fields can share one bullet separated by `|`, exactly as Dex writes them
+when it creates a task for you.
+
+**Why child bullets not folders?**
 
 - Tasks can relate to multiple contexts (folder = one location)
-- Tags are grepable (`grep "#product" 03-Tasks/Tasks.md`)
-- Tags are flexible (add new ones without restructuring)
+- Bullets are grepable (`grep "Goal: Q1-2026-goal-1" 03-Tasks/Tasks.md`)
+- Malformed fields are ignored safely rather than misread
 
 ---
 
@@ -763,7 +784,7 @@ Tasks use three tag types:
    - Person pages: Add meeting reference + action items
    - Career folder: If manager 1:1, save feedback to `05-Areas/Career/Evidence/`
 
-**User experience:** Meetings auto-sync. Dex notices waiting meetings at the start of a session — synced from Granola or captured by hand — and processes them in the background automatically. Nothing appears when there is nothing to do. You can still run `/process-meetings` directly whenever you want to review or triage meetings yourself.
+**User experience:** Configured meeting-sync jobs import meetings. The Claude Code session hook can announce waiting meetings; processing requires its skill, services and configured permissions. A queue notice is not proof of completed follow-ups. Run `/process-meetings` in the established full-vault setup to review or triage them. This workflow is not supplied by the portable read-only bridge.
 
 ### Why MCP for Integrations?
 
@@ -877,15 +898,22 @@ Focus on architecture questions, not syntax nitpicks. I trust the team on detail
 
 ### Learning Capture Workflow
 
+**While you work, and when a session ends cleanly:**
+
+Obvious corrections (as you say them) and other clear corrections or preferences
+(from the recorded session) are written to `System/Session_Learnings/YYYY-MM-DD.md`
+and marked pending. Closing a window instead of ending the session skips the
+close-of-session pass; the as-you-type capture still ran.
+
 **During `/daily-review`:**
 
-1. Claude scans session transcript
+1. Claude reads today's learning file first, then scans for anything missed
 2. Asks: "Anything to capture?"
    - Mistakes or corrections
    - Preferences mentioned
    - Doc gaps discovered
    - Workflow inefficiencies
-3. Writes to `System/Session_Learnings/YYYY-MM-DD.md`:
+3. Writes any new entries to `System/Session_Learnings/YYYY-MM-DD.md`:
 
 ```markdown
 ## [14:32] - Folder structure confusion
@@ -1176,7 +1204,7 @@ Understanding these constraints explains why Dex is designed the way it is.
 - `CLAUDE.md` - Main AI behavior instructions
 - `System/user-profile.yaml` - User preferences, company info, communication style
 - `System/pillars.yaml` - Strategic pillars (focus areas)
-- `.claude/settings.json` - Cursor settings (MCP server configs)
+- `.claude/settings.json` - Claude Code hook and permission settings
 
 ### Skills
 

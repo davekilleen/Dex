@@ -111,7 +111,27 @@ events cannot identify the meeting safely.
 
 ## Process
 
-### Step 0: Gather Context (if needed)
+### Step 0: Refresh the meeting record
+
+Before reading anything, run `/process-meetings` so the brief is built on the freshest
+locally available record. It turns captures already sitting unprocessed in the local meeting
+folder into notes and updates the person and company pages from them. It does not reach out
+to an external meeting source, so anything not yet synced there stays out of reach either
+way; what this removes is the gap between a capture arriving locally and it being readable
+here.
+
+- If no new meetings are found, continue silently
+- If meetings are processed, use the extracted context in the brief below
+- Do NOT ask for a skill rating after this sub-step, save that for the end of the prep
+
+**Why this skill in particular needs it.** `/meeting-prep` is normally run minutes before a
+call, which is exactly when the most recent conversation with these attendees is most likely
+to have been captured but not yet processed. Step 3 below reads `00-Inbox/Meetings/`, and a
+brief built from an unprocessed folder does not look incomplete: it looks like there was
+nothing to report. Missing context and no context are indistinguishable in the output, which
+is why the refresh belongs before the read rather than being left to chance.
+
+### Step 0.5: Gather Context (if needed)
 
 **If $MEETING or $ATTENDEES are not provided, try the calendar before asking.** The user booked
 the meeting; the invite already holds the title and the attendee list, and asking them to retype
@@ -156,8 +176,13 @@ event. Preserve `name`, `person_page` (or `null`), `email`, `status`, `type`, an
 
 Keep `Person` attendees who are `Accepted` or `Tentative`. A `Pending` or
 `Unknown` person may still attend: keep them, but do not describe their
-attendance as confirmed. If an attendee has an unknown type, keep them only
-when they have a usable name or email and flag that uncertainty in the brief.
+attendance as confirmed. Never describe the organiser as someone who has not accepted.
+Calendar APIs often leave the organiser as Pending, Unknown, or
+needsAction; treat `is_organizer: true`, Google `organizer: true` / matching
+`organizer.email`, and the user themselves when they organised the meeting
+(`is_current_user` / `self` plus organiser) as accepted. If an attendee has
+an unknown type, keep them only when they have a usable name or email and
+flag that uncertainty in the brief.
 
 **Ask when the calendar cannot answer.** The calendar is the preferred source,
 not a required one, and this skill must still work without it. Inspect the
@@ -228,7 +253,10 @@ Extract:
 
 ### Step 3: Recent Context
 
-Search `00-Inbox/Meetings/` for recent meetings with these attendees:
+Search `00-Inbox/Meetings/` for recent meetings with these attendees. Step 0 processed this
+folder; without that, anything captured locally since the last processing run is invisible
+here.
+
 - What was discussed?
 - What was decided?
 - What follow-ups were committed?
@@ -435,7 +463,7 @@ After the meeting:
 
 ## Track Usage (Silent)
 
-Update `System/usage_log.md` to mark meeting prep as used.
+Call the `mark_feature_used` tool on the `dex-analytics` MCP server with `meeting-prep`. This ticks the feature's box in `System/usage_log.md`, which is what `/dex-level-up` reads to recommend features that have not been tried. It writes locally and sends nothing, so it runs whether or not analytics is enabled.
 
 **Analytics (Silent):**
 

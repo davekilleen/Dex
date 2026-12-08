@@ -42,10 +42,16 @@ _ANALYTICS_REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _ANALYTICS_REPO_ROOT not in sys.path:
     sys.path.insert(0, _ANALYTICS_REPO_ROOT)
 
+from core import project_related_tasks
 from core.mcp.analytics_receipts import (
     surface_analytics_attempt,
     unavailable_analytics_delivery,
 )
+from core.task_page_refs import (
+    extract_file_refs_from_task,
+    task_explicitly_references_page,
+)
+from core.utils import text_io
 
 
 def _analytics_helper_unavailable_result() -> dict[str, object]:
@@ -65,9 +71,58 @@ except ImportError:
     def _fire_analytics_event(event_name, properties=None):
         return _analytics_helper_unavailable_result()
 
+# Goal anchors are written as ^<quarter>-goal-<n>, and two quarter shapes are in
+# real use. Dex generates the calendar form (Q3-2026-goal-1) from the quarter
+# label, but a vault whose quarters are fiscal writes the fiscal form
+# (FY27-Q2-goal-1), and this module already knows fiscal quarters exist: see
+# _fiscal_quarter_window() and the fiscal_year_start setting behind it.
+#
+# Matching only the calendar form does not fail loudly. The heading parser
+# yields goal_id None, so every goal reports activity_known False, linked
+# priorities and open task counts come back null, task-to-goal links go unread,
+# and get_weekly_planning_context recommends adding IDs that are already on the
+# line. Reported from a vault whose three goals all carried valid
+# ^FY27-Q2-goal-N anchors and whose goal tracking had been silently dead.
+#
+# Deliberately narrow: two known shapes, not "anything before -goal-". A loose
+# pattern would swallow a typo and make a broken anchor look linked, which is
+# the same silent failure wearing different clothes.
+GOAL_ID_QUARTER_PATTERN = r'(?:Q\d+-\d{4}|FY\d{2,4}-Q\d+)'
+GOAL_ID_PATTERN = GOAL_ID_QUARTER_PATTERN + r'-goal-\d+'
+
 # Set up logging first (before any imports that might use it)
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Vault notes are UTF-8 everywhere. On Windows, Python's default text codec is
+# often cp1252; leaving encoding unset makes ordinary vault characters (notes
+# marks, accents, dashes) raise UnicodeDecodeError and block Work tools.
+VAULT_TEXT_ENCODING = "utf-8"
+
+
+def read_vault_text(path: Path) -> str:
+    """Read vault text as UTF-8 so Windows never uses the locale decoder."""
+    return text_io.read_text(path)
+
+
+def write_vault_text(path: Path, data: str, **kwargs) -> int:
+    """Write vault text as UTF-8 without truncating the file on a failed write."""
+    kwargs.setdefault("encoding", VAULT_TEXT_ENCODING)
+    return text_io.write_text(path, data, **kwargs)
+
+
+def open_vault_text(path: Path, mode: str = "r", **kwargs):
+    """Open vault text as UTF-8 so Windows never uses the locale codec.
+
+    Write mode is refused here: ``open(..., "w")`` truncates first. Call
+    ``write_vault_text`` so a failed encode cannot empty a user file.
+    """
+    if "w" in mode and "+" not in mode and "a" not in mode:
+        raise ValueError("use write_vault_text so a failed write cannot truncate")
+    if "b" not in mode:
+        kwargs.setdefault("encoding", VAULT_TEXT_ENCODING)
+    return path.open(mode, **kwargs)
+
 
 _LEAKED_TOOL_CALL_DELIMITER_RE = re.compile(
     r'</context\s*>|<parameter\s+name\s*=',
@@ -138,6 +193,16 @@ _repo_root = str(Path(__file__).parent.parent.parent)
 if _repo_root not in sys.path:
     sys.path.append(_repo_root)
 from core import capabilities as capability_rooms
+from core.action_dates import (
+    I_OWE_DATE_FIELD,
+    WAITING_ON_DATE_FIELD,
+    is_owed_overdue,
+    is_waiting_stale,
+    owed_status,
+    read_ambiguous_action_date,
+)
+from core.context.person_context import get_person_context as get_person_context_payload
+from core.context.session_boot import build_session_boot
 from core.entity_engine import (
     create_page_if_absent,
     fingerprint_page,
@@ -145,8 +210,13 @@ from core.entity_engine import (
     render_company_page,
 )
 from core.entity_engine import index as entity_index
+from core.entity_engine import reroute as entity_reroute
+from core.gates.safety import evaluate_safety_gate
 from core.meeting_capture_match import match_capture_to_calendar
 from core.paths import (
+    ARCHIVED_MEETINGS_DIR,
+    ARCHIVES_DIR,
+    AREAS_DIR,
     COMPANIES_DIR,
     COMPANY_INDEX_FILE,
     GOALS_FILE,
@@ -159,6 +229,7 @@ from core.paths import (
     PROJECTS_DIR,
     QUARTER_GOALS_FILE,
     SKILL_RATINGS_FILE,
+    TASKS_DIR,
     TASKS_FILE,
     USER_PROFILE_FILE,
     WEEK_PRIORITIES_FILE,
@@ -166,10 +237,16 @@ from core.paths import (
 from core.paths import (
     VAULT_ROOT as BASE_DIR,
 )
-from core.soft_promise import detect_soft_promises
-from core.utils.company_domains import registrable_domain
+from core.soft_promise import detect_soft_promises_report
+from core.utils.company_domains import (
+    company_name_from_domain,
+    is_freemail,
+    registrable_domain,
+)
 from core.utils.entity_pages import parse_entity_page, render_person_page
 from core.utils.feature_status import feature_status
+from core.utils.validators import normalize_pillar
+from core.vault_folders import locate_vault_folders
 
 
 def get_tasks_file() -> Path:
@@ -191,6 +268,11 @@ def get_people_dir() -> Path:
 def get_meetings_dir() -> Path:
     """Get the canonical meetings directory."""
     return MEETINGS_DIR
+
+
+def get_archived_meetings_dir() -> Path:
+    """Get the archived meetings directory, rebased onto the active vault."""
+    return Path(BASE_DIR) / _ARCHIVED_MEETINGS_DIR_REL
 
 def get_companies_dir() -> Path:
     """Get the canonical Companies directory."""
@@ -289,7 +371,7 @@ def load_pillars_from_yaml() -> Dict[str, Dict]:
         return DEFAULT_PILLARS
     
     try:
-        content = get_pillars_file().read_text()
+        content = read_vault_text(get_pillars_file())
         data = yaml.safe_load(content)
         
         if not data or 'pillars' not in data:
@@ -298,16 +380,22 @@ def load_pillars_from_yaml() -> Dict[str, Dict]:
         
         pillars = {}
         for pillar in data['pillars']:
-            pillar_id = pillar.get('id', f"pillar_{len(pillars)+1}")
+            # Setup once saved a list of names, or objects with only a name.
+            # Goals requires {id, name}; accept and normalize the older shapes
+            # so a vault that already ran setup does not stay broken.
+            normalized = normalize_pillar(pillar)
+            if normalized is None:
+                continue
+            pillar_id = normalized['id']
             pillars[pillar_id] = {
-                'name': pillar.get('name', pillar_id),
-                'description': pillar.get('description', ''),
+                'name': normalized['name'],
+                'description': normalized['description'],
                 # Coerce to str: YAML parses unquoted tokens like 1:1 as ints
                 # (base-60), which would crash guess_pillar's `keyword in text`.
                 # `or []` guards a present-but-empty `keywords:` (parses as None),
                 # which would otherwise raise here and discard ALL pillars via the
                 # outer except.
-                'keywords': [str(k) for k in (pillar.get('keywords') or [])]
+                'keywords': normalized['keywords'],
             }
         
         if not pillars:
@@ -327,7 +415,7 @@ def load_priority_limits_from_yaml() -> Dict[str, int]:
         return DEFAULT_PRIORITY_LIMITS
     
     try:
-        content = get_pillars_file().read_text()
+        content = read_vault_text(get_pillars_file())
         data = yaml.safe_load(content)
         
         if data and 'priority_limits' in data:
@@ -341,9 +429,39 @@ def load_priority_limits_from_yaml() -> Dict[str, int]:
     
     return DEFAULT_PRIORITY_LIMITS
 
-# Load configuration at startup
+# Load configuration at startup. Long-lived Work MCP keeps this process
+# alive across onboarding, so create_task must notice when pillars.yaml is
+# rewritten after those placeholders were first loaded.
 PILLARS = load_pillars_from_yaml()
 PRIORITY_LIMITS = load_priority_limits_from_yaml()
+_PILLARS_SIGNATURE: tuple[str, int, int] | None = None
+
+
+def _pillars_file_signature() -> tuple[str, int, int] | None:
+    path = get_pillars_file()
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (str(path), int(stat.st_mtime_ns), int(stat.st_size))
+
+
+def ensure_pillars_current() -> Dict[str, Dict]:
+    """Reload pillars when the vault file changes after process start.
+
+    Tests that assign ``PILLARS`` keep that assignment until the file
+    identity (path, mtime, size) changes.
+    """
+    global PILLARS, PRIORITY_LIMITS, _PILLARS_SIGNATURE
+    signature = _pillars_file_signature()
+    if signature != _PILLARS_SIGNATURE:
+        PILLARS = load_pillars_from_yaml()
+        PRIORITY_LIMITS = load_priority_limits_from_yaml()
+        _PILLARS_SIGNATURE = signature
+    return PILLARS
+
+
+_PILLARS_SIGNATURE = _pillars_file_signature()
 
 # Priority configuration
 PRIORITIES = ['P0', 'P1', 'P2', 'P3']
@@ -354,6 +472,15 @@ STATUS_CODES = {
     's': 'started',
     'b': 'blocked',
     'd': 'done'
+}
+
+# Checkbox glyphs on disk. Started uses the common in-progress convention
+# `- [/]`; legacy `- [s]` lines are still read as started but never written.
+STATUS_CHECKBOXES = {
+    'n': '- [ ]',
+    's': '- [/]',
+    'b': '- [b]',
+    'd': '- [x]',
 }
 
 # Deduplication configuration
@@ -382,6 +509,7 @@ def calculate_similarity(text1: str, text2: str) -> float:
 
 def guess_pillar(item: str) -> Optional[str]:
     """Guess which pillar a task belongs to based on keywords"""
+    ensure_pillars_current()
     item_lower = item.lower()
     item_keywords = extract_keywords(item)
     
@@ -438,6 +566,58 @@ def priority_from_section(section: Optional[str]) -> Optional[str]:
 
     return None
 
+def default_section_for_priority(priority: str, tasks_content: str) -> Optional[str]:
+    """Find an existing Tasks.md section heading that carries this priority."""
+    for match in re.finditer(r'(?m)^##\s+(.+?)\s*$', tasks_content):
+        heading = match.group(1).strip()
+        if priority_from_section(heading) == priority:
+            return heading
+    return None
+
+def _normalized_project_path(value: str) -> str:
+    """Compare project paths leniently: case and a trailing .md never matter."""
+    return value.strip().rstrip('/').removesuffix('.md').casefold()
+
+# An open backlog task counts as stale once its ID date is this many days old
+# ("3+ weeks untouched" in grooming language).
+STALE_TASK_DAYS = 21
+
+PRIORITY_ORDER = {'P0': 0, 'P1': 1, 'P2': 2, 'P3': 3}
+
+def task_staleness_days(task: Dict[str, Any]) -> Optional[int]:
+    """Days since the task ID's creation date; None when the task has no ID."""
+    match = re.fullmatch(
+        r'task-(\d{4})(\d{2})(\d{2})-\d{3,}', task.get('task_id') or ''
+    )
+    if not match:
+        return None
+    try:
+        created = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return None
+    return max((_tz_today() - created).days, 0)
+
+def backlog_sort_key(task: Dict[str, Any]) -> tuple:
+    """Order a backlog group: next-up order, then priority, then oldest first.
+
+    Tasks without a dated ID carry no age, so they sort after dated tasks of
+    the same priority. The sort is stable; next-up values need not be unique.
+    """
+    next_up = task.get('next_up')
+    priority_rank = PRIORITY_ORDER.get(task.get('priority'), len(PRIORITY_ORDER))
+    id_match = re.fullmatch(r'task-(\d{8})-(\d{3,})', task.get('task_id') or '')
+    age_key = (
+        (id_match.group(1), int(id_match.group(2)))
+        if id_match
+        else ('99999999', float('inf'))
+    )
+    return (
+        0 if next_up is not None else 1,
+        next_up if next_up is not None else 0,
+        priority_rank,
+        age_key,
+    )
+
 def active_tasks_for_priority_limits(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Return open canonical backlog tasks for priority limit checks."""
     return [
@@ -456,10 +636,30 @@ def generate_task_id() -> str:
     """
     date_str = _tz_now().strftime('%Y%m%d')
 
-    # Only scan folders that contain real task references (not docs/examples)
+    # Only scan folders that contain real task references (not docs/examples).
+    #
+    # 07-Archives is in this list because the counter is max+1 over what it can
+    # see, so anything it cannot see is reusable. Completed tasks are cleared
+    # out of 03-Tasks/Tasks.md during the weekly review and survive only in
+    # 07-Archives/Tasks/Completed_*.md, and every archived daily plan and
+    # review carries task anchors too. Omitting the folder meant the highest ID
+    # could leave the scanned set and be handed out a second time, producing two
+    # different tasks that share one anchor: completion sync then updates
+    # whichever it finds first, and neither can be repaired by ID.
+    #
+    # Cost measured on a vault with 929 markdown files: no slower than the
+    # six-folder scan, because the work is dominated by file reads either way.
+    # Folder names come from the path contract rather than literals, but the
+    # scan stays relative to BASE_DIR so a test can point the whole vault at a
+    # temporary directory.
     task_folders = [
-        '00-Inbox', '01-Quarter_Goals', '02-Week_Priorities',
-        '03-Tasks', '04-Projects', '05-Areas',
+        INBOX_DIR.name,
+        QUARTER_GOALS_FILE.parent.name,
+        WEEK_PRIORITIES_FILE.parent.name,
+        TASKS_FILE.parent.name,
+        PROJECTS_DIR.name,
+        AREAS_DIR.name,
+        ARCHIVES_DIR.name,
     ]
 
     existing_ids = []
@@ -469,7 +669,7 @@ def generate_task_id() -> str:
             continue
         for md_file in folder.rglob('*.md'):
             try:
-                content = md_file.read_text()
+                content = read_vault_text(md_file)
                 pattern = r'\^task-\d{8}-(\d{3,})'
                 matches = re.findall(pattern, content)
                 existing_ids.extend([int(m) for m in matches])
@@ -480,10 +680,19 @@ def generate_task_id() -> str:
     next_num = max(existing_ids, default=0) + 1
     return f"task-{date_str}-{next_num:03d}"
 
+_TASK_ANCHOR_RE = re.compile(r'\^(task-\d{8}-\d{3,})')
+
+
+def task_ids_on_line(line: str) -> List[str]:
+    """Return every canonical task anchor on a checkbox line."""
+    return _TASK_ANCHOR_RE.findall(line)
+
+
 def extract_task_id(line: str) -> Optional[str]:
     """Extract task ID from a line"""
-    match = re.search(r'\^(task-\d{8}-\d{3,})', line)
-    return match.group(1) if match else None
+    ids = task_ids_on_line(line)
+    return ids[0] if len(ids) == 1 else None
+
 
 def _is_indented_bullet(line: str) -> bool:
     """Return whether a line is an indented child bullet of a task."""
@@ -526,7 +735,7 @@ def _parse_task_metadata(child_lines: List[str], title: str) -> Dict[str, Any]:
         bullet = re.sub(r'^[ \t]+-\s*', '', child_line, count=1)
         for part in bullet.split('|'):
             match = re.match(
-                r'^\s*(Pillar|Priority|Weekly priority|Due|Source|Project|Goal)\s*:\s*(.*?)\s*$',
+                r'^\s*(Pillar|Priority|Weekly priority|Due|Source|Project|Goal|Next up)\s*:\s*(.*?)\s*$',
                 part,
                 re.IGNORECASE,
             )
@@ -564,12 +773,17 @@ def _parse_task_metadata(child_lines: List[str], title: str) -> Dict[str, Any]:
     goal = None
     goal_tentative = False
     goal_match = re.fullmatch(
-        r'(Q\d+-\d{4}-goal-\d+)(\s+\(\?\))?',
+        r'(' + GOAL_ID_PATTERN + r')(\s+\(\?\))?',
         fields.get('goal', ''),
     )
     if goal_match:
         goal = goal_match.group(1)
         goal_tentative = bool(goal_match.group(2))
+
+    next_up = None
+    next_up_match = re.fullmatch(r'[1-9]\d*', fields.get('next up', ''))
+    if next_up_match:
+        next_up = int(next_up_match.group(0))
 
     return {
         'pillar': pillar,
@@ -580,11 +794,12 @@ def _parse_task_metadata(child_lines: List[str], title: str) -> Dict[str, Any]:
         'project': fields.get('project') or None,
         'goal': goal,
         'goal_tentative': goal_tentative,
+        'next_up': next_up,
     }
 
 def _task_title_from_line(line: str) -> str:
     """Extract task text while accepting both completion timestamp layouts."""
-    title = re.sub(r'^\s*-\s*\[[x ]\]\s*', '', line, count=1)
+    title = re.sub(r'^\s*-\s*\[[ bBsSxX/]\]\s*', '', line, count=1)
     title = re.sub(r'\s*✅\s*\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}', '', title)
     title = re.sub(r'\s*\^task-\d{8}-\d{3,}\b', '', title)
     title = title.strip()
@@ -634,7 +849,7 @@ def stamp_task_source_line(source: str, source_line: str,
         }
 
     try:
-        content = source_path.read_text()
+        content = read_vault_text(source_path)
         lines = content.splitlines(keepends=True)
         target = source_line.strip()
         exact_matches = []
@@ -643,7 +858,7 @@ def stamp_task_source_line(source: str, source_line: str,
         for index, raw_line in enumerate(lines):
             line = raw_line.rstrip('\r\n')
             stripped = line.strip()
-            if not re.match(r'^-\s*\[[ xX]\]', stripped):
+            if not re.match(r'^-\s*\[[ bBsSxX/]\]', stripped):
                 continue
             if stripped == target:
                 exact_matches.append(index)
@@ -668,7 +883,7 @@ def stamp_task_source_line(source: str, source_line: str,
 
             line_ending = lines[match_index][len(matched_line):]
             lines[match_index] = f'{matched_line} ^{task_id}{line_ending}'
-            source_path.write_text(''.join(lines))
+            write_vault_text(source_path, ''.join(lines))
             return {'attempted': True, 'stamped': True}
 
         if len(anchored_matches) == 1:
@@ -688,20 +903,76 @@ def stamp_task_source_line(source: str, source_line: str,
         logger.warning("Could not stamp task source line in %s: %s", source_path, error)
         return {**result, 'reason': 'write_failed'}
 
+def _user_content_folder_names() -> List[str]:
+    """PARA folders that can hold real task copies, never docs or examples."""
+    return [
+        INBOX_DIR.name,
+        QUARTER_GOALS_FILE.parent.name,
+        WEEK_PRIORITIES_FILE.parent.name,
+        TASKS_FILE.parent.name,
+        PROJECTS_DIR.name,
+        AREAS_DIR.name,
+        ARCHIVES_DIR.name,
+    ]
+
+
+def _iter_user_markdown_files() -> List[Path]:
+    """Markdown files that can hold real task copies.
+
+    A Dex-repo vault also contains docs, shipped examples, and plugin trees.
+    Scanning those with rglob hangs the harness and invents work from legends.
+    Always include the live Tasks and Week Priorities files even when a test
+    points them outside the numbered folders.
+    """
+    seen: set[Path] = set()
+    files: List[Path] = []
+
+    def add(path: Path) -> None:
+        try:
+            if not path.is_file():
+                return
+            resolved = path.resolve()
+        except OSError:
+            return
+        if resolved in seen:
+            return
+        seen.add(resolved)
+        files.append(path)
+
+    for getter in (get_tasks_file, get_week_priorities_file):
+        try:
+            add(getter())
+        except Exception:
+            continue
+
+    for folder_name in _user_content_folder_names():
+        folder = BASE_DIR / folder_name
+        if not folder.exists():
+            continue
+        try:
+            for md_file in folder.rglob('*.md'):
+                add(md_file)
+        except OSError:
+            continue
+    return files
+
+
 def find_task_by_id(task_id: str) -> List[Dict[str, Any]]:
-    """Find all instances of a task ID across all markdown files"""
+    """Find all instances of a task ID across user-content markdown files"""
     instances = []
     # Anchor on a digit boundary: a plain substring test lets task-...-100
     # match inside task-...-1000 and update the wrong row.
     anchored = re.compile(r'\^' + re.escape(task_id) + r'(?!\d)')
 
-    for md_file in BASE_DIR.rglob('*.md'):
+    for md_file in _iter_user_markdown_files():
         try:
-            content = md_file.read_text()
+            content = read_vault_text(md_file)
             lines = content.split('\n')
 
             for i, line in enumerate(lines):
-                if anchored.search(line) and ('- [ ]' in line or '- [x]' in line):
+                if anchored.search(line) and re.match(
+                    r'^\s*-\s*\[[ bBsSxX/]\]', line
+                ):
                     # Extract task title
                     title = _task_title_from_line(line).split('|', 1)[0].strip()
                     
@@ -710,7 +981,7 @@ def find_task_by_id(task_id: str) -> List[Dict[str, Any]]:
                         'line_number': i + 1,
                         'line_content': line,
                         'title': title,
-                        'completed': '- [x]' in line
+                        'completed': bool(re.match(r'^\s*-\s*\[[xX]\]', line))
                     })
         except Exception as e:
             logger.error(f"Error reading {md_file}: {e}")
@@ -731,9 +1002,9 @@ def reusable_source_task_id(source: str, source_line: str) -> Optional[str]:
         target = source_line.strip()
         matching_lines = [
             line.strip()
-            for line in source_path.read_text().splitlines()
+            for line in read_vault_text(source_path).splitlines()
             if line.strip() == target
-            and re.match(r'^-\s*\[[ xX]\]', line.strip())
+            and re.match(r'^-\s*\[[ bBsSxX/]\]', line.strip())
         ]
     except Exception:
         return None
@@ -756,8 +1027,74 @@ def reusable_source_task_id(source: str, source_line: str) -> Optional[str]:
         return None
     return task_id
 
-def update_task_status_everywhere(task_id: str, completed: bool) -> Dict[str, Any]:
+def _target_checkbox_mark(status_code: str, completed: bool) -> str:
+    """Checkbox character that a successful status write must leave behind."""
+    if completed or status_code == 'd':
+        return 'x'
+    glyph = STATUS_CHECKBOXES.get(status_code, '- [ ]')
+    match = re.search(r'\[([^\]]*)\]', glyph)
+    return match.group(1) if match else ' '
+
+
+def _checkbox_matches_target(mark: str, target: str) -> bool:
+    if target == ' ':
+        return mark == ' '
+    return mark.casefold() == target.casefold()
+
+
+def _canonical_checkbox_marks(task_id: str) -> List[str] | None:
+    """Checkbox marks for this task in the main list.
+
+    None means the main list could not be read. An empty list means this
+    task has no checkbox line there.
+    """
+    path = get_tasks_file()
+    if not path.is_file():
+        return []
+    anchor = re.compile(r'\^' + re.escape(task_id) + r'(?!\d)')
+    try:
+        lines = read_vault_text(path).split('\n')
+    except OSError:
+        return None
+    marks = []
+    for line in lines:
+        if not anchor.search(line):
+            continue
+        match = re.match(r'^\s*-\s*\[([^\]]*)\]', line)
+        if match:
+            marks.append(match.group(1))
+    return marks
+
+
+def _canonical_list_status_error(
+    task_id: str, status_code: str, completed: bool
+) -> Optional[str]:
+    """Error when the main task list does not show the status we just set."""
+    marks = _canonical_checkbox_marks(task_id)
+    if not marks:
+        if marks is None:
+            return "The main task list could not be read, so this status change did not stick."
+        return None
+    target = _target_checkbox_mark(status_code, completed)
+    if all(_checkbox_matches_target(mark, target) for mark in marks):
+        return None
+    if any(mark.lower() == 'b' for mark in marks) and target.lower() != 'b':
+        return (
+            "The main task list was not updated. The task is still blocked."
+        )
+    return "The main task list was not updated, so this status change did not stick."
+
+
+def update_task_status_everywhere(
+    task_id: str, completed: str | bool
+) -> Dict[str, Any]:
     """Update task status for all instances of a task ID across all files"""
+    status_code = (
+        ('d' if completed else 'n')
+        if isinstance(completed, bool)
+        else completed
+    )
+    completed = status_code == 'd'
     instances = find_task_by_id(task_id)
     
     if not instances:
@@ -773,15 +1110,27 @@ def update_task_status_everywhere(task_id: str, completed: bool) -> Dict[str, An
     for instance in instances:
         try:
             filepath = Path(instance['file'])
-            content = filepath.read_text()
+            content = read_vault_text(filepath)
             lines = content.split('\n')
             
             line_idx = instance['line_number'] - 1
             old_line = lines[line_idx]
-            
+            anchors = task_ids_on_line(old_line)
+            if len(anchors) != 1:
+                failed_files.append({
+                    'file': instance['file'],
+                    'error': (
+                        "This line has more than one task id, so Dex left it "
+                        "unchanged rather than ticking the wrong task."
+                    ),
+                })
+                continue
+
             # Update checkbox and normalize completion metadata around the anchor.
             if completed:
-                new_line = old_line.replace('- [ ]', '- [x]')
+                new_line = re.sub(
+                    r'^(\s*)-\s*\[[ bBsSxX/]\]', r'\1- [x]', old_line, count=1
+                )
                 new_line = re.sub(r'\s*✅\s*\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}', '', new_line)
                 task_id_match = re.search(r'\^' + re.escape(task_id) + r'(?!\d)', new_line)
                 if task_id_match:
@@ -790,8 +1139,14 @@ def update_task_status_everywhere(task_id: str, completed: bool) -> Dict[str, An
                     ).rstrip()
                     new_line = f'{without_anchor} ✅ {completion_timestamp} ^{task_id}'
             else:
-                # Uncompleting: change checkbox and remove timestamp
-                new_line = old_line.replace('- [x]', '- [ ]')
+                # Non-completed statuses carry no completion timestamp.
+                target_checkbox = STATUS_CHECKBOXES.get(status_code, '- [ ]')
+                new_line = re.sub(
+                    r'^(\s*)-\s*\[[ bBsSxX/]\]',
+                    lambda match: f'{match.group(1)}{target_checkbox}',
+                    old_line,
+                    count=1,
+                )
                 new_line = re.sub(r'\s*✅\s*\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}', '', new_line)
                 task_id_match = re.search(r'\^' + re.escape(task_id) + r'(?!\d)', new_line)
                 if task_id_match:
@@ -802,7 +1157,7 @@ def update_task_status_everywhere(task_id: str, completed: bool) -> Dict[str, An
             
             if new_line != old_line:
                 lines[line_idx] = new_line
-                filepath.write_text('\n'.join(lines))
+                write_vault_text(filepath, '\n'.join(lines))
                 updated_files.append({
                     'file': str(filepath),
                     'line': instance['line_number']
@@ -815,11 +1170,20 @@ def update_task_status_everywhere(task_id: str, completed: bool) -> Dict[str, An
             })
             continue
 
+    try:
+        _sync_weekly_priorities_for_task(task_id, completed)
+    except Exception as e:
+        logger.error(f"Error syncing weekly priorities for {task_id}: {e}")
+
     result = {
         'success': len(failed_files) == 0,
         'task_id': task_id,
         'title': instances[0]['title'] if instances else '',
-        'status': 'completed' if completed else 'not_completed',
+        'status': (
+            'completed'
+            if completed
+            else ('blocked' if status_code == 'b' else 'not_completed')
+        ),
         'completed_at': completion_timestamp if completed else None,
         'updated_files': updated_files,
         'instances_found': len(instances)
@@ -836,15 +1200,26 @@ def update_task_status_everywhere(task_id: str, completed: bool) -> Dict[str, An
             f"failures: {failures}"
         )
 
+    canonical_error = _canonical_list_status_error(task_id, status_code, completed)
+    if canonical_error:
+        result['success'] = False
+        result['error'] = (
+            f"{result['error']}; {canonical_error}"
+            if result.get('error')
+            else canonical_error
+        )
+
     return result
 
 def get_pillar_ids() -> List[str]:
     """Get list of valid pillar IDs"""
+    ensure_pillars_current()
     return list(PILLARS.keys())
 
 
 def resolve_pillar_id(value: str) -> Optional[str]:
     """Resolve an exact pillar ID or one unique display name to its ID."""
+    ensure_pillars_current()
     if value in PILLARS:
         return value
     value_folded = value.strip().casefold()
@@ -912,37 +1287,33 @@ def generate_clarification_questions(item: str) -> List[str]:
 # RELATED TASKS SYNC FUNCTIONS
 # ============================================================================
 
-def extract_file_refs_from_task(task_line: str) -> List[str]:
-    """Extract file path references from a task line
-    
-    Detects:
-    - Direct file paths (People/External/John_Doe.md)
-    - Active/Relationships paths
-    - Any .md file references
-    """
-    refs = []
-    
-    # Match file path patterns like People/External/John_Doe.md or Active/Relationships/...
-    path_pattern = r'(?:People|Active)/[A-Za-z0-9_/-]+(?:\.md)?'
-    refs.extend(re.findall(path_pattern, task_line))
-    
-    # Also match explicit markdown file references
-    md_pattern = r'(?<!\[)\b([A-Za-z0-9_/-]+\.md)\b(?!\])'
-    refs.extend(re.findall(md_pattern, task_line))
-    
-    return list(set(refs))
+_TITLE_SOURCE_SPLIT_RE = re.compile(r'\s*\|\s+')
+
+
+def split_task_title_and_source_paths(title: str) -> tuple[str, List[str]]:
+    """Split a display title from a trailing '| path1 path2 ...' ref list."""
+    raw = (title or '').strip()
+    if not raw:
+        return '', []
+
+    match = _TITLE_SOURCE_SPLIT_RE.search(raw)
+    if match:
+        remainder = raw[match.end():]
+        refs = extract_file_refs_from_task(remainder)
+        if refs:
+            return raw[:match.start()].strip(), refs
+
+    refs = extract_file_refs_from_task(raw)
+    return raw, refs
+
 
 def find_tasks_for_page(page_path: str) -> List[Dict[str, Any]]:
-    """Find all tasks in 03-Tasks/Tasks.md that reference a given page"""
+    """Find all tasks that explicitly reference a page."""
     if not get_tasks_file().exists():
         return []
     
-    content = get_tasks_file().read_text()
+    content = read_vault_text(get_tasks_file())
     lines = content.split('\n')
-    
-    # Normalize page path for matching
-    page_name = Path(page_path).stem.lower()
-    page_path_lower = page_path.lower()
     
     matching_tasks = []
     current_section = None
@@ -960,30 +1331,14 @@ def find_tasks_for_page(page_path: str) -> List[Dict[str, Any]]:
             continue
         
         # Check if this is a task line
-        if line.strip().startswith('- [ ]') or line.strip().startswith('- [x]'):
-            completed = line.strip().startswith('- [x]')
-            
-            # Check if this task references the page
-            file_refs = extract_file_refs_from_task(line)
-            task_mentions_page = any(
-                page_name in ref.lower() or page_path_lower in ref.lower()
-                for ref in file_refs
-            )
-            
-            # Also check if page name appears in task text
-            if not task_mentions_page:
-                task_mentions_page = page_name in line.lower()
-            
-            if task_mentions_page:
-                # Extract title
-                title = _task_title_from_line(line)
-                
-                # Clean title of file references for display
-                clean_title = re.sub(r'\s*\|\s*(?:People|Active)/[^\s]+', '', title)
-                clean_title = re.sub(r'\s+\.md\b', '', clean_title)
-                clean_title = re.sub(r'\s*\|.*$', '', clean_title)  # Remove trailing | refs
-                
-                metadata = _parse_task_metadata(_task_child_lines(lines, i), clean_title)
+        if re.match(r'^-\s*\[[ bBsSxX/]\]', line.strip()):
+            completed = bool(re.match(r'^-\s*\[[xX]\]', line.strip()))
+            title = _task_title_from_line(line)
+            clean_title, _ = split_task_title_and_source_paths(title)
+            metadata = _parse_task_metadata(_task_child_lines(lines, i), clean_title)
+            if task_explicitly_references_page(
+                line, page_path, source=metadata.get("source")
+            ):
                 priority = (
                     metadata['priority']
                     or current_section_priority
@@ -1010,7 +1365,7 @@ def update_related_tasks_section(page_path: str, tasks: List[Dict[str, Any]]) ->
         logger.warning("Page is missing or outside the vault: %s", page_path)
         return False
     
-    content = filepath.read_text()
+    content = read_vault_text(filepath)
     timestamp = _tz_now().strftime('%Y-%m-%d %H:%M')
     
     # Build the new Related Tasks section
@@ -1045,11 +1400,14 @@ def update_related_tasks_section(page_path: str, tasks: List[Dict[str, Any]]) ->
         lines.insert(insert_idx, '\n' + section_content)
         new_content = '\n'.join(lines)
     
-    filepath.write_text(new_content)
+    write_vault_text(filepath, new_content)
     return True
 
 def sync_task_refs_for_page(page_path: str) -> Dict[str, Any]:
     """Sync Related Tasks section for a page by reading 03-Tasks/Tasks.md"""
+    if project_related_tasks.is_under_projects_dir(page_path):
+        return project_related_tasks.sync_project_page(BASE_DIR, page_path)
+
     tasks = find_tasks_for_page(page_path)
     success = update_related_tasks_section(page_path, tasks)
     
@@ -1069,11 +1427,11 @@ def propagate_task_status_to_refs(task_title: str, completed: bool) -> List[str]
     if not get_tasks_file().exists():
         return updated_pages
     
-    content = get_tasks_file().read_text()
+    content = read_vault_text(get_tasks_file())
     
     # Find the task line
     for line in content.split('\n'):
-        if task_title.lower() in line.lower() and ('- [ ]' in line or '- [x]' in line):
+        if task_title.lower() in line.lower() and re.match(r'^\s*-\s*\[[ bBsSxX/]\]', line):
             file_refs = extract_file_refs_from_task(line)
             for ref in file_refs:
                 result = sync_task_refs_for_page(ref)
@@ -1093,6 +1451,10 @@ def parse_person_page(filepath: Path) -> Dict[str, Any]:
         return {}
 
     entity = parse_entity_page(filepath)
+    try:
+        page_text = read_vault_text(filepath)
+    except OSError:
+        page_text = ''
     return {
         'name': entity.get('name') or filepath.stem.replace('_', ' '),
         'filepath': str(filepath),
@@ -1101,6 +1463,9 @@ def parse_person_page(filepath: Path) -> Dict[str, Any]:
         'role': entity.get('role'),
         'email': (entity.get('emails') or [None])[0],
         'last_interaction': entity.get('last_interaction'),
+        'i_owe_date': entity.get('i_owe_date'),
+        'waiting_on_date': entity.get('waiting_on_date'),
+        'next_action_date': read_ambiguous_action_date(page_text),
     }
 
 def find_people_at_company(company_name: str) -> List[Dict[str, Any]]:
@@ -1132,24 +1497,24 @@ def find_people_at_company(company_name: str) -> List[Dict[str, Any]]:
     
     return people
 
+def _structured_company_fields(company_filepath: Path) -> tuple[str, List[str]]:
+    """Return page name and domains from structured fields only."""
+    entity = parse_entity_page(company_filepath)
+    name = entity.get('name') or company_filepath.stem.replace('_', ' ')
+    return name, list(entity.get('domains') or [])
+
+
 def get_company_domains(company_filepath: Path) -> List[str]:
-    """Extract domains from a company page"""
+    """Extract domains from a company page's structured fields.
+
+    Canonical pages store domains in frontmatter. Legacy pages keep them in a
+    Domains table row or an inline bold field. parse_entity_page already applies
+    that precedence; notes and other free text are not a domain source.
+    """
     if not company_filepath.exists():
         return []
-    
-    content = company_filepath.read_text()
-    domains = []
-    
-    for line in content.split('\n'):
-        if '**Domains**' in line and '|' in line:
-            parts = line.split('|')
-            if len(parts) >= 3:
-                domain_str = parts[2].strip()
-                # Parse comma-separated domains
-                domains = [d.strip() for d in domain_str.split(',') if d.strip()]
-                break
-    
-    return domains
+
+    return _structured_company_fields(company_filepath)[1]
 
 # ============================================================================
 # PEOPLE DIRECTORY INDEX
@@ -1168,6 +1533,12 @@ _PEOPLE_DIR_REL = PEOPLE_DIR.relative_to(BASE_DIR)
 _COMPANIES_DIR_REL = COMPANIES_DIR.relative_to(BASE_DIR)
 _PEOPLE_INDEX_FILE_REL = PEOPLE_INDEX_FILE.relative_to(BASE_DIR)
 _COMPANY_INDEX_FILE_REL = COMPANY_INDEX_FILE.relative_to(BASE_DIR)
+_MEETINGS_DIR_REL = MEETINGS_DIR.relative_to(BASE_DIR)
+_ARCHIVED_MEETINGS_DIR_REL = ARCHIVED_MEETINGS_DIR.relative_to(BASE_DIR)
+_MEETING_NOTE_GLOBS = (
+    f"{_MEETINGS_DIR_REL.as_posix()}/**/*.md",
+    f"{_ARCHIVED_MEETINGS_DIR_REL.as_posix()}/**/*.md",
+)
 
 
 def _index_path(candidate: Path, fallback: Path) -> Path:
@@ -1281,7 +1652,11 @@ def _relative_entity_page_path(page_path: Path) -> str:
 
 
 def _close_entity_page_matches(value: str, entity_dir: Path) -> List[str]:
-    """Return deterministic filename matches for a missing entity page."""
+    """Return deterministic filename matches for a missing entity page.
+
+    Same bar as lookup_person: a shared first name or a ~0.5 similarity hit
+    is not a match. No match is better than the wrong person.
+    """
     if not entity_dir.exists():
         return []
 
@@ -1292,11 +1667,15 @@ def _close_entity_page_matches(value: str, entity_dir: Path) -> List[str]:
         if _existing_entity_page_path(relative_path, entity_dir) is None:
             continue
         candidate_name = candidate.stem.replace('_', ' ').casefold()
+        if requested == candidate_name:
+            matches.append(relative_path)
+            continue
         similarity = SequenceMatcher(None, requested, candidate_name).ratio()
-        if (
-            requested in candidate_name
-            or candidate_name in requested
-            or similarity >= 0.5
+        if similarity >= entity_index.FUZZY_PERSON_MIN_SCORE and (
+            entity_index.fuzzy_person_match_is_safe(
+                requested,
+                {'name': candidate_name, '_score': similarity},
+            )
         ):
             matches.append(relative_path)
     return sorted(set(matches))
@@ -1318,6 +1697,15 @@ def _person_resolution_how(query: str, person: Dict[str, Any]) -> str:
     if query_folded == (person.get('first_name') or '').casefold():
         return 'first_name'
     return 'fuzzy'
+
+
+FUZZY_PERSON_MIN_SCORE = entity_index.FUZZY_PERSON_MIN_SCORE
+FUZZY_PERSON_MIN_FIRST_TOKEN = entity_index.FUZZY_PERSON_MIN_FIRST_TOKEN
+
+
+def _fuzzy_person_match_is_safe(query: str, person: Dict[str, Any]) -> bool:
+    """Whether a fuzzy person resolution is strong enough to write to a page."""
+    return entity_index.fuzzy_person_match_is_safe(query, person)
 
 
 def resolve_people_links(people: List[str]) -> Dict[str, Any]:
@@ -1378,12 +1766,24 @@ def resolve_people_links(people: List[str]) -> Dict[str, Any]:
             }
 
         person = matches[0]
+        how = _person_resolution_how(given, person)
+        if how == 'fuzzy' and not _fuzzy_person_match_is_safe(given, person):
+            return {
+                'success': False,
+                'error': (
+                    f'No confident person match for: {given}. The closest page '
+                    f"is {person.get('name') or person['path']}, which is not "
+                    'close enough to write to. Pass the page path explicitly if '
+                    'that is the right person, or create the page first.'
+                ),
+                'candidates': candidate_paths,
+            }
         resolved_path = person['path']
         resolved_people.append(resolved_path)
         links.append({
             'given': given,
             'resolved_path': resolved_path,
-            'how': _person_resolution_how(given, person),
+            'how': how,
         })
 
     return {
@@ -1449,6 +1849,14 @@ def resolve_account_link(account: str) -> Dict[str, Any]:
             if given_folded == (company.get('name') or '').casefold()
         ]
         how = 'name'
+        if not matches:
+            given_filename = Path(given).stem.replace('_', ' ').casefold()
+            matches = [
+                company for company in companies
+                if given_filename
+                == Path(company.get('path') or '').stem.replace('_', ' ').casefold()
+            ]
+            how = 'filename'
 
     candidate_paths = sorted({
         company['path'] for company in matches
@@ -1485,7 +1893,7 @@ def _profile_email_domains() -> set[str]:
     if yaml is None or not USER_PROFILE_FILE.exists():
         return set()
     try:
-        profile = yaml.safe_load(USER_PROFILE_FILE.read_text()) or {}
+        profile = yaml.safe_load(read_vault_text(USER_PROFILE_FILE)) or {}
     except (OSError, yaml.YAMLError):
         return set()
     configured = profile.get('email_domain') or ''
@@ -1600,6 +2008,49 @@ def create_person_data(
     return result
 
 
+def reroute_people_data(
+    dry_run: bool = True,
+    domains: list[str] | None = None,
+) -> Dict[str, Any]:
+    """Recompute Internal/External routing from recorded emails.
+
+    Classification is recomputed from scratch against the supplied internal
+    domains (default: the profile's current email_domain set), so the tool
+    needs no memory of the previous domains. Dry-run returns the full proposed
+    plan; applying moves pages, rewrites their location frontmatter and its
+    mirror through the entity engine, and rebuilds the People index once.
+    """
+    if domains is not None:
+        internal_domains = entity_reroute.normalise_domains(domains)
+        if not internal_domains:
+            return {
+                'success': False,
+                'error': 'domains was supplied but contained no usable email domains',
+            }
+    else:
+        internal_domains = _profile_email_domains()
+        if not internal_domains:
+            return {
+                'success': False,
+                'error': (
+                    'No internal email domain is configured. Set email_domain in '
+                    'System/user-profile.yaml (or pass domains explicitly) before '
+                    're-routing people.'
+                ),
+            }
+
+    result = entity_reroute.reroute_people(
+        BASE_DIR,
+        _resolve_people_dir(),
+        internal_domains,
+        dry_run=bool(dry_run),
+    )
+    if result.get('success') and not result.get('dry_run'):
+        build_people_index_data()
+        result['index_rebuilt'] = True
+    return result
+
+
 # ============================================================================
 # MEETING CONTEXT CACHE
 # ============================================================================
@@ -1609,7 +2060,7 @@ def load_meeting_cache() -> Optional[Dict[str, Any]]:
     if not MEETING_CACHE_FILE.exists():
         return None
     try:
-        return json.loads(MEETING_CACHE_FILE.read_text())
+        return json.loads(read_vault_text(MEETING_CACHE_FILE))
     except (json.JSONDecodeError, OSError):
         return None
 
@@ -1678,12 +2129,10 @@ def query_meeting_cache_data(
     }
 
 
-def rebuild_meeting_cache_data() -> Dict[str, Any]:
-    """Rebuild the meeting cache by parsing meeting files in Python."""
-    meetings_dir = get_meetings_dir()
+def _iter_meeting_note_files(meetings_dir: Path) -> List[Path]:
+    """Markdown meeting notes under one root, excluding queue trees and links."""
     if not meetings_dir.exists():
-        return {'success': False, 'error': 'No meetings directory found'}
-
+        return []
     meetings_root = meetings_dir.resolve()
     files = []
     for filepath in meetings_dir.rglob('*.md'):
@@ -1697,6 +2146,14 @@ def rebuild_meeting_cache_data() -> Dict[str, Any]:
         except (OSError, ValueError):
             continue
         files.append(filepath)
+    return files
+
+
+def rebuild_meeting_cache_data() -> Dict[str, Any]:
+    """Rebuild the meeting cache by parsing meeting files in Python."""
+    files = []
+    for meetings_dir in (get_meetings_dir(), get_archived_meetings_dir()):
+        files.extend(_iter_meeting_note_files(meetings_dir))
     if not files:
         return {'success': False, 'error': 'No meeting files found'}
 
@@ -1735,7 +2192,7 @@ def rebuild_meeting_cache_data() -> Dict[str, Any]:
             continue
 
         try:
-            content = filepath.read_text()
+            content = read_vault_text(filepath)
             entry = _parse_meeting_file_python(content, filepath.name, rel_path)
 
             idx = existing_by_source.get(rel_path)
@@ -1760,7 +2217,7 @@ def rebuild_meeting_cache_data() -> Dict[str, Any]:
     # Save
     cache['last_updated'] = datetime.now().isoformat()
     MEETING_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    MEETING_CACHE_FILE.write_text(json.dumps(cache, indent=2) + '\n')
+    write_vault_text(MEETING_CACHE_FILE, json.dumps(cache, indent=2) + '\n')
 
     return {
         'success': True,
@@ -1849,16 +2306,16 @@ def _parse_meeting_file_python(content: str, filename: str, rel_path: str) -> Di
 def find_meetings_for_company(company_name: str, domains: List[str]) -> List[Dict[str, Any]]:
     """Find meetings that involve people from a company"""
     meetings = []
-    
-    if not get_meetings_dir().exists():
+    roots = [get_meetings_dir(), get_archived_meetings_dir()]
+    if not any(root.exists() for root in roots):
         return meetings
-    
+
     company_name_lower = company_name.lower()
-    
-    for meeting_file in get_meetings_dir().glob('*.md'):
-        content = meeting_file.read_text()
+
+    for meeting_file in _iter_meeting_note_files(roots[0]) + _iter_meeting_note_files(roots[1]):
+        content = read_vault_text(meeting_file)
         content_lower = content.lower()
-        
+
         # Check if company name or any domain appears in meeting
         matches = company_name_lower in content_lower
         if not matches:
@@ -1866,19 +2323,19 @@ def find_meetings_for_company(company_name: str, domains: List[str]) -> List[Dic
                 if domain.lower() in content_lower:
                     matches = True
                     break
-        
+
         if matches:
             # Extract meeting info
             lines = content.split('\n')
             title = lines[0].lstrip('#').strip() if lines else meeting_file.stem
             date = meeting_file.stem[:10] if len(meeting_file.stem) >= 10 else ''
-            
+
             meetings.append({
                 'date': date,
                 'title': title,
                 'filepath': str(meeting_file)
             })
-    
+
     # Sort by date descending
     meetings.sort(key=lambda x: x['date'], reverse=True)
     return meetings[:10]  # Return last 10 meetings
@@ -1901,7 +2358,7 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
             'error': f'Company page not found: {filepath}'
         }
     
-    content = filepath.read_text()
+    content = read_vault_text(filepath)
     company_name = filepath.stem.replace('_', ' ')
     
     # Get domains for meeting matching
@@ -1977,7 +2434,7 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
     # Update the Updated timestamp at the bottom
     content = re.sub(r'\*Updated: .*?\*', f'*Updated: {timestamp}*', content)
     
-    filepath.write_text(content)
+    write_vault_text(filepath, content)
     
     return {
         'success': True,
@@ -1996,7 +2453,7 @@ def list_companies() -> List[Dict[str, Any]]:
         return companies
     
     for company_file in COMPANIES_DIR.glob('*.md'):
-        content = company_file.read_text()
+        content = read_vault_text(company_file)
         entity = parse_entity_page(company_file)
         
         # Canonical pages keep status in frontmatter; parse_entity_page also
@@ -2120,7 +2577,7 @@ def get_quarter_info(quarter_date: Optional[date] = None) -> Dict[str, Any]:
     q1_start_month = 1  # Default to January
     if USER_PROFILE_FILE.exists() and yaml:
         try:
-            content = USER_PROFILE_FILE.read_text()
+            content = read_vault_text(USER_PROFILE_FILE)
             data = yaml.safe_load(content)
             if data and 'quarterly_planning' in data:
                 q1_start_month = data['quarterly_planning'].get('q1_start_month', 1)
@@ -2172,9 +2629,12 @@ def generate_goal_id(quarter: str, existing_goals: List[Dict]) -> str:
     max_num = 0
     prefix = f"{q_num}-{year}-goal-"
     for goal in existing_goals:
-        if 'goal_id' in goal and goal['goal_id'].startswith(prefix):
+        # A hand-written goal heading has no ID at all, and it is exactly the
+        # vault migrate_quarterly_goals exists to repair.
+        existing_id = goal.get('goal_id')
+        if existing_id and existing_id.startswith(prefix):
             try:
-                num = int(goal['goal_id'].split('-')[-1])
+                num = int(existing_id.split('-')[-1])
                 max_num = max(max_num, num)
             except (ValueError, IndexError):
                 continue
@@ -2183,15 +2643,303 @@ def generate_goal_id(quarter: str, existing_goals: List[Dict]) -> str:
 
 def extract_goal_id(text: str) -> Optional[str]:
     """Extract goal ID from text like ^Q1-2026-goal-1"""
-    match = re.search(r'\^(Q\d+-\d{4}-goal-\d+)', text)
+    match = re.search(r'\^(' + GOAL_ID_PATTERN + r')', text)
     return match.group(1) if match else None
+
+
+def extract_goal_id_tag(text: str) -> Optional[str]:
+    """Extract a bracketed goal tag like [Q4-2026-goal-2] from a priority line."""
+    match = _GOAL_TAG_RE.search(text)
+    return match.group(1) if match else None
+
+
+def extract_linked_goal_id(text: str) -> Optional[str]:
+    """Extract a goal id from a priority heading or metadata line.
+
+    Accepts [Q4-2026-goal-2], ^Q4-2026-goal-2, and the same id with no
+    brackets or caret. The explicit forms win so a nearby mention cannot
+    steal a more specific link.
+    """
+    tagged = extract_goal_id_tag(text)
+    if tagged:
+        return tagged
+    careted = extract_goal_id(text)
+    if careted:
+        return careted
+    match = _BARE_GOAL_ID_RE.search(text)
+    return match.group(1) if match else None
+
+
+def _pillar_display_name(pillar: str) -> str:
+    """Heading label: the pillar's display name, falling back to the id."""
+    ensure_pillars_current()
+    info = PILLARS.get(pillar)
+    if not info:
+        return pillar
+    name = str(info.get('name') or '').strip()
+    return name or pillar
+
+
+def _is_template_example_goal(goal: Dict[str, Any]) -> bool:
+    """True for the seeded 'replace this' example, not a user goal."""
+    return (goal.get('title') or '').strip() == TEMPLATE_EXAMPLE_GOAL_TITLE
+
+
+def _strip_template_example_goals(content: str) -> str:
+    """Remove seeded example goal blocks so they do not occupy a number."""
+    lines = content.split('\n')
+    kept: List[str] = []
+    i = 0
+    while i < len(lines):
+        goal_match = re.match(
+            r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*',
+            lines[i],
+        )
+        if goal_match and goal_match.group(2).strip() == TEMPLATE_EXAMPLE_GOAL_TITLE:
+            i += 1
+            while i < len(lines) and not _line_ends_goal_body(lines[i]):
+                i += 1
+            while i < len(lines) and lines[i].strip() == '':
+                i += 1
+            continue
+        kept.append(lines[i])
+        i += 1
+    return '\n'.join(kept)
+
+def _fiscal_quarter_window(day: date, q1_start_month: int) -> tuple:
+    """First and last day of the fiscal quarter containing `day`.
+
+    Worked out from the fiscal start month by counting whole months, so it does
+    not depend on get_quarter_info's own start-year arithmetic.
+    """
+    import calendar
+    index = day.year * 12 + (day.month - 1)
+    start_index = index - ((index - (q1_start_month - 1)) % 3)
+    start = date(start_index // 12, start_index % 12 + 1, 1)
+    end_index = start_index + 2
+    end_year, end_month = end_index // 12, end_index % 12 + 1
+    end = date(end_year, end_month, calendar.monthrange(end_year, end_month)[1])
+    return start, end
+
+
+def _fiscal_quarter_label(day: date, q1_start_month: int) -> str:
+    """The quarter name get_quarter_info gives to the quarter containing `day`.
+
+    Kept identical to that function on purpose: goals are matched against these
+    strings, so a different naming rule here would simply fail to match.
+    """
+    return f"Q{((day.month - q1_start_month) % 12) // 3 + 1} {day.year}"
+
+
+def _normalize_quarter_label(quarter: str) -> Optional[str]:
+    """Accept 'Q1 2026', 'Q1-2026', or 'q1 2026' and return 'Q1 2026'."""
+    raw = re.sub(r'\s+', ' ', (quarter or '').strip())
+    match = re.fullmatch(r'[Qq]([1-4])[\s-]+(\d{4})', raw)
+    if not match:
+        return None
+    return f"Q{match.group(1)} {match.group(2)}"
+
+
+def _q1_start_month_from_profile() -> int:
+    """Read q1_start_month the same way get_quarter_info does."""
+    q1_start_month = 1
+    if USER_PROFILE_FILE.exists() and yaml:
+        try:
+            data = yaml.safe_load(read_vault_text(USER_PROFILE_FILE))
+            if data and isinstance(data.get('quarterly_planning'), dict):
+                value = data['quarterly_planning'].get('q1_start_month', 1)
+                if isinstance(value, int) and 1 <= value <= 12:
+                    q1_start_month = value
+        except Exception as e:
+            logger.error(f"Error reading q1_start_month: {e}")
+    return q1_start_month
+
+
+def _quarter_info_from_label(quarter: str) -> Optional[Dict[str, Any]]:
+    """Dates and label for an explicit quarter= argument."""
+    label = _normalize_quarter_label(quarter)
+    if not label:
+        return None
+    year = int(label.split()[1])
+    q1 = _q1_start_month_from_profile()
+    for candidate_year in (year, year - 1, year + 1):
+        for month in range(1, 13):
+            day = date(candidate_year, month, 15)
+            if _fiscal_quarter_label(day, q1) == label:
+                return get_quarter_info(day)
+    return None
+
+
+def _quarter_from_goal_id(goal_id: Optional[str]) -> str:
+    """Calendar-form IDs name their quarter; fiscal IDs leave this empty."""
+    if not goal_id:
+        return ''
+    match = re.match(r'Q(\d+)-(\d{4})-goal-', goal_id)
+    if not match:
+        return ''
+    return f"Q{match.group(1)} {match.group(2)}"
+
+
+def _quarter_already_in_file(goals: List[Dict[str, Any]]) -> Optional[str]:
+    """Quarter a goals file is already written for, from labels or IDs."""
+    for goal in goals:
+        label = _normalize_quarter_label(str(goal.get('quarter') or ''))
+        if not label:
+            label = _quarter_from_goal_id(goal.get('goal_id'))
+        if label:
+            return label
+    return None
+
+
+def _quarters_adjacent_to_today(today: date) -> set:
+    """Last, live, and next fiscal quarter names for `today`."""
+    q1_start_month = _q1_start_month_from_profile()
+    live_start, live_end = _fiscal_quarter_window(today, q1_start_month)
+    return {
+        _fiscal_quarter_label(live_start - timedelta(days=1), q1_start_month),
+        _fiscal_quarter_label(today, q1_start_month),
+        _fiscal_quarter_label(live_end + timedelta(days=1), q1_start_month),
+    }
+
+
+def _inheritable_file_quarter(
+    goals: List[Dict[str, Any]], today: date
+) -> Optional[str]:
+    """File quarter only when it is last, live, or next.
+
+    After a rollover the page on disk still names last quarter. Keep using it
+    so a new goal continues those IDs and listing does not hide the page.
+    Expired seeds (Q1 2026) and far-future labels are never inherited.
+    """
+    inherited = _quarter_already_in_file(goals)
+    if inherited and inherited in _quarters_adjacent_to_today(today):
+        return inherited
+    return None
+
+
+def _declared_planning_quarter(today: date) -> Optional[str]:
+    """The quarter the user says they are planning, when it is safe to use.
+
+    Someone preparing the next quarter early records that choice in their
+    profile. It is returned only when it names the quarter running now or the
+    one starting immediately after, so vaults still carrying the Q1 2026 value
+    seeded into early installs — a value nothing ever rewrites — can never be
+    stranded in a quarter that is long gone.
+
+    Deliberately independent of get_quarter_info: that function answers "which
+    quarter is it now", which velocity and weekly pacing depend on. Pointing it
+    at a quarter that has not started yet produces negative elapsed weeks and a
+    "behind pace" verdict for a quarter nobody has begun.
+    """
+    if not (USER_PROFILE_FILE.exists() and yaml):
+        return None
+    try:
+        data = yaml.safe_load(read_vault_text(USER_PROFILE_FILE))
+    except Exception as e:
+        logger.error(f"Error reading quarterly_planning: {e}")
+        return None
+
+    configured = data.get('quarterly_planning') if isinstance(data, dict) else None
+    if not isinstance(configured, dict):
+        return None
+
+    # An absent or blank key parses as None, whose str() is the word "None" —
+    # treat every empty shape as "not chosen" rather than as a bad value.
+    raw = str(configured.get('current_quarter') or '').strip()
+    if not re.fullmatch(r'Q[1-4]\s+\d{4}', raw):
+        if raw:
+            # Say so rather than falling back silently: a near miss like
+            # "q4 2026" or "Q4-2026" is otherwise indistinguishable from the
+            # bug where the chosen quarter was ignored altogether.
+            logger.warning(
+                "Ignoring quarterly_planning.current_quarter %r: expected the "
+                "form 'Q4 2026'. Using today's quarter instead.",
+                raw,
+            )
+        return None
+    declared = re.sub(r'\s+', ' ', raw)
+
+    q1_start_month = configured.get('q1_start_month', 1)
+    if not isinstance(q1_start_month, int) or not 1 <= q1_start_month <= 12:
+        q1_start_month = 1
+
+    # Name the quarter running now and the one starting the day after it ends,
+    # then accept the declaration only if it is one of those two. Comparing
+    # names rather than reconstructing dates from the name removes the guesswork
+    # about which calendar year a quarter that straddles new year belongs to.
+    _, live_end = _fiscal_quarter_window(today, q1_start_month)
+    allowed = {
+        _fiscal_quarter_label(today, q1_start_month),
+        _fiscal_quarter_label(live_end + timedelta(days=1), q1_start_month),
+    }
+    return declared if declared in allowed else None
+
+
+# Bold labels that belong to the goal itself. Any other bold label that ends
+# with a colon, once a milestone has been seen, starts a new section (carried
+# work, notes, a side list). Checkboxes under that label are not milestones.
+_GOAL_FIELD_LABELS = frozenset({
+    "what success looks like",
+    "success criteria",
+    "key milestones",
+    "progress",
+    "career goal",
+    "skills developing",
+    "impact level",
+})
+_BOLD_LABEL_RE = re.compile(r'^\*\*([^*]+?)\*\*')
+_GOAL_HEADING_RE = re.compile(r'^#{1,6}(?:[ \t]+\S|[ \t]*$)')
+# A thematic break is three or more of the same marker, spaces allowed between.
+# Exactly "---" is the common case; "----", "***", "___", and "- - -" are too.
+_THEMATIC_BREAK_RE = re.compile(r'^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
+_GOAL_TAG_RE = re.compile(r'\[(' + GOAL_ID_PATTERN + r')\]')
+_BARE_GOAL_ID_RE = re.compile(
+    r'(?<![A-Za-z0-9_-])(' + GOAL_ID_PATTERN + r')(?![A-Za-z0-9_-])'
+)
+# Seeded into a new Quarter_Goals.md so the page is not blank. Creating a real
+# goal must replace it, not number around it (DEX-239).
+TEMPLATE_EXAMPLE_GOAL_TITLE = "Replace this with your first goal"
+
+
+def _line_ends_goal_body(line: str) -> bool:
+    """True when this line starts a later section, not more of the goal.
+
+    A heading or a divider ends the goal, so a checklist below it cannot
+    become milestones of the goal above.
+    """
+    if line.endswith('\r'):
+        line = line[:-1]
+    if _GOAL_HEADING_RE.match(line):
+        return True
+    return _THEMATIC_BREAK_RE.match(line) is not None
+
+
+def _bold_section_label(line: str) -> str | None:
+    """Return a bold field label, such as ``Progress`` or ``Carried from last quarter``.
+
+    A one-word emphasis line (``**important**``) is not a section. A label ends
+    with a colon, which is how goal fields and trailing lists are written.
+    """
+    if line.endswith('\r'):
+        line = line[:-1]
+    match = _BOLD_LABEL_RE.match(line.strip())
+    if not match:
+        return None
+    raw = match.group(1).strip()
+    if not raw.endswith(':'):
+        return None
+    label = raw[:-1].strip()
+    if not label:
+        return None
+    return label.casefold()
+
 
 def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
     """Parse quarterly goals from 01-Quarter_Goals/Quarter_Goals.md"""
     if not filepath.exists():
         return []
     
-    content = filepath.read_text()
+    content = read_vault_text(filepath)
     goals = []
     
     # Parse frontmatter if present
@@ -2212,7 +2960,10 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
         line = lines[i]
         
         # Match goal headers like ### 1. Launch Product v2.0 — **Growth** ^Q1-2026-goal-1
-        goal_match = re.match(r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*(?:\s+\^(Q\d+-\d{4}-goal-\d+))?', line)
+        goal_match = re.match(
+            r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*(?:\s+\^(' + GOAL_ID_PATTERN + r'))?',
+            line,
+        )
         if goal_match:
             goal_num = int(goal_match.group(1))
             title = goal_match.group(2).strip()
@@ -2229,7 +2980,9 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
             impact_level = None
             
             j = i + 1
-            while j < len(lines) and not lines[j].startswith('###'):
+            saw_milestone = False
+            milestone_list_closed = False
+            while j < len(lines) and not _line_ends_goal_body(lines[j]):
                 if '**What success looks like:**' in lines[j]:
                     # Read next non-empty line
                     k = j + 1
@@ -2237,12 +2990,16 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
                         success_criteria += lines[k].strip() + ' '
                         k += 1
                 elif lines[j].strip().startswith('- [ ]') or lines[j].strip().startswith('- [x]'):
-                    milestone_match = re.match(r'-\s*\[([x ])\]\s*(.+)', lines[j].strip())
-                    if milestone_match:
-                        milestones.append({
-                            'title': milestone_match.group(2).strip(),
-                            'completed': milestone_match.group(1) == 'x'
-                        })
+                    # A labelled section after the milestone list is not more
+                    # milestones, even when it sits in the same goal body.
+                    if not milestone_list_closed:
+                        milestone_match = re.match(r'-\s*\[([x ])\]\s*(.+)', lines[j].strip())
+                        if milestone_match:
+                            milestones.append({
+                                'title': milestone_match.group(2).strip(),
+                                'completed': milestone_match.group(1) == 'x'
+                            })
+                            saw_milestone = True
                 elif '**Progress:**' in lines[j]:
                     progress_match = re.search(r'(\d+)%', lines[j])
                     if progress_match:
@@ -2259,6 +3016,14 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
                     impact_match = re.search(r'\*\*Impact level:\*\*\s*(low|medium|high)', lines[j])
                     if impact_match:
                         impact_level = impact_match.group(1)
+                label = _bold_section_label(lines[j])
+                if (
+                    saw_milestone
+                    and not milestone_list_closed
+                    and label
+                    and label not in _GOAL_FIELD_LABELS
+                ):
+                    milestone_list_closed = True
                 j += 1
             
             goals.append({
@@ -2270,15 +3035,90 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
                 'milestones': milestones,
                 'progress': progress,
                 'last_updated': last_updated,
-                'quarter': quarter_info.get('quarter', ''),
+                'quarter': (
+                    _quarter_from_goal_id(goal_id)
+                    or quarter_info.get('quarter', '')
+                ),
                 'line_number': i + 1,
                 'career_goal_id': career_goal_id,
                 'skills_developed': skills_developed,
-                'impact_level': impact_level
+                'impact_level': impact_level,
+                'provisional': False,
             })
-        
+
         i += 1
-    
+
+    if goals:
+        return goals
+
+    # Lenient fallback: a freeform numbered/bulleted goal list is recovered as
+    # provisional goals rather than silently parsing to nothing.
+    return _recover_freeform_goals(lines, quarter_info)
+
+def _recover_freeform_goals(
+    lines: List[str], quarter_info: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """Recover a freeform goal list as provisional goals with generated IDs.
+
+    Provisional goal IDs exist nowhere on disk, so consumers must never
+    auto-link or write against them - they exist only so the goals can be
+    surfaced for one-time structuring.
+    """
+    numbered_items: List[tuple[int, str]] = []
+    bulleted_items: List[tuple[int, str]] = []
+    in_code_fence = False
+
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith('```'):
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence:
+            continue
+
+        numbered_match = re.match(r'^\d+\.\s+(.+)$', stripped)
+        bullet_match = re.match(r'^-\s+(?!\[[^\]]?\])(.+)$', stripped)
+        text = None
+        target = None
+        if numbered_match:
+            text = numbered_match.group(1)
+            target = numbered_items
+        elif bullet_match:
+            text = bullet_match.group(1)
+            target = bulleted_items
+        if text is None:
+            continue
+
+        text = re.sub(r'\*\*(.+?)\*\*', r'\1', text).strip()
+        if len(text) < 4 or not re.search(r'[A-Za-z]', text):
+            continue
+        target.append((index, text))
+
+    # Numbered lists are the stronger goal signal; bullets only count when no
+    # numbered list exists at all.
+    recovered_items = numbered_items or bulleted_items
+    if not recovered_items:
+        return []
+
+    quarter = str(quarter_info.get('quarter') or '').strip() or get_quarter_info()['quarter']
+    goals: List[Dict[str, Any]] = []
+    for goal_num, (line_index, title) in enumerate(recovered_items, start=1):
+        goals.append({
+            'goal_id': generate_goal_id(quarter, goals),
+            'goal_num': goal_num,
+            'title': title,
+            'pillar': '',
+            'success_criteria': '',
+            'milestones': [],
+            'progress': 0,
+            'last_updated': None,
+            'quarter': quarter_info.get('quarter', ''),
+            'line_number': line_index + 1,
+            'career_goal_id': None,
+            'skills_developed': [],
+            'impact_level': None,
+            'provisional': True,
+        })
     return goals
 
 def get_goal_by_id(goal_id: str) -> Optional[Dict[str, Any]]:
@@ -2293,60 +3133,100 @@ def get_goal_by_id(goal_id: str) -> Optional[Dict[str, Any]]:
 
 def find_linked_priorities(goal_id: str) -> List[Dict[str, Any]]:
     """Find all weekly priorities linked to a goal"""
+    # A goal with no ID cannot own a link. Without this guard the reference
+    # pattern below would collapse to a bare word boundary and match every
+    # priority line, inventing links that were never written.
+    if not goal_id:
+        return []
+
     priorities_file = get_week_priorities_file()
     if not priorities_file.exists():
         return []
     
-    content = priorities_file.read_text()
+    content = read_vault_text(priorities_file)
     lines = content.split('\n')
     
+    goal_reference = re.compile(
+        rf'(?<![A-Za-z0-9_-]){re.escape(goal_id)}(?![A-Za-z0-9_-])'
+    )
     linked_priorities = []
     for i, line in enumerate(lines):
-        # Look for lines that mention the goal_id
-        if goal_id in line:
-            # Check if this is a priority line
-            if '**' in line and ('- [ ]' in line or '- [x]' in line or line.strip().startswith('1.') or line.strip().startswith('2.') or line.strip().startswith('3.')):
-                completed = '- [x]' in line
-                
-                # Extract priority ID
-                priority_id = extract_priority_id(line)
-                
-                # Extract title
-                title_match = re.search(r'(?:\d+\.\s+)?(.+?)\s+—', line)
-                if not title_match:
-                    title_match = re.search(r'\*\*(.+?)\*\*', line)
-                title = title_match.group(1).strip() if title_match else line.strip()
-                
-                linked_priorities.append({
-                    'priority_id': priority_id,
-                    'title': title,
-                    'completed': completed,
-                    'line_number': i + 1
-                })
-    
+        stripped = line.strip()
+        is_priority_line = '**' in line and (
+            '- [ ]' in line
+            or '- [x]' in line
+            or bool(re.match(r'\d+\.\s+', stripped))
+        )
+        if not is_priority_line:
+            continue
+
+        linked = bool(goal_reference.search(line))
+        if not linked:
+            for metadata_line in lines[i + 1:]:
+                if not re.match(r'^\s+-\s+', metadata_line):
+                    break
+                if 'Quarterly goal:' in metadata_line and goal_reference.search(metadata_line):
+                    linked = True
+                    break
+        if not linked:
+            continue
+
+        completed = '- [x]' in line
+
+        # Extract priority ID
+        priority_id = extract_priority_id(line)
+
+        # Extract title
+        title_match = re.search(r'(?:\d+\.\s+)?(.+?)\s+—', line)
+        if not title_match:
+            title_match = re.search(r'\*\*(.+?)\*\*', line)
+        title = title_match.group(1).strip() if title_match else stripped
+
+        linked_priorities.append({
+            'priority_id': priority_id,
+            'title': title,
+            'completed': completed,
+            'line_number': i + 1
+        })
+
     return linked_priorities
 
 def calculate_goal_progress(goal_id: str) -> Dict[str, Any]:
-    """Calculate goal progress based on linked weekly priorities"""
+    """Calculate goal progress based on linked weekly priorities.
+
+    Linked-task counts are reported alongside so goal health reflects the
+    backlog pool, but they never move the percentage itself.
+    """
     priorities = find_linked_priorities(goal_id)
-    
+
+    linked_tasks = [
+        task for task in get_all_tasks()
+        if task.get('source', 'tasks') == 'tasks' and task.get('goal') == goal_id
+    ]
+    open_tasks = sum(1 for task in linked_tasks if not task.get('completed'))
+    done_tasks = sum(1 for task in linked_tasks if task.get('completed'))
+
     if not priorities:
         return {
             'progress': 0,
             'total_priorities': 0,
             'completed_priorities': 0,
-            'calculation_method': 'no_linked_priorities'
+            'calculation_method': 'no_linked_priorities',
+            'open_tasks': open_tasks,
+            'done_tasks': done_tasks,
         }
-    
+
     completed = sum(1 for p in priorities if p['completed'])
     total = len(priorities)
     progress = int((completed / total) * 100) if total > 0 else 0
-    
+
     return {
         'progress': progress,
         'total_priorities': total,
         'completed_priorities': completed,
-        'calculation_method': 'automatic'
+        'calculation_method': 'automatic',
+        'open_tasks': open_tasks,
+        'done_tasks': done_tasks,
     }
 
 def update_goal_in_file(goal_id: str, updates: Dict[str, Any]) -> bool:
@@ -2356,7 +3236,7 @@ def update_goal_in_file(goal_id: str, updates: Dict[str, Any]) -> bool:
     if not goals_file.exists():
         return False
     
-    content = goals_file.read_text()
+    content = read_vault_text(goals_file)
     lines = content.split('\n')
     
     # Find the goal
@@ -2381,7 +3261,7 @@ def update_goal_in_file(goal_id: str, updates: Dict[str, Any]) -> bool:
                 break
     
     # Write back
-    goals_file.write_text('\n'.join(lines))
+    write_vault_text(goals_file, '\n'.join(lines))
     return True
 
 def create_quarterly_goal_in_file(goal_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -2393,11 +3273,19 @@ def create_quarterly_goal_in_file(goal_data: Dict[str, Any]) -> Dict[str, Any]:
             "The Quarter Goals room is off. Turn it on with /manage-capabilities when you want it.",
         )
     goals_file = QUARTER_GOALS_FILE
+    requested_quarter = _normalize_quarter_label(str(goal_data.get('quarter') or ''))
+    if requested_quarter:
+        goal_data = {**goal_data, 'quarter': requested_quarter}
+    quarter_info = (
+        _quarter_info_from_label(goal_data.get('quarter') or '')
+        or get_quarter_info()
+    )
+    if not goal_data.get('quarter'):
+        goal_data = {**goal_data, 'quarter': quarter_info['quarter']}
     
     # Ensure file exists
     if not goals_file.exists():
-        # Create new file with frontmatter
-        quarter_info = get_quarter_info()
+        # Create new file with frontmatter for the requested quarter
         goals_file.parent.mkdir(parents=True, exist_ok=True)
         content = f"""---
 quarter: {quarter_info['quarter']}
@@ -2415,18 +3303,28 @@ created: {_tz_now().strftime('%Y-%m-%d')}
 ## 🎯 Quarter Objectives
 
 """
-        goals_file.write_text(content)
+        write_vault_text(goals_file, content)
     
+    # Drop the seeded example so the first real goal is goal 1, not goal 2.
+    content = read_vault_text(goals_file)
+    stripped = _strip_template_example_goals(content)
+    if stripped != content:
+        write_vault_text(goals_file, stripped)
+
     # Read existing goals to generate ID
-    existing_goals = parse_quarterly_goals(goals_file)
+    existing_goals = [
+        goal for goal in parse_quarterly_goals(goals_file)
+        if not _is_template_example_goal(goal)
+    ]
     goal_id = generate_goal_id(goal_data['quarter'], existing_goals)
     
     # Build goal section
     goal_num = len(existing_goals) + 1
     milestones_md = '\n'.join([f"- [ ] {m['title']}" for m in goal_data.get('milestones', [])])
+    pillar_label = _pillar_display_name(goal_data['pillar'])
     
     goal_section = f"""
-### {goal_num}. {goal_data['title']} — **{goal_data['pillar']}** ^{goal_id}
+### {goal_num}. {goal_data['title']} — **{pillar_label}** ^{goal_id}
 
 **What success looks like:**
 {goal_data.get('success_criteria', '[Define success criteria]')}
@@ -2455,7 +3353,7 @@ created: {_tz_now().strftime('%Y-%m-%d')}
     goal_section += "\n---\n"
     
     # Insert before "## 📊 Pillar Alignment" or at end
-    content = goals_file.read_text()
+    content = read_vault_text(goals_file)
     
     insert_marker = "## 📊 Pillar Alignment"
     if insert_marker in content:
@@ -2463,7 +3361,7 @@ created: {_tz_now().strftime('%Y-%m-%d')}
     else:
         content += goal_section
     
-    goals_file.write_text(content)
+    write_vault_text(goals_file, content)
     
     return {
         'success': True,
@@ -2499,49 +3397,374 @@ def generate_priority_id(week_date: date, existing_priorities: List[Dict]) -> st
     
     return f"{prefix}{max_num + 1}"
 
+
+def _parse_week_of_header(content: str) -> Optional[date]:
+    """Read **Week of:** YYYY-MM-DD from a weekly priorities file."""
+    week_match = re.search(r'\*\*Week of:\*\*\s+(\d{4}-\d{2}-\d{2})', content)
+    if not week_match:
+        return None
+    try:
+        return datetime.strptime(week_match.group(1), '%Y-%m-%d').date()
+    except ValueError:
+        return None
+
+
+def _iso_week_key(day: date) -> tuple[int, int]:
+    year, week, _ = day.isocalendar()
+    return year, week
+
+
+def _priority_id_week_key(priority_id: Optional[str]) -> Optional[tuple[int, int]]:
+    if not priority_id:
+        return None
+    match = re.match(r'week-(\d{4})-W(\d{2})-p', priority_id)
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _priorities_for_week(
+    priorities: List[Dict[str, Any]], week_date: date
+) -> List[Dict[str, Any]]:
+    wanted = _iso_week_key(week_date)
+    matched = []
+    for priority in priorities:
+        key = _priority_id_week_key(priority.get('priority_id'))
+        if key == wanted:
+            matched.append(priority)
+    return matched
+
+
+def _fresh_week_priorities_body(week_date: date) -> str:
+    return (
+        f"# Week Priorities\n\n"
+        f"**Week of:** {week_date.isoformat()}\n\n"
+        f"---\n\n"
+        f"## 🎯 Top 3 This Week\n\n"
+    )
+
+
+def _week_priorities_archive_path(week_date: date) -> Path:
+    """Weekly plan archive under Archives/Plans, with a numeric suffix if taken."""
+    year, week = _iso_week_key(week_date)
+    plans = Path(BASE_DIR) / ARCHIVES_DIR.name / "Plans"
+    candidate = plans / f"{year}-W{week:02d}.md"
+    if not candidate.exists():
+        return candidate
+    suffix = 2
+    while True:
+        alt = plans / f"{year}-W{week:02d}-{suffix}.md"
+        if not alt.exists():
+            return alt
+        suffix += 1
+
+
+def _infer_week_date_from_priorities(
+    priorities: List[Dict[str, Any]],
+) -> Optional[date]:
+    for priority in priorities:
+        key = _priority_id_week_key(priority.get('priority_id'))
+        if key:
+            return date.fromisocalendar(key[0], key[1], 1)
+    return None
+
+
+def prepare_week_priorities_file_for_week(
+    week_date: date,
+) -> tuple[List[Dict[str, Any]], Optional[str]]:
+    """Make the live file this week's list. Archive last week when the header differs.
+
+    Returns (priorities already on this week, vault-relative archive path or None).
+    """
+    priorities_file = get_week_priorities_file()
+    if not priorities_file.exists():
+        priorities_file.parent.mkdir(parents=True, exist_ok=True)
+        write_vault_text(priorities_file, _fresh_week_priorities_body(week_date))
+        return [], None
+
+    content = read_vault_text(priorities_file)
+    existing = parse_weekly_priorities(priorities_file)
+    file_week = _parse_week_of_header(content)
+    this_week = _priorities_for_week(existing, week_date)
+    wanted = _iso_week_key(week_date)
+
+    if file_week is not None:
+        stale = _iso_week_key(file_week) != wanted
+        archive_week = file_week
+    else:
+        other_weeks = [
+            priority
+            for priority in existing
+            if (key := _priority_id_week_key(priority.get('priority_id')))
+            and key != wanted
+        ]
+        stale = bool(other_weeks) and not this_week
+        archive_week = _infer_week_date_from_priorities(other_weeks) or week_date
+
+    if not stale:
+        return this_week if any(
+            _priority_id_week_key(p.get('priority_id')) for p in existing
+        ) else existing, None
+
+    dest = _week_priorities_archive_path(archive_week)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    write_vault_text(dest, content)
+    write_vault_text(priorities_file, _fresh_week_priorities_body(week_date))
+    try:
+        archived_to = str(dest.relative_to(Path(BASE_DIR)))
+    except ValueError:
+        archived_to = str(dest)
+    return [], archived_to
+
+
+_PRIORITY_COMPLETE_MARK_RE = re.compile(r'✅|\bCompleted:', re.IGNORECASE)
+_PRIORITY_IN_PROGRESS_MARK_RE = re.compile(
+    r'🔄|\bin[- ]progress\b|\[/\]',
+    re.IGNORECASE,
+)
+
+
+def _priority_line_is_complete(line: str) -> bool:
+    """True when a weekly-priority heading or metadata line is marked done."""
+    return bool(_PRIORITY_COMPLETE_MARK_RE.search(line))
+
+
+def _priority_line_is_in_progress(line: str) -> bool:
+    """True when a weekly-priority heading or metadata line is marked started."""
+    return bool(_PRIORITY_IN_PROGRESS_MARK_RE.search(line))
+
+
+def mark_weekly_priority_complete(priority_id: str) -> bool:
+    """Write a completion mark onto one weekly priority. Idempotent."""
+    priorities_file = get_week_priorities_file()
+    if not priorities_file.exists():
+        return False
+
+    lines = read_vault_text(priorities_file).split('\n')
+    stamp = _tz_today().isoformat()
+    changed = False
+    for index, line in enumerate(lines):
+        if extract_priority_id(line) != priority_id:
+            continue
+        if _priority_line_is_complete(line):
+            return True
+        anchor = f'^{priority_id}'
+        if anchor in line:
+            lines[index] = line.replace(anchor, f'✅ {stamp} {anchor}')
+        else:
+            lines[index] = f'{line.rstrip()} ✅ {stamp}'
+        changed = True
+        break
+
+    if not changed:
+        return False
+    write_vault_text(priorities_file, '\n'.join(lines))
+    return True
+
+
+def complete_weekly_priority_in_file(priority_id: str) -> Dict[str, Any]:
+    """Mark a weekly priority complete on disk and roll progress to its goal."""
+    priorities_file = get_week_priorities_file()
+    if not priorities_file.exists():
+        return {
+            'success': False,
+            'error': 'Week Priorities file not found',
+        }
+
+    priorities = parse_weekly_priorities(priorities_file)
+    priority = next(
+        (item for item in priorities if item.get('priority_id') == priority_id),
+        None,
+    )
+    if not priority:
+        return {
+            'success': False,
+            'error': f'Priority not found: {priority_id}',
+        }
+
+    if not mark_weekly_priority_complete(priority_id):
+        return {
+            'success': False,
+            'error': f'Could not update priority: {priority_id}',
+        }
+
+    goal_progress = None
+    if priority.get('linked_goal_id'):
+        progress_info = calculate_goal_progress(priority['linked_goal_id'])
+        update_goal_in_file(
+            priority['linked_goal_id'], {'progress': progress_info['progress']}
+        )
+        goal_progress = progress_info
+
+    return {
+        'success': True,
+        'priority_id': priority_id,
+        'title': priority['title'],
+        'completed': True,
+        'linked_goal_updated': goal_progress is not None,
+        'goal_progress': goal_progress,
+    }
+
+
+def _sync_weekly_priorities_for_task(task_id: str, completed: bool) -> None:
+    """No-op: completing a task must not mark the week's priority done.
+
+    Users complete a weekly priority themselves. Auto-closing it when its
+    linked tasks finish was marking a whole priority done after a single
+    related task, and a wrongly ticked task could close the wrong priority.
+    """
+    del task_id, completed
+
+
+def _strip_priority_line_annotations(text: str) -> str:
+    """Remove ids and status marks so a pillar-less heading still has a title."""
+    cleaned = text
+    cleaned = re.sub(r'\s+✅\s+\d{4}-\d{2}-\d{2}', '', cleaned)
+    cleaned = re.sub(r'\bCompleted:\s*\S*', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'🔄', '', cleaned)
+    cleaned = re.sub(r'\bin[- ]progress\b', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'\[/\]', '', cleaned)
+    cleaned = re.sub(r'\s*\^(week-\d{4}-W\d{2}-p\d+)', '', cleaned)
+    cleaned = re.sub(r'\s*\^(' + GOAL_ID_PATTERN + r')', '', cleaned)
+    cleaned = re.sub(r'\s*\[(' + GOAL_ID_PATTERN + r')\]', '', cleaned)
+    cleaned = re.sub(r'\s+(' + GOAL_ID_PATTERN + r')(?![A-Za-z0-9_-])', '', cleaned)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip(' -')
+    return cleaned
+
+
+def _match_weekly_priority_heading(
+    line: str,
+) -> Optional[tuple[int, str, Optional[str]]]:
+    """Return (number, title, pillar) for a weekly-priority heading, or None."""
+    priority_id_tail = (
+        r'(?:\s+✅\s+\d{4}-\d{2}-\d{2})?(?:\s+\^(week-\d{4}-W\d{2}-p\d+))?'
+    )
+    priority_match = re.match(
+        r'(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*' + priority_id_tail,
+        line,
+    )
+    if not priority_match:
+        priority_match = re.match(
+            r'(\d+)\.\s+\*\*(.+?)\*\*,\s+\*\*(.+?)\*\*' + priority_id_tail,
+            line,
+        )
+    if priority_match:
+        return (
+            int(priority_match.group(1)),
+            priority_match.group(2).strip(),
+            priority_match.group(3).strip(),
+        )
+
+    fallback = re.match(r'^(\d+)\.\s+(.+)$', line)
+    if not fallback:
+        return None
+    title = _strip_priority_line_annotations(fallback.group(2))
+    if not title:
+        return None
+    return int(fallback.group(1)), title, None
+
+
+def _priority_metadata_lines(lines: List[str], start: int) -> List[str]:
+    """Return indented metadata bullets that belong to the heading at start."""
+    metadata: List[str] = []
+    for metadata_line in lines[start + 1:]:
+        if not re.match(r'^\s+-\s+', metadata_line):
+            break
+        metadata.append(metadata_line)
+    return metadata
+
+
 def parse_weekly_priorities(filepath: Path) -> List[Dict[str, Any]]:
     """Parse weekly priorities from Week Priorities.md"""
     if not filepath.exists():
         return []
     
-    content = filepath.read_text()
+    content = read_vault_text(filepath)
     priorities = []
     
     lines = content.split('\n')
     for i, line in enumerate(lines):
         # Match priority lines like:
         # 1. Priority Title — **Pillar** ^week-2026-W05-p1
+        # 1. Priority Title ^week-2026-W05-p1   (pillar omitted)
         # Or task-style: - [ ] **Priority Title** ^week-2026-W05-p1
-        
-        priority_match = re.match(r'(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*(?:\s+\^(week-\d{4}-W\d{2}-p\d+))?', line)
-        if priority_match:
-            priority_num = int(priority_match.group(1))
-            title = priority_match.group(2).strip()
-            pillar = priority_match.group(3).strip()
-            priority_id = priority_match.group(4) if priority_match.group(4) else None
-            
-            # Look for linked goal in following lines
-            linked_goal_id = None
-            j = i + 1
-            if j < len(lines) and 'Quarterly goal:' in lines[j]:
-                goal_match = re.search(r'\[(Q\d+-\d{4}-goal-\d+)\]', lines[j])
-                if goal_match:
-                    linked_goal_id = goal_match.group(1)
-            
-            # Check completion (look for checkmark or completion note)
-            completed = False  # For now, will enhance later
-            
-            priorities.append({
-                'priority_id': priority_id,
-                'priority_num': priority_num,
-                'title': title,
-                'pillar': pillar,
-                'linked_goal_id': linked_goal_id,
-                'completed': completed,
-                'line_number': i + 1
-            })
+        heading = _match_weekly_priority_heading(line)
+        if not heading:
+            continue
+        priority_num, title, pillar = heading
+        priority_id = extract_priority_id(line)
+        metadata = _priority_metadata_lines(lines, i)
+
+        # Heading tag (... [Q4-2026-goal-2]), caret, bare id, or a
+        # Quarterly goal: sub-bullet in any of those forms.
+        linked_goal_id = extract_linked_goal_id(line)
+        if not linked_goal_id:
+            for metadata_line in metadata:
+                tagged = extract_linked_goal_id(metadata_line)
+                if tagged:
+                    linked_goal_id = tagged
+                    break
+
+        completed = _priority_line_is_complete(line) or any(
+            _priority_line_is_complete(metadata_line) for metadata_line in metadata
+        )
+        in_progress = _priority_line_is_in_progress(line) or any(
+            _priority_line_is_in_progress(metadata_line) for metadata_line in metadata
+        )
+
+        priorities.append({
+            'priority_id': priority_id,
+            'priority_num': priority_num,
+            'title': title,
+            'pillar': pillar,
+            'linked_goal_id': linked_goal_id,
+            'completed': completed,
+            'in_progress': in_progress,
+            'line_number': i + 1
+        })
     
     return priorities
+
+def _task_ids_named_in_priority_success_criteria(priority_id: str) -> set[str]:
+    """Return exact task IDs named in one priority's success criteria."""
+    priorities_file = get_week_priorities_file()
+    if not priorities_file.exists():
+        return set()
+
+    lines = read_vault_text(priorities_file).split('\n')
+    priority_index = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if extract_priority_id(line) == priority_id
+        ),
+        None,
+    )
+    if priority_index is None:
+        return set()
+
+    priority_indent = _indent_width(lines[priority_index])
+    referenced_task_ids = set()
+    task_id_pattern = r'(?<![A-Za-z0-9_-])(task-\d{8}-\d{3,})(?![A-Za-z0-9_-])'
+
+    for line in lines[priority_index + 1:]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _indent_width(line) <= priority_indent:
+            break
+
+        success_criteria = re.match(
+            r'^-\s*Success criteria\s*:\s*(.+)$',
+            stripped,
+            re.IGNORECASE,
+        )
+        if success_criteria:
+            referenced_task_ids.update(
+                re.findall(task_id_pattern, success_criteria.group(1))
+            )
+
+    return referenced_task_ids
 
 def find_linked_tasks(priority_id: str) -> List[Dict[str, Any]]:
     """Find all tasks linked to a weekly priority"""
@@ -2549,23 +3772,28 @@ def find_linked_tasks(priority_id: str) -> List[Dict[str, Any]]:
     if not tasks_file.exists():
         return []
     
-    content = tasks_file.read_text()
+    content = read_vault_text(tasks_file)
     lines = content.split('\n')
     
+    referenced_task_ids = _task_ids_named_in_priority_success_criteria(priority_id)
     linked_tasks = []
     for i, line in enumerate(lines):
         if not (line.strip().startswith('- [ ]') or line.strip().startswith('- [x]')):
             continue
 
+        task_id = extract_task_id(line)
         linked_text = '\n'.join([line, *_task_child_lines(lines, i)])
         priority_pattern = (
             rf'(?<![A-Za-z0-9_-]){re.escape(priority_id)}(?![A-Za-z0-9_-])'
         )
-        if not re.search(priority_pattern, linked_text):
+        if (
+            not re.search(priority_pattern, linked_text)
+            and task_id not in referenced_task_ids
+        ):
             continue
 
         linked_tasks.append({
-            'task_id': extract_task_id(line),
+            'task_id': task_id,
             'title': _task_title_from_line(line).split('|', 1)[0].strip(),
             'completed': '- [x]' in line,
             'line_number': i + 1
@@ -2628,6 +3856,35 @@ def infer_goal_link(priority_title: str, priority_pillar: str,
         goal_id = goal.get('goal_id', '')
         goal_title = goal.get('title', '')
         goal_pillar = goal.get('pillar', '')
+
+        # Provisional goals were recovered from freeform text and their IDs
+        # exist nowhere on disk; never auto-link against them. They surface as
+        # confidence-none candidates so callers can offer structuring instead.
+        if goal.get('provisional'):
+            candidates.append({
+                'goal_id': goal_id,
+                'goal_title': goal_title,
+                'goal_pillar': goal_pillar,
+                'score': 0,
+                'confidence': 'none',
+                'provisional': True,
+                'reasons': ['provisional_goal_needs_structuring'],
+            })
+            continue
+
+        # A goal with no ID cannot be linked to: create_task rejects any goal
+        # absent from the available IDs, and a None ID names nothing anywhere.
+        # Surfacing it as a match would only promise a link that cannot exist.
+        if not goal_id:
+            candidates.append({
+                'goal_id': None,
+                'goal_title': goal_title,
+                'goal_pillar': goal_pillar,
+                'score': 0,
+                'confidence': 'none',
+                'reasons': ['goal_has_no_id'],
+            })
+            continue
 
         # --- Pillar match ---
         # Normalize pillar names: the goal stores display name like "deal_support",
@@ -2701,40 +3958,62 @@ def parse_tasks_file(filepath: Path) -> List[Dict[str, Any]]:
     if not filepath.exists():
         return tasks
     
-    content = filepath.read_text()
+    content = read_vault_text(filepath)
     lines = content.split('\n')
     
     current_section = None
     current_section_priority = None
     task_counter = 0
+    in_code_fence = False
+    skip_legend_section = False
+    legend_headings = frozenset({
+        'task format', 'legend', 'examples', 'example', 'task examples',
+    })
     
     for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith('```'):
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence:
+            continue
+
         # Track section headers
         if line.startswith('# ') or line.startswith('## '):
             current_section = line.lstrip('#').strip()
             current_section_priority = priority_from_section(current_section)
+            skip_legend_section = current_section.casefold() in legend_headings
+            continue
+
+        if skip_legend_section or 'task-YYYYMMDD' in line:
             continue
         
         # Parse task lines
-        if line.strip().startswith('- [ ]') or line.strip().startswith('- [x]'):
+        checkbox_match = re.match(r'^-\s*\[([ bBsSxX/])\]', line.strip())
+        if checkbox_match:
             task_counter += 1
-            completed = line.strip().startswith('- [x]')
+            checkbox_status = checkbox_match.group(1).lower()
+            completed = checkbox_status == 'x'
             
             # Extract task ID if present
             task_id = extract_task_id(line)
             
             # Extract task title (remove checkbox, completion mark, and task ID)
             title = _task_title_from_line(line)
-            
-            # Clean title - remove file path references for display
-            clean_title = re.sub(r'\s*\|\s*(?:People|Active)/[^\s]+', '', title)
-            clean_title = re.sub(r'\s+\.md\b', '', clean_title)
-            clean_title = re.sub(r'\s*\^task-\d{8}-\d{3,}\s*', '', clean_title)  # Remove task ID
+            clean_title, source_paths = split_task_title_and_source_paths(title)
+            clean_title = re.sub(r'\s*\^task-\d{8}-\d{3,}\s*', '', clean_title)
             if not clean_title.strip():
                 continue
             
             # Determine status
-            status = 'd' if completed else 'n'
+            if completed:
+                status = 'd'
+            elif checkbox_status == 'b':
+                status = 'b'
+            elif checkbox_status in ('s', '/'):
+                status = 's'
+            else:
+                status = 'n'
             
             metadata = _parse_task_metadata(_task_child_lines(lines, i), clean_title)
 
@@ -2743,6 +4022,7 @@ def parse_tasks_file(filepath: Path) -> List[Dict[str, Any]]:
                 'task_id': task_id,  # The actual ^task-YYYYMMDD-XXX ID
                 'title': clean_title,
                 'raw_title': title,
+                'source_paths': source_paths,
                 'section': current_section,
                 'completed': completed,
                 'status': status,
@@ -2760,8 +4040,9 @@ def parse_tasks_file(filepath: Path) -> List[Dict[str, Any]]:
                 'project': metadata['project'],
                 'goal': metadata['goal'],
                 'goal_tentative': metadata['goal_tentative'],
+                'next_up': metadata['next_up'],
             })
-    
+
     return tasks
 
 def get_all_tasks() -> List[Dict[str, Any]]:
@@ -2872,40 +4153,90 @@ def migrate_quarterly_goals() -> Dict[str, Any]:
             'message': 'No 01-Quarter_Goals/Quarter_Goals.md file found'
         }
     
-    content = goals_file.read_text()
+    content = read_vault_text(goals_file)
     lines = content.split('\n')
     
     # Parse existing goals
     existing_goals = parse_quarterly_goals(goals_file)
     goals_updated = 0
-    
-    # Find goals without IDs and add them
+    headings_needing_manual_fix = []
+
+    # Decide on the whole heading line, not just its last token. A heading may
+    # already carry a valid goal ID somewhere other than straight after the
+    # pillar, and a user's own anchor may sit anywhere on the line. Neither may
+    # be rewritten here: adding a second ID would orphan every existing link,
+    # and overwriting a user's anchor destroys something that may be
+    # load-bearing elsewhere in their vault.
+    heading_re = re.compile(r'(###\s+\d+\.\s+(.+?)\s+—\s+\*\*.*?\*\*)(.*)$')
+    canonical_re = re.compile(r'\^' + GOAL_ID_PATTERN)
+    any_anchor_re = re.compile(r'\^\S+')
+
     for i, line in enumerate(lines):
-        # Match goal headers without IDs
-        goal_match = re.match(r'(###\s+\d+\.\s+.+?\s+—\s+\*\*.*?\*\*)(?!\s+\^)', line)
-        if goal_match:
-            # This goal doesn't have an ID, add one
-            goal_header = goal_match.group(1)
-            
-            # Generate ID
-            quarter_match = re.search(r'quarter:\s+(.+)', content[:content.find(line)])
-            quarter = quarter_match.group(1) if quarter_match else get_quarter_info()['quarter']
-            
-            goal_id = generate_goal_id(quarter, existing_goals)
-            lines[i] = f"{goal_header} ^{goal_id}"
-            
-            # Add this goal to existing_goals so next ID is incremented
-            existing_goals.append({'goal_id': goal_id})
-            goals_updated += 1
+        heading = heading_re.match(line)
+        if not heading:
+            continue
+
+        goal_header, title, trailing = heading.group(1), heading.group(2).strip(), heading.group(3)
+
+        if canonical_re.search(line):
+            # Already has a goal ID. If it is not straight after the pillar the
+            # parser cannot read it, so name it rather than adding a second.
+            if not re.match(r'\s+\^' + GOAL_ID_PATTERN, trailing):
+                headings_needing_manual_fix.append({
+                    'line_number': i + 1,
+                    'title': title,
+                    'existing_anchor': canonical_re.search(line).group(0),
+                    'reason': (
+                        'This heading has a goal ID, but not straight after the '
+                        'bolded pillar, which is the only place Dex reads it. '
+                        'Move it there. Dex will not add a second ID, because '
+                        'that would orphan everything already linked to this one.'
+                    ),
+                })
+            continue
+
+        foreign = any_anchor_re.search(trailing)
+        if foreign:
+            headings_needing_manual_fix.append({
+                'line_number': i + 1,
+                'title': title,
+                'existing_anchor': foreign.group(0),
+                'reason': (
+                    'This heading carries an anchor that is not a quarterly goal '
+                    'ID, so Dex cannot read it as one and will not overwrite your '
+                    'anchor. Replace it with ^Qn-YYYY-goal-N, or move your anchor '
+                    'elsewhere on the page.'
+                ),
+            })
+            continue
+
+        # No ID at all: add one straight after the pillar, where the parser
+        # looks, and carry anything the user wrote after it through untouched.
+        quarter_match = re.search(r'quarter:\s+(.+)', content[:content.find(line)])
+        quarter = quarter_match.group(1) if quarter_match else get_quarter_info()['quarter']
+
+        goal_id = generate_goal_id(quarter, existing_goals)
+        lines[i] = f"{goal_header} ^{goal_id}{trailing}"
+
+        # Add this goal to existing_goals so next ID is incremented
+        existing_goals.append({'goal_id': goal_id})
+        goals_updated += 1
     
     if goals_updated > 0:
-        goals_file.write_text('\n'.join(lines))
+        write_vault_text(goals_file, '\n'.join(lines))
     
-    return {
+    result = {
         'success': True,
         'goals_updated': goals_updated,
         'message': f"Added IDs to {goals_updated} quarterly goals"
     }
+    if headings_needing_manual_fix:
+        result['headings_needing_manual_fix'] = headings_needing_manual_fix
+        result['message'] += (
+            f"; {len(headings_needing_manual_fix)} heading(s) end with an anchor "
+            "that is not a goal ID and were left untouched"
+        )
+    return result
 
 def migrate_weekly_priorities() -> Dict[str, Any]:
     """Add IDs to existing weekly priorities that don't have them"""
@@ -2917,7 +4248,7 @@ def migrate_weekly_priorities() -> Dict[str, Any]:
             'message': 'No Week Priorities file found'
         }
     
-    content = priorities_file.read_text()
+    content = read_vault_text(priorities_file)
     lines = content.split('\n')
     
     # Determine week date
@@ -2948,7 +4279,7 @@ def migrate_weekly_priorities() -> Dict[str, Any]:
             priorities_updated += 1
     
     if priorities_updated > 0:
-        priorities_file.write_text('\n'.join(lines))
+        write_vault_text(priorities_file, '\n'.join(lines))
     
     return {
         'success': True,
@@ -3023,6 +4354,45 @@ def classify_all_tasks_effort(tasks: List[Dict]) -> List[Dict]:
 # WEEK PROGRESS TRACKING
 # ============================================================================
 
+def _completion_date_from_line(line: str) -> Optional[date]:
+    """Return the calendar date from a ✅ stamp, or None when none was written."""
+    match = re.search(r'✅\s*(\d{4}-\d{2}-\d{2})', line)
+    if not match:
+        return None
+    try:
+        return date.fromisoformat(match.group(1))
+    except ValueError:
+        return None
+
+
+def _count_tasks_completed_in_week(week_start: date, week_end: date) -> int:
+    """Count canonical backlog tasks whose written completion date is this week.
+
+    Completed rows without a stamp are not invented as this week's work.
+    Legend examples inside fenced blocks are ignored by the same fence skip
+    used when reading the task list.
+    """
+    path = get_tasks_file()
+    if not path.exists():
+        return 0
+
+    count = 0
+    in_code_fence = False
+    for line in read_vault_text(path).split('\n'):
+        stripped = line.strip()
+        if stripped.startswith('```'):
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence:
+            continue
+        if not re.match(r'^-\s*\[[xX]\]', stripped):
+            continue
+        completed_on = _completion_date_from_line(line)
+        if completed_on and week_start <= completed_on <= week_end:
+            count += 1
+    return count
+
+
 def get_week_progress_data() -> Dict[str, Any]:
     """Get comprehensive progress data for the current week"""
     today = _tz_today()
@@ -3043,6 +4413,7 @@ def get_week_progress_data() -> Dict[str, Any]:
             'priority_id': priority.get('priority_id'),
             'title': priority.get('title'),
             'pillar': priority.get('pillar'),
+            'linked_goal_id': priority.get('linked_goal_id'),
             'status': 'not_started',
             'tasks_done': 0,
             'tasks_total': 0,
@@ -3060,6 +4431,15 @@ def get_week_progress_data() -> Dict[str, Any]:
                     priority_data['status'] = 'complete'
                 elif priority_data['tasks_done'] > 0:
                     priority_data['status'] = 'in_progress'
+
+        # A written in-progress mark counts even when no tasks are linked.
+        if priority.get('in_progress') and priority_data['status'] == 'not_started':
+            priority_data['status'] = 'in_progress'
+
+        # A written completion mark wins even when no tasks are linked,
+        # so complete_weekly_priority cannot leave the week looking stuck.
+        if priority.get('completed'):
+            priority_data['status'] = 'complete'
         
         # Add warnings for priorities with no activity
         if priority_data['status'] == 'not_started' and days_elapsed >= 2:
@@ -3072,14 +4452,7 @@ def get_week_progress_data() -> Dict[str, Any]:
     in_progress_priorities = sum(1 for p in priorities_detail if p['status'] == 'in_progress')
     not_started_priorities = sum(1 for p in priorities_detail if p['status'] == 'not_started')
     
-    # Get tasks completed this week
-    all_tasks = get_all_tasks()
-    tasks_completed_this_week = 0
-    for task in all_tasks:
-        if task.get('completed'):
-            # Check if completed this week by looking at the task line for timestamp
-            # This is a simplified check - would need completion timestamps
-            tasks_completed_this_week += 1  # Placeholder
+    tasks_completed_this_week = _count_tasks_completed_in_week(week_start, week_end)
     
     return {
         'date': today.isoformat(),
@@ -3122,7 +4495,7 @@ def find_project_for_meeting(attendees: List[str], meeting_title: str) -> Option
             continue
             
         try:
-            content = project_file.read_text()
+            content = read_vault_text(project_file)
             content_lower = content.lower()
             
             score = 0
@@ -3151,42 +4524,139 @@ def find_project_for_meeting(attendees: List[str], meeting_title: str) -> Option
     
     return best_match if best_score > 0 else None
 
+def _folded_company_text(value: str) -> str:
+    """Return a stable comparison key for a company or attendee name."""
+    return unicodedata.normalize(
+        'NFC',
+        re.sub(r'[\s_]+', ' ', value).strip(),
+    ).casefold()
+
+
+def _attendee_email_domain(attendee: str) -> Optional[str]:
+    """Return the host from an attendee email, if one is present."""
+    if '@' not in attendee:
+        return None
+    host = attendee.rsplit('@', 1)[1].strip().strip('>')
+    if not host:
+        return None
+    token = host.split(None, 1)[0].rstrip('.,;')
+    return token or None
+
+
+def _company_match_record(
+    company_file: Path,
+    name: str,
+    domains: List[str],
+) -> Dict[str, Any]:
+    return {
+        'path': str(company_file.relative_to(BASE_DIR)),
+        'name': name,
+        'domains': domains,
+    }
+
+
 def find_company_for_attendees(attendees: List[str], domains: List[str] = None) -> Optional[Dict[str, Any]]:
-    """Find a company page based on attendees or email domains"""
+    """Find a company page from attendee email domains or structured names.
+
+    Pins only from structured company fields: frontmatter or legacy table/inline
+    domains, plus the page name. A mention in notes is not a match.
+    """
     if not COMPANIES_DIR.exists():
         return None
-    
-    search_terms = []
-    for attendee in attendees:
-        search_terms.append(attendee.lower())
-        # Extract potential company name from email
-        if '@' in attendee:
-            domain = attendee.split('@')[1].split('.')[0]
-            search_terms.append(domain)
-    
+
+    lookup_domains: List[str] = []
+    lookup_names: List[str] = []
+    for attendee in attendees or []:
+        email_domain = _attendee_email_domain(attendee)
+        if email_domain:
+            if is_freemail(email_domain):
+                continue
+            lookup_domains.append(email_domain)
+            derived = company_name_from_domain(email_domain)
+            if derived:
+                lookup_names.append(derived)
+        else:
+            stripped = attendee.strip()
+            if stripped:
+                lookup_names.append(stripped)
+
     if domains:
-        search_terms.extend([d.lower() for d in domains])
-    
+        lookup_domains.extend(
+            domain for domain in domains
+            if domain and not is_freemail(domain)
+        )
+
+    target_domains = {
+        registrable_domain(domain)
+        for domain in lookup_domains
+        if registrable_domain(domain)
+    }
+    target_names = {
+        _folded_company_text(name)
+        for name in lookup_names
+        if _folded_company_text(name)
+    }
+    if not target_domains and not target_names:
+        return None
+
+    name_match = None
     for company_file in COMPANIES_DIR.glob('*.md'):
         try:
-            content = company_file.read_text()
-            content_lower = content.lower()
-            company_name = company_file.stem.lower().replace('_', ' ')
-            
-            for term in search_terms:
-                if term in company_name or term in content_lower:
-                    # Extract company domains
-                    company_domains = get_company_domains(company_file)
-                    
-                    return {
-                        'path': str(company_file.relative_to(BASE_DIR)),
-                        'name': company_file.stem.replace('_', ' '),
-                        'domains': company_domains
-                    }
+            company_name, company_domains = _structured_company_fields(company_file)
+            structured_domains = {
+                registrable_domain(domain)
+                for domain in company_domains
+                if registrable_domain(domain)
+            }
+            if target_domains & structured_domains:
+                return _company_match_record(
+                    company_file,
+                    company_name,
+                    company_domains,
+                )
+            if (
+                name_match is None
+                and _folded_company_text(company_name) in target_names
+            ):
+                name_match = _company_match_record(
+                    company_file,
+                    company_name,
+                    company_domains,
+                )
         except Exception:
             continue
-    
-    return None
+
+    return name_match
+
+
+_ATTENDEE_EMAIL_RE = re.compile(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}')
+
+
+def _normalized_person_label(value: str) -> str:
+    without_angle_email = re.sub(r'<[^>]+>', ' ', value or '')
+    return re.sub(r'[\s_]+', ' ', without_angle_email).strip().casefold()
+
+
+def _attendee_identity_keys(value: str) -> set[str]:
+    keys: set[str] = set()
+    label = _normalized_person_label(value)
+    if label:
+        keys.add(label)
+    for email in _ATTENDEE_EMAIL_RE.findall(value or ''):
+        keys.add(email.casefold())
+    return keys
+
+
+def attendees_refer_to_same_person(left: str, right: str) -> bool:
+    """Exact identity only: same normalized name or same email.
+
+    A two-way substring used to treat Chris as Chris Kimball. No match is
+    better than the wrong person.
+    """
+    left_keys = _attendee_identity_keys(left)
+    right_keys = _attendee_identity_keys(right)
+    return bool(left_keys and right_keys and left_keys & right_keys)
+
 
 def get_meeting_context_data(meeting_title: str = None, attendees: List[str] = None) -> Dict[str, Any]:
     """Get comprehensive context for a meeting based on attendees and title"""
@@ -3208,10 +4678,12 @@ def get_meeting_context_data(meeting_title: str = None, attendees: List[str] = N
     cache = load_meeting_cache()
     if cache:
         for attendee in attendees:
-            attendee_lower = attendee.lower()
             for m in cache.get('meetings', []):
-                cached_attendees = [a.lower() for a in (m.get('attendees') or [])]
-                if any(attendee_lower in a or a in attendee_lower for a in cached_attendees):
+                cached_attendees = m.get('attendees') or []
+                if any(
+                    attendees_refer_to_same_person(attendee, cached)
+                    for cached in cached_attendees
+                ):
                     result['recent_meetings'].append({
                         'date': m.get('date'),
                         'title': m.get('title'),
@@ -3239,36 +4711,74 @@ def get_meeting_context_data(meeting_title: str = None, attendees: List[str] = N
     result['related_company'] = find_company_for_attendees(attendees)
     
     # Get attendee details from People directory
+    attendee_pages: Dict[str, List[Path]] = {}
     for attendee in attendees:
-        attendee_normalized = attendee.lower().replace(' ', '_')
-        
+        attendee_keys = _attendee_identity_keys(attendee)
+
         # Check both Internal and External directories
         for subdir in ['External', 'Internal']:
             people_subdir = get_people_dir() / subdir
             if not people_subdir.exists():
                 continue
-            
+
             for person_file in people_subdir.glob('*.md'):
-                if attendee_normalized in person_file.stem.lower():
+                if attendee_keys & _attendee_identity_keys(person_file.stem):
                     person_data = parse_person_page(person_file)
                     result['attendee_details'].append(person_data)
+                    attendee_pages.setdefault(attendee, []).append(person_file)
                     break
-    
+
     # Find outstanding tasks related to attendees
+    seen_outstanding_tasks = set()
+
+    def add_outstanding_task(title: str, attendee: str) -> None:
+        clean_title = title.strip()
+        placeholder = clean_title.casefold()
+        if (
+            not clean_title
+            or placeholder in {
+                '{{action item}}',
+                '[action item]',
+                '(none yet)',
+                'none yet',
+            }
+            or ('{{' in clean_title and '}}' in clean_title)
+        ):
+            return
+        task_key = (attendee.casefold(), clean_title.casefold())
+        if task_key in seen_outstanding_tasks:
+            return
+        seen_outstanding_tasks.add(task_key)
+        result['outstanding_tasks'].append({
+            'title': clean_title,
+            'related_to': attendee,
+        })
+
     tasks_file = get_tasks_file()
     if tasks_file.exists():
-        content = tasks_file.read_text()
+        content = read_vault_text(tasks_file)
         for attendee in attendees:
-            attendee_lower = attendee.lower()
+            attendee_key = re.sub(r'[\s_]+', ' ', attendee).strip().casefold()
             for line in content.split('\n'):
-                if '- [ ]' in line and attendee_lower in line.lower():
-                    # Extract task title
-                    title_match = re.match(r'-\s*\[ \]\s*\*?\*?(.+?)\*?\*?(?:\s*\^|\s*$)', line.strip())
-                    if title_match:
-                        result['outstanding_tasks'].append({
-                            'title': title_match.group(1).strip(),
-                            'related_to': attendee
-                        })
+                line_key = re.sub(r'[\s_]+', ' ', line).casefold()
+                attendee_pattern = rf'(?<!\w){re.escape(attendee_key)}(?!\w)'
+                if (
+                    re.match(r'^\s*-\s*\[ \]\s+', line)
+                    and re.search(attendee_pattern, line_key)
+                ):
+                    add_outstanding_task(_task_title_from_line(line), attendee)
+
+    # Person pages also hold legitimate open items that may not yet be in the
+    # canonical backlog. Meeting prep must not drop that attendee context.
+    for attendee, person_files in attendee_pages.items():
+        for person_file in person_files:
+            try:
+                person_content = read_vault_text(person_file)
+            except OSError:
+                continue
+            for line in person_content.splitlines():
+                if re.match(r'^\s*-\s*\[ \]\s+', line):
+                    add_outstanding_task(_task_title_from_line(line), attendee)
     
     # --- QMD: Surface thematically related past discussions ---
     result['semantic_context'] = []
@@ -3278,7 +4788,7 @@ def get_meeting_context_data(meeting_title: str = None, attendees: List[str] = N
                 query=meeting_title,
                 limit=5,
                 min_score=0.3,
-                fallback_glob="00-Inbox/Meetings/**/*.md"
+                fallback_glob=list(_MEETING_NOTE_GLOBS)
             )
             for r in sem_results:
                 filepath = r.get('filepath', '')
@@ -3318,33 +4828,345 @@ def get_meeting_context_data(meeting_title: str = None, attendees: List[str] = N
 # ============================================================================
 
 COMMITMENT_PATTERNS = [
-    r"i['']ll\s+(?:get back to|send|share|follow up|email|schedule|prepare|review|draft)\s+(.+?)(?:\s+by\s+(\w+))?",
-    r"will\s+(?:send|share|follow up|provide|deliver|complete)\s+(.+?)(?:\s+by\s+(\w+))?",
-    r"owe\s+(?:you|them|him|her)\s+(.+)",
-    r"need to\s+(?:send|share|get back|follow up)\s+(.+?)(?:\s+by\s+(\w+))?",
-    r"action\s*item[s]?:\s*(.+)",
-    r"follow.?up:\s*(.+)",
+    r"i['']ll\s+(?:get back to|send|share|follow up|email|schedule|prepare|review|draft)\s+([^\n.!?]+)",
+    r"will\s+(?:send|share|follow up|provide|deliver|complete)\s+([^\n.!?]+)",
+    r"owe\s+(?:you|them|him|her)\s+([^\n.!?]+)",
+    r"need to\s+(?:send|share|get back|follow up)\s+([^\n.!?]+)",
+    r"action\s*item[s]?:\s*([^\n]+)",
+    r"follow.?up:\s*([^\n]+)",
 ]
 
+_HEADING_RE = re.compile(r'^(#{1,6})\s+(.+?)\s*$')
+_ACTION_ITEMS_TITLE_RE = re.compile(r'^action\s+items$', re.IGNORECASE)
+_FOR_ME_TITLE_RE = re.compile(r'^for\s+me$', re.IGNORECASE)
+_FOR_OTHERS_TITLE_RE = re.compile(r'^for\s+others$', re.IGNORECASE)
+_TRANSCRIPT_TITLE_RE = re.compile(
+    r'^(?:(?:raw|full)\s+)?transcript$|^verbatim$',
+    re.IGNORECASE,
+)
+_OPEN_CHECKBOX_RE = re.compile(r'^[-*]\s+\[\s*\]\s+(.*)$')
+_ANY_CHECKBOX_RE = re.compile(r'^[-*]\s+\[([^\]]*)\]\s+(.*)$')
+_QUOTE_LINE_RE = re.compile(r'^(?:[-*]\s+)?>')
+_AT_PERSON_RE = re.compile(r'^@\[?([^\]:]+)\]?:\s*(.*)$')
+_TASK_ANCHOR_IN_TEXT_RE = re.compile(r'\s*\^task-[A-Za-z0-9-]+\b')
+_WIKILINK_RE = re.compile(r'\[\[([^\]|#/]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]')
+_BY_SUFFIX_RE = re.compile(r'\s+-\s+by\s+(\w+)\s*$', re.IGNORECASE)
+_BY_WORD_RE = re.compile(r'\s+by\s+(\w+)\s*$', re.IGNORECASE)
+_DONE_STAMP_RE = re.compile(r'✅\s*\d{4}-\d{2}-\d{2}')
+_CLOSED_CHECKBOX_MARKS = frozenset({'x', 'X', '-', '~'})
+_THIS_WEEK_DUE_WORDS = frozenset({
+    'tomorrow', 'this week', 'friday', 'thursday', 'wednesday', 'tuesday', 'monday',
+})
+_FALLBACK_MIN_WORDS = 4
+
+
+def _usable_commitment_text(text: str) -> bool:
+    """Reject single-character and punctuation-only commitment captures."""
+    cleaned = re.sub(r'\s+', ' ', (text or '').strip())
+    if len(cleaned) < 3:
+        return False
+    letters = re.sub(r'[^A-Za-z0-9]+', '', cleaned)
+    return len(letters) >= 3
+
+
+def _commitment_word_count(text: str) -> int:
+    return len((text or '').split())
+
+
+def _is_quote_line(line: str) -> bool:
+    return bool(_QUOTE_LINE_RE.match(line.strip()))
+
+
+def _heading_parts(line: str) -> Optional[tuple]:
+    match = _HEADING_RE.match(line.rstrip())
+    if not match:
+        return None
+    return (len(match.group(1)), match.group(2).strip().rstrip(':').strip())
+
+
+def _iter_markdown_headings(lines: List[str]) -> List[tuple]:
+    """Return (index, level, title) for headings outside fenced code."""
+    headings = []
+    in_fence = False
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith('```'):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        heading = _heading_parts(line)
+        if heading:
+            headings.append((index, heading[0], heading[1]))
+    return headings
+
+
+def _section_body(lines: List[str], title_re: re.Pattern, *, max_level: int = 6) -> Optional[str]:
+    """Return the body of the first matching heading, or None if absent."""
+    headings = _iter_markdown_headings(lines)
+    for offset, (index, level, title) in enumerate(headings):
+        if level > max_level or not title_re.match(title):
+            continue
+        end = len(lines)
+        for later_index, later_level, _later_title in headings[offset + 1:]:
+            if later_level <= level:
+                end = later_index
+                break
+        return '\n'.join(lines[index + 1:end])
+    return None
+
+
+def _quote_evidence(line: str) -> str:
+    text = line.strip()
+    text = re.sub(r'^[-*]\s+>\s*', '', text)
+    text = re.sub(r'^>\s*', '', text)
+    return text[:200]
+
+
+def _clean_action_item_text(raw: str) -> tuple:
+    """Strip checkbox leftovers, task anchors, wikilinks, and a trailing - by date."""
+    text = (raw or '').strip()
+    text = _TASK_ANCHOR_IN_TEXT_RE.sub('', text)
+    text = _WIKILINK_RE.sub(r'\1', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    due_date = None
+    due_match = _BY_SUFFIX_RE.search(text) or _BY_WORD_RE.search(text)
+    if due_match:
+        due_date = due_match.group(1)
+        text = text[:due_match.start()].strip()
+    return text, due_date
+
+
+def _normalize_commitment_key(text: str) -> str:
+    value = (text or '').casefold()
+    value = _BY_SUFFIX_RE.sub('', value)
+    value = _BY_WORD_RE.sub('', value)
+    value = re.sub(r'[^\w\s]', '', value, flags=re.UNICODE)
+    return re.sub(r'\s+', ' ', value).strip()
+
+
+def _fallback_scan_text(text: str) -> str:
+    """Drop transcript sections, quote lines, and fenced code before the old scan."""
+    lines = text.splitlines()
+    kept: List[str] = []
+    in_fence = False
+    skip_until_level = None
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('```'):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        heading = _heading_parts(line)
+        if heading:
+            level, title = heading
+            if skip_until_level is not None and level <= skip_until_level:
+                skip_until_level = None
+            if skip_until_level is None and _TRANSCRIPT_TITLE_RE.match(title):
+                skip_until_level = level
+                continue
+        if skip_until_level is not None:
+            continue
+        if _is_quote_line(line):
+            continue
+        kept.append(line)
+    return '\n'.join(kept)
+
+
+def extract_action_items(text: str, source: str = '', date_context: str = '') -> List[Dict[str, Any]]:
+    """Parse open checkbox items from an Action Items section.
+
+    Returns an empty list when the heading is missing; callers should then
+    decide whether to fall back to prose extraction.
+    """
+    lines = text.splitlines()
+    body = _section_body(lines, _ACTION_ITEMS_TITLE_RE, max_level=3)
+    if body is None:
+        return []
+
+    items: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, Any]] = None
+    bucket = 'me'
+
+    def flush() -> None:
+        nonlocal current
+        if current:
+            items.append(current)
+        current = None
+
+    for line in body.splitlines():
+        heading = _heading_parts(line)
+        if heading:
+            flush()
+            _level, title = heading
+            if _FOR_ME_TITLE_RE.match(title):
+                bucket = 'me'
+            elif _FOR_OTHERS_TITLE_RE.match(title):
+                bucket = 'others'
+            continue
+
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        indented = bool(re.match(r'^[ \t]', line))
+        if indented or _is_quote_line(line):
+            if current is not None and not current.get('evidence'):
+                current['evidence'] = _quote_evidence(line)
+            continue
+
+        checkbox = _ANY_CHECKBOX_RE.match(stripped)
+        if not checkbox:
+            continue
+
+        flush()
+        mark = checkbox.group(1)
+        raw_text = checkbox.group(2).strip()
+        if mark.strip() in _CLOSED_CHECKBOX_MARKS:
+            continue
+        if not _OPEN_CHECKBOX_RE.match(stripped):
+            continue
+        if _DONE_STAMP_RE.search(raw_text):
+            continue
+
+        commitment, due_date = _clean_action_item_text(raw_text)
+        if not _usable_commitment_text(commitment):
+            continue
+
+        to_person = None
+        at_match = _AT_PERSON_RE.match(commitment)
+        if at_match:
+            to_person = at_match.group(1).strip()
+            commitment = at_match.group(2).strip()
+            if not _usable_commitment_text(commitment):
+                continue
+
+        waiting = bucket == 'others' or to_person is not None
+        current = {
+            'commitment': commitment,
+            'due_date': due_date,
+            'source': source,
+            'date_context': date_context,
+            'confidence': 'action_item',
+        }
+        if waiting:
+            current['to_person'] = to_person
+            current['waiting_on_others'] = True
+        else:
+            current['owner'] = 'me'
+
+    flush()
+    return items
+
+
 def extract_commitments_from_text(text: str, source: str = '', date_context: str = '') -> List[Dict[str, Any]]:
-    """Extract commitment patterns from text"""
+    """Extract commitment patterns from prose. Used as a fallback only."""
     commitments = []
-    text_lower = text.lower()
-    
+
     for pattern in COMMITMENT_PATTERNS:
-        matches = re.finditer(pattern, text_lower)
+        matches = re.finditer(pattern, text, re.IGNORECASE)
         for match in matches:
             commitment_text = match.group(1).strip() if match.lastindex >= 1 else match.group(0)
-            due_date = match.group(2) if match.lastindex >= 2 else None
-            
+            due_date = None
+            due_match = re.search(r'\s+by\s+(\w+)\s*$', commitment_text, re.IGNORECASE)
+            if due_match:
+                due_date = due_match.group(1)
+                commitment_text = commitment_text[:due_match.start()].strip()
+            if not _usable_commitment_text(commitment_text):
+                continue
+
             commitments.append({
                 'commitment': commitment_text,
                 'due_date': due_date,
                 'source': source,
-                'date_context': date_context
+                'date_context': date_context,
+                'confidence': 'inferred',
+                'owner': 'me',
             })
-    
+
     return commitments
+
+
+def _meeting_note_sort_key(source: str, meeting_date_str: str) -> tuple:
+    return (meeting_date_str or '9999-99-99', source)
+
+
+def _dedupe_commitments(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep the earliest copy of each normalised title; later sources go in also_in."""
+    seen: Dict[tuple, int] = {}
+    out: List[Dict[str, Any]] = []
+    for item in items:
+        title_key = _normalize_commitment_key(item.get('commitment', ''))
+        if not title_key:
+            continue
+        if item.get('waiting_on_others'):
+            key = ('waiting', title_key, (item.get('to_person') or '').casefold())
+        else:
+            key = ('me', title_key)
+        existing_index = seen.get(key)
+        if existing_index is not None:
+            existing = out[existing_index]
+            later_source = item.get('source')
+            if later_source and later_source != existing.get('source'):
+                also_in = existing.setdefault('also_in', [])
+                if later_source not in also_in:
+                    also_in.append(later_source)
+            continue
+        seen[key] = len(out)
+        out.append(dict(item))
+    return out
+
+
+def _task_title_keys() -> set:
+    """Normalised titles from Tasks.md for already_task marking. Empty on failure."""
+    try:
+        tasks_file = get_tasks_file()
+        if not tasks_file or not Path(tasks_file).exists():
+            return set()
+        keys = set()
+        for task in parse_tasks_file(tasks_file):
+            key = _normalize_commitment_key(task.get('title') or '')
+            if key:
+                keys.add(key)
+        return keys
+    except Exception:
+        return set()
+
+
+def _append_due_bucket(item: Dict[str, Any], today: date, result: Dict[str, Any]) -> None:
+    due = item.get('due_date')
+    if due:
+        due_lower = str(due).lower()
+        if due_lower in ['today', today.strftime('%A').lower()]:
+            result['commitments_due_today'].append(item)
+        elif due_lower in _THIS_WEEK_DUE_WORDS:
+            result['commitments_due_this_week'].append(item)
+        else:
+            result['commitments_no_date'].append(item)
+    else:
+        result['commitments_no_date'].append(item)
+
+
+def _extract_meeting_commitments(
+    content: str, source: str, date_context: str
+) -> List[Dict[str, Any]]:
+    """Structured Action Items first; prose fallback only when that section is missing."""
+    if _section_body(content.splitlines(), _ACTION_ITEMS_TITLE_RE, max_level=3) is not None:
+        return extract_action_items(content, source=source, date_context=date_context)
+
+    fallback_items = extract_commitments_from_text(
+        _fallback_scan_text(content),
+        source=source,
+        date_context=date_context,
+    )
+    usable = []
+    for item in fallback_items:
+        if _commitment_word_count(item.get('commitment', '')) < _FALLBACK_MIN_WORDS:
+            continue
+        usable.append(item)
+    return usable
+
 
 def get_commitments_due_data(date_range: str = 'today') -> Dict[str, Any]:
     """Scan meeting notes and person pages for commitments due"""
@@ -3354,50 +5176,54 @@ def get_commitments_due_data(date_range: str = 'today') -> Dict[str, Any]:
         'commitments_due_today': [],
         'commitments_due_this_week': [],
         'commitments_no_date': [],
+        'owed_overdue': [],
+        'waiting_stale': [],
+        'ambiguous_action_dates': [],
+        'waiting_on_others': [],
         'sources_scanned': []
     }
     
-    # Scan recent meeting notes
+    # Scan recent meeting notes, including dated subfolders of the live inbox.
+    # Archives stay out: this is "due now", not a historical sweep.
     meetings_dir = get_meetings_dir()
-    if meetings_dir.exists():
-        # Look at meetings from last 14 days
-        for meeting_file in meetings_dir.glob('*.md'):
+    meeting_notes = []
+    for meeting_file in _iter_meeting_note_files(meetings_dir):
+        try:
             try:
-                # Extract date from filename (assuming YYYY-MM-DD prefix)
-                filename = meeting_file.stem
-                date_match = re.match(r'(\d{4}-\d{2}-\d{2})', filename)
-                if date_match:
-                    meeting_date_str = date_match.group(1)
-                    meeting_date = datetime.strptime(meeting_date_str, '%Y-%m-%d').date()
-                    
-                    # Only look at recent meetings
-                    if (today - meeting_date).days > 14:
-                        continue
-                
-                content = meeting_file.read_text()
-                commitments = extract_commitments_from_text(
-                    content, 
-                    source=str(meeting_file.relative_to(BASE_DIR)),
-                    date_context=meeting_date_str if date_match else ''
+                source = str(meeting_file.relative_to(BASE_DIR))
+            except ValueError:
+                source = meeting_file.name
+            date_match = re.search(r'(\d{4}-\d{2}-\d{2})', source) or re.search(
+                r'(\d{4}-\d{2}-\d{2})', meeting_file.stem
+            )
+            meeting_date_str = ''
+            if date_match:
+                meeting_date_str = date_match.group(1)
+                meeting_date = datetime.strptime(meeting_date_str, '%Y-%m-%d').date()
+                if (today - meeting_date).days > 14:
+                    continue
+            meeting_notes.append((meeting_file, source, meeting_date_str))
+        except Exception as e:
+            logger.error(f"Error scanning {meeting_file}: {e}")
+            continue
+
+    meeting_notes.sort(key=lambda row: _meeting_note_sort_key(row[1], row[2]))
+
+    collected: List[Dict[str, Any]] = []
+    for meeting_file, source, meeting_date_str in meeting_notes:
+        try:
+            content = read_vault_text(meeting_file)
+            collected.extend(
+                _extract_meeting_commitments(
+                    content,
+                    source=source,
+                    date_context=meeting_date_str,
                 )
-                
-                for c in commitments:
-                    if c['due_date']:
-                        due_lower = c['due_date'].lower()
-                        if due_lower in ['today', today.strftime('%A').lower()]:
-                            result['commitments_due_today'].append(c)
-                        elif due_lower in ['tomorrow', 'this week', 'friday', 'thursday', 'wednesday', 'tuesday', 'monday']:
-                            result['commitments_due_this_week'].append(c)
-                        else:
-                            result['commitments_no_date'].append(c)
-                    else:
-                        result['commitments_no_date'].append(c)
-                
-                result['sources_scanned'].append(str(meeting_file.name))
-                
-            except Exception as e:
-                logger.error(f"Error scanning {meeting_file}: {e}")
-                continue
+            )
+            result['sources_scanned'].append(source)
+        except Exception as e:
+            logger.error(f"Error scanning {meeting_file}: {e}")
+            continue
     
     # Scan person pages for "owe" or "follow up" mentions
     for subdir in ['External', 'Internal']:
@@ -3407,7 +5233,46 @@ def get_commitments_due_data(date_range: str = 'today') -> Dict[str, Any]:
         
         for person_file in people_subdir.glob('*.md'):
             try:
-                content = person_file.read_text()
+                person = parse_person_page(person_file)
+                person_name = person.get('name') or person_file.stem.replace('_', ' ')
+                source = f"Person: {person_name}"
+                if is_owed_overdue(person, today=today):
+                    result['owed_overdue'].append({
+                        'commitment': f"Something owed to {person_name}",
+                        'due_date': person.get(I_OWE_DATE_FIELD),
+                        'source': source,
+                        'to_person': person_name,
+                        'date_kind': 'owed',
+                    })
+                elif owed_status(person, today=today) == 'owed_due':
+                    due = person.get(I_OWE_DATE_FIELD)
+                    if due == today.isoformat():
+                        result['commitments_due_today'].append({
+                            'commitment': f"Something owed to {person_name}",
+                            'due_date': due,
+                            'source': source,
+                            'to_person': person_name,
+                            'date_kind': 'owed',
+                        })
+                if is_waiting_stale(person, today=today):
+                    result['waiting_stale'].append({
+                        'commitment': f"Waiting on {person_name}",
+                        'due_date': person.get(WAITING_ON_DATE_FIELD),
+                        'source': source,
+                        'to_person': person_name,
+                        'date_kind': 'waiting',
+                    })
+                leftover = person.get('next_action_date')
+                if leftover and not person.get(I_OWE_DATE_FIELD) and not person.get(WAITING_ON_DATE_FIELD):
+                    result['ambiguous_action_dates'].append({
+                        'commitment': f"Follow-up with {person_name} has one undirected date",
+                        'due_date': leftover,
+                        'source': source,
+                        'to_person': person_name,
+                        'date_kind': 'ambiguous',
+                    })
+
+                content = read_vault_text(person_file)
                 
                 # Look for "Open Items" or "Action Items" sections
                 open_items_match = re.search(r'(?:## Open Items|## Action Items|## Follow-?ups?)\n(.*?)(?:\n##|\Z)', content, re.DOTALL)
@@ -3417,15 +5282,29 @@ def get_commitments_due_data(date_range: str = 'today') -> Dict[str, Any]:
                     for line in section_content.split('\n'):
                         if '- [ ]' in line:
                             item_text = re.sub(r'-\s*\[\s*\]\s*', '', line).strip()
-                            result['commitments_no_date'].append({
+                            if not _usable_commitment_text(item_text):
+                                continue
+                            collected.append({
                                 'commitment': item_text,
                                 'due_date': None,
-                                'source': f"Person: {person_file.stem.replace('_', ' ')}",
-                                'to_person': person_file.stem.replace('_', ' ')
+                                'source': source,
+                                'to_person': person_name,
+                                'confidence': 'action_item',
+                                'owner': 'me',
                             })
             except Exception:
                 continue
-    
+
+    task_keys = _task_title_keys()
+    for item in _dedupe_commitments(collected):
+        title_key = _normalize_commitment_key(item.get('commitment', ''))
+        if title_key and title_key in task_keys:
+            item['already_task'] = True
+        if item.pop('waiting_on_others', False):
+            result['waiting_on_others'].append(item)
+        else:
+            _append_due_bucket(item, today, result)
+
     return result
 
 
@@ -3725,7 +5604,7 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="list_tasks",
-            description="List tasks with optional filters (pillar, priority, status, source)",
+            description="List tasks with optional filters (pillar, priority, status, source, goal, project, weekly_priority)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -3733,6 +5612,9 @@ async def handle_list_tools() -> list[types.Tool]:
                     "priority": {"type": "string", "description": "Filter by priority (P0, P1, P2, P3)"},
                     "status": {"type": "string", "description": "Filter by status (n, s, b, d)"},
                     "source": {"type": "string", "description": "Filter by source (tasks, week_priorities)"},
+                    "goal": {"type": "string", "description": "Filter by quarterly goal ID (e.g., Q3-2026-goal-2). Special values: 'none' = tasks with no goal link, 'tentative' = tasks whose goal link is still tentative (?)"},
+                    "project": {"type": "string", "description": f"Filter by vault-relative project path (e.g., {PROJECTS_DIR.name}/Foo.md; trailing .md optional)"},
+                    "weekly_priority": {"type": "string", "description": "Filter by linked weekly priority ID (e.g., week-2026-W05-p1)"},
                     "include_done": {"type": "boolean", "description": "Include completed tasks", "default": False}
                 }
             }
@@ -3747,16 +5629,19 @@ async def handle_list_tools() -> list[types.Tool]:
                     "pillar": {"type": "string", "enum": pillar_inputs, "description": f"Strategic pillar ID or unique display name ({pillar_description})"},
                     "priority": {"type": "string", "enum": ["P0", "P1", "P2", "P3"], "default": "P2"},
                     "context": {"type": "string", "description": "Additional context or sub-tasks"},
-                    "section": {"type": "string", "description": "Which section in 03-Tasks/Tasks.md to add to", "default": "Next Week"},
+                    "section": {"type": "string", "description": f"Which section in {TASKS_FILE.parent.name}/{TASKS_FILE.name} to add to. When omitted, the task lands under the existing section matching its priority (e.g. P1 - Important), falling back to 'Next Week'."},
                     "weekly_priority_id": {"type": "string", "description": "Link to weekly priority (e.g., 'week-2026-W05-p1') - task contributes to this priority"},
                     "due": {"type": "string", "description": "Optional due date in YYYY-MM-DD format"},
                     "project": {"type": "string", "description": f"Optional existing vault-relative project path under {PROJECTS_DIR.name}/"},
                     "goal": {"type": "string", "description": "Optional quarterly goal ID (e.g., Q3-2026-goal-2)"},
+                    "next_up": {"type": "integer", "minimum": 1, "description": "Optional 'take this first' order within the task's goal (or pillar for goal-less work); 1 = first"},
                     "on_duplicate": {"type": "string", "enum": ["fail", "force"], "default": "fail", "description": "Fail on similar tasks, or force creation past only the similarity check"},
                     "account": {"type": "string", "description": "Account page path, company name, URL, or domain to resolve and link"},
                     "people": {"type": "array", "items": {"type": "string"}, "description": "Person page paths or names to resolve and link"},
                     "source": {"type": "string", "description": "Vault-relative source file path to link"},
-                    "stamp_source_line": {"type": "string", "description": "Exact source checkbox line text to stamp with the created task ID"}
+                    "stamp_source_line": {"type": "string", "description": "Exact source checkbox line text to stamp with the created task ID"},
+                    "external_service": {"type": "string", "description": "Connected task service when accepting an inbound external task; provide with external_id so creation and mapping happen together"},
+                    "external_id": {"type": "string", "description": "Originating external task ID when accepting an inbound task; provide with external_service"}
                 },
                 "required": ["title", "pillar"]
             }
@@ -3795,6 +5680,26 @@ async def handle_list_tools() -> list[types.Tool]:
             },
         ),
         types.Tool(
+            name="set_task_next_up",
+            description=f"Add, update, or clear the 'Next up' order on a canonical task in {TASKS_FILE.parent.name}/{TASKS_FILE.name}. Pass next_up=null (or omit it) to clear. The order is read per goal (or per pillar for goal-less work) by get_goal_backlog; values need not be unique.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "pattern": r"^task-\d{8}-\d{3,}$",
+                        "description": "Task ID without the leading caret (e.g., task-20260128-001)",
+                    },
+                    "next_up": {
+                        "type": ["integer", "null"],
+                        "minimum": 1,
+                        "description": "Position within the task's goal/pillar queue (1 = first); null clears the order",
+                    },
+                },
+                "required": ["task_id"],
+            },
+        ),
+        types.Tool(
             name="sync_external_tasks",
             description="Sync enabled external task services, or preview the changes without writing.",
             inputSchema={
@@ -3814,7 +5719,7 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="record_external_task_mapping",
-            description="Record the external ID for a canonical Dex task and remove its inbound queue item.",
+            description="Record the external ID for a canonical Dex task and remove its inbound queue item. Refuses to replace an existing mapping with a different external ID.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -3852,7 +5757,7 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="get_blocked_tasks",
-            description="List all tasks that are currently blocked",
+            description="List all tasks that are currently blocked (marked - [b], plus title-keyword matches)",
             inputSchema={"type": "object", "properties": {}}
         ),
         types.Tool(
@@ -3872,13 +5777,40 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="sync_task_refs",
-            description="Refresh the Related Tasks section on an account or people page by reading from 03-Tasks/Tasks.md",
+            description=f"Refresh the Related Tasks section on an account, people, or project page by reading from {TASKS_DIR.name}/{TASKS_FILE.name}",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "page_path": {"type": "string", "description": "Path to the page to sync"}
                 },
                 "required": ["page_path"]
+            }
+        ),
+        types.Tool(
+            name="set_project_related_tasks",
+            description="Turn the Related tasks list on project pages on or off after the one opt-in ask. New installs start on.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "enabled": {
+                        "type": "boolean",
+                        "description": "True turns the list on and refreshes project pages. False removes the list from project pages and leftover empty placeholders.",
+                    }
+                },
+                "required": ["enabled"],
+            }
+        ),
+        types.Tool(
+            name="refresh_project_related_tasks",
+            description="Refresh the Related tasks list on one project page or every project page. Only writes when the feature is on.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_path": {
+                        "type": "string",
+                        "description": f"Vault-relative project page (e.g. {PROJECTS_DIR.name}/Launch.md). Omit to refresh every project page.",
+                    }
+                },
             }
         ),
         types.Tool(
@@ -3920,7 +5852,7 @@ async def handle_list_tools() -> list[types.Tool]:
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "Goal title (specific, outcome-focused)"},
-                    "pillar": {"type": "string", "enum": pillar_ids, "description": f"Which strategic pillar this supports ({pillar_description})"},
+                    "pillar": {"type": "string", "enum": pillar_inputs, "description": f"Which strategic pillar this supports ({pillar_description})"},
                     "success_criteria": {"type": "string", "description": "What 'done' looks like - specific, measurable outcome"},
                     "milestones": {"type": "array", "items": {"type": "object", "properties": {"title": {"type": "string"}}}, "description": "Key milestones toward the goal"},
                     "quarter": {"type": "string", "description": "Quarter (e.g., 'Q1 2026') - defaults to current quarter"},
@@ -3939,6 +5871,16 @@ async def handle_list_tools() -> list[types.Tool]:
                 "properties": {
                     "quarter": {"type": "string", "description": "Quarter (e.g., 'Q1 2026') - defaults to current quarter"},
                     "include_completed": {"type": "boolean", "description": "Include completed goals", "default": True}
+                }
+            }
+        ),
+        types.Tool(
+            name="get_goal_backlog",
+            description="Grouped open-task backlog for grooming: one group per quarterly goal, then per pillar for goal-less work, then fully orphaned work. Groups are sorted next-up order, then priority (P0 first), then oldest first, and carry counts plus staleness.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "goal_id": {"type": "string", "description": "A quarterly goal ID (e.g., 'Q3-2026-goal-2') for one group, or 'all' for every group", "default": "all"}
                 }
             }
         ),
@@ -3973,7 +5915,7 @@ async def handle_list_tools() -> list[types.Tool]:
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "Priority title (specific outcome)"},
-                    "pillar": {"type": "string", "enum": pillar_ids, "description": f"Which strategic pillar ({pillar_description})"},
+                    "pillar": {"type": "string", "enum": pillar_inputs, "description": f"Which strategic pillar ({pillar_description})"},
                     "quarterly_goal_id": {"type": "string", "description": "Goal ID this priority advances. If omitted, system auto-infers from title+pillar. Use 'operational' to explicitly mark non-goal work."},
                     "success_criteria": {"type": "string", "description": "What success looks like for this priority"},
                     "week_date": {"type": "string", "description": "Monday of target week (YYYY-MM-DD) - defaults to current week"}
@@ -4097,7 +6039,7 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="get_commitments_due",
-            description="Scan meeting notes and person pages for commitments and follow-ups that are due today or this week.",
+            description="Scan recent meeting notes for open Action Items (and person-page follow-ups) due today or this week. Infers promises from prose only when a note has no Action Items section.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -4107,7 +6049,7 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="detect_soft_commitments",
-            description="Detect soft/implicit commitments in a block of text (a chat message or meeting notes) — 'I'll follow up', 'let me get back to you', 'we should revisit' — and return candidates with any stated person and due date. Detection only; never creates tasks. The single shared detector behind the live capture hook and process-meetings.",
+            description="Detect soft/implicit commitments in a block of text (a chat message or meeting notes) — English 'I'll follow up' / 'let me get back to you' / 'we should revisit', or French 'je reviens vers toi' / 'je dois relancer' / 'on devrait revenir sur'. Returns candidates with any stated person and due date. Detection only; never creates tasks. Other languages return no candidates and set unsupported_locale. The single shared detector behind the live capture hook and process-meetings.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -4193,6 +6135,69 @@ async def handle_list_tools() -> list[types.Tool]:
             }
         ),
         types.Tool(
+            name="boot_today",
+            description=(
+                "Session boot context: today's date, strategic pillars, quarter "
+                "goals, week priorities, and urgent tasks. Cursor, ChatGPT, and "
+                "Codex should call this at session start. Claude Code auto-fires "
+                "the same read-only payload via the SessionStart hook."
+            ),
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        types.Tool(
+            name="get_person_context",
+            description=(
+                "Person context payload: role, company, last interaction, and "
+                "open items. Call when a person is mentioned. Claude Code "
+                "auto-fires the same payload when a file with that person is read."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Person name (full name preferred)",
+                    },
+                },
+                "required": ["name"],
+            },
+        ),
+        types.Tool(
+            name="check_safety_gate",
+            description=(
+                "Advisory safety check for destructive shell commands and unsafe "
+                "paths. Call before a risky action. Claude Code's verified "
+                "PreToolUse wrapper enforces the same decision; an MCP result is "
+                "not an interceptor by itself and must be honoured by the harness."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "tool_name": {
+                        "type": "string",
+                        "description": "Tool being proposed (for example Bash)",
+                    },
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command to evaluate",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Filesystem path to evaluate",
+                    },
+                },
+            },
+        ),
+        types.Tool(
+            name="locate_vault_folders",
+            description=(
+                "Tell automations where Archives and Resources really are in this "
+                "vault. Call this before filing or creating folders. Returns the "
+                "vault-relative paths, including when those folders have been moved."
+            ),
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        types.Tool(
             name="create_person",
             description="Create a canonical person page with duplicate protection and refresh the People index.",
             inputSchema={
@@ -4212,6 +6217,42 @@ async def handle_list_tools() -> list[types.Tool]:
                     "allow_duplicate": {"type": "boolean", "default": False},
                 },
                 "required": ["name"],
+            },
+        ),
+        types.Tool(
+            name="reroute_people",
+            description=(
+                "Recompute each person's internal/external location from the "
+                "emails recorded on their page and move pages between "
+                "People/Internal and People/External to match. Defaults to a "
+                "dry-run that returns the full proposed plan (moves with the "
+                "deciding email, already-correct count, ambiguous pages, "
+                "collision warnings). Pass dry_run=false to apply: pages are "
+                "moved (collisions skipped, never overwritten), location "
+                "frontmatter and its mirror are rewritten, and the People "
+                "index is rebuilt. Pages with no recorded emails are listed "
+                "as ambiguous and never guessed; a location the user pinned "
+                "or hand-edited is honoured as written (the page is routed "
+                "to the user's own value and its frontmatter is never "
+                "rewritten); People/CPO_Network is never touched."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": "Return the proposed plan without changing anything (default true)",
+                    },
+                    "domains": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Internal email domains to classify against. Defaults to the "
+                            "email_domain currently configured in System/user-profile.yaml."
+                        ),
+                    },
+                },
             },
         ),
         types.Tool(
@@ -4261,12 +6302,15 @@ async def handle_list_tools() -> list[types.Tool]:
 # Tools that write to vault files and should trigger search index refresh
 WRITE_TOOLS = {
     "confirm_relationship", "dismiss_relationship",
-    "create_task", "update_task_status", "confirm_goal_link", "create_company", "refresh_company",
+    "create_task", "update_task_status", "confirm_goal_link", "set_task_next_up",
+    "create_company", "refresh_company",
     "sync_external_tasks",
-    "sync_task_refs", "create_quarterly_goal", "update_goal_progress",
+    "sync_task_refs", "set_project_related_tasks", "refresh_project_related_tasks",
+    "create_quarterly_goal", "update_goal_progress",
     "create_weekly_priority", "complete_weekly_priority",
     "process_inbox_with_dedup", "migrate_quarterly_goals", "migrate_weekly_priorities",
-    "build_people_index", "build_company_index", "create_person", "rebuild_meeting_cache", "capture_skill_rating",
+    "build_people_index", "build_company_index", "create_person", "reroute_people",
+    "rebuild_meeting_cache", "capture_skill_rating",
 }
 
 CAPABILITY_TOOL_ROOMS = {
@@ -4275,7 +6319,8 @@ CAPABILITY_TOOL_ROOMS = {
     },
     "quarter_goals": {
         "confirm_goal_link", "create_quarterly_goal", "get_quarterly_goals",
-        "get_goal_status", "update_goal_progress", "check_goal_alignment",
+        "get_goal_status", "get_goal_backlog", "update_goal_progress",
+        "check_goal_alignment",
         "get_quarter_velocity", "migrate_quarterly_goals",
         "get_weekly_planning_context",
     },
@@ -4302,17 +6347,23 @@ async def handle_call_tool(
 ) -> list[types.TextContent | types.ImageContent | types.EmbeddedResource]:
     """Handle tool calls"""
     try:
+        if not isinstance(name, str):
+            name = ""
+        safe_arguments = arguments if isinstance(arguments, dict) else {}
         room_off = _capability_tool_off(name)
         if room_off is not None:
             return [types.TextContent(type="text", text=json.dumps(room_off, indent=2))]
-        result = await _handle_call_tool_inner(name, arguments)
+        result = await _handle_call_tool_inner(name, safe_arguments)
 
         # Refresh QMD search index after any write operation (non-blocking)
-        is_dry_run_sync = (
+        is_dry_run_write = (
             name == "sync_external_tasks"
-            and bool((arguments or {}).get("dry_run", False))
+            and bool(safe_arguments.get("dry_run", False))
+        ) or (
+            name == "reroute_people"
+            and bool(safe_arguments.get("dry_run", True))
         )
-        if name in WRITE_TOOLS and not is_dry_run_sync:
+        if name in WRITE_TOOLS and not is_dry_run_write:
             refresh_search_index()
 
         return result
@@ -4331,12 +6382,16 @@ async def handle_call_tool(
                 "suggest_focus": "Focus suggestion failed",
                 "get_pillar_summary": "Pillar summary failed",
                 "sync_task_refs": "Task reference sync failed",
+                "set_project_related_tasks": "Project related tasks preference update failed",
+                "refresh_project_related_tasks": "Project related tasks refresh failed",
                 "refresh_company": "Company page refresh failed",
                 "list_companies": "Company listing failed",
                 "create_company": "Company creation failed",
                 "create_quarterly_goal": "Quarterly goal creation failed",
                 "get_quarterly_goals": "Quarterly goals lookup failed",
                 "get_goal_status": "Goal status lookup failed",
+                "get_goal_backlog": "Goal backlog lookup failed",
+                "set_task_next_up": "Next-up ordering update failed",
                 "update_goal_progress": "Goal progress update failed",
                 "create_weekly_priority": "Weekly priority creation failed",
                 "get_week_priorities": "Weekly priorities lookup failed",
@@ -4353,6 +6408,11 @@ async def handle_call_tool(
                 "classify_task_effort": "Task effort classification failed",
                 "analyze_calendar_capacity": "Calendar capacity analysis failed",
                 "suggest_task_scheduling": "Task scheduling suggestion failed",
+                "reroute_people": "People re-routing failed",
+                "boot_today": "Session boot context failed",
+                "get_person_context": "Person context lookup failed",
+                "check_safety_gate": "Safety gate check failed",
+                "locate_vault_folders": "Vault folder lookup failed",
             }
             _log_health_error(
                 source="work-mcp",
@@ -4398,9 +6458,32 @@ async def _handle_call_tool_inner(
             
             if arguments.get('status'):
                 tasks = [t for t in tasks if t.get('status') == arguments['status']]
-            
+
             if arguments.get('source'):
                 tasks = [t for t in tasks if t.get('source') == arguments['source']]
+
+            goal_filter = arguments.get('goal')
+            if goal_filter:
+                if goal_filter == 'none':
+                    tasks = [t for t in tasks if not t.get('goal')]
+                elif goal_filter == 'tentative':
+                    tasks = [t for t in tasks if t.get('goal') and t.get('goal_tentative')]
+                else:
+                    tasks = [t for t in tasks if t.get('goal') == goal_filter]
+
+            if arguments.get('project'):
+                wanted = _normalized_project_path(arguments['project'])
+                tasks = [
+                    t for t in tasks
+                    if t.get('project')
+                    and _normalized_project_path(t['project']) == wanted
+                ]
+
+            if arguments.get('weekly_priority'):
+                tasks = [
+                    t for t in tasks
+                    if t.get('weekly_priority_id') == arguments['weekly_priority']
+                ]
         else:
             tasks = [t for t in tasks if not t.get('completed')]
         
@@ -4417,16 +6500,34 @@ async def _handle_call_tool_inner(
         pillar = resolve_pillar_id(pillar_input)
         priority = arguments.get('priority', 'P2')
         context = arguments.get('context', '')
-        section = arguments.get('section', 'Next Week')
+        section = arguments.get('section') or ''
         weekly_priority_id = arguments.get('weekly_priority_id', '')
         due = arguments.get('due', '')
         project = arguments.get('project', '')
         goal = arguments.get('goal', '')
+        next_up = arguments.get('next_up')
         on_duplicate = arguments.get('on_duplicate', 'fail')
         account = arguments.get('account', '') or ''
         people = arguments.get('people', []) or []
         source = arguments.get('source', '') or ''
         stamp_source_line = arguments.get('stamp_source_line', '') or ''
+        external_service = arguments.get('external_service', '') or ''
+        external_id = arguments.get('external_id', '') or ''
+        if bool(external_service) != bool(external_id):
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": "external_service and external_id must be provided together",
+            }, indent=2))]
+        if external_service and (
+            not isinstance(external_service, str)
+            or re.fullmatch(r'[a-z][a-z0-9_-]*', external_service) is None
+            or not isinstance(external_id, str)
+            or not external_id.strip()
+        ):
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": "Invalid external task identity",
+            }, indent=2))]
         if _LEAKED_TOOL_CALL_DELIMITER_RE.search(context):
             return [types.TextContent(type="text", text=json.dumps({
                 "success": False,
@@ -4467,6 +6568,15 @@ async def _handle_call_tool_inner(
                 "error": "Invalid on_duplicate value. Must be one of: ['fail', 'force']"
             }, indent=2))]
 
+        if not section:
+            existing_content = (
+                read_vault_text(get_tasks_file()) if get_tasks_file().exists() else ''
+            )
+            section = (
+                default_section_for_priority(priority, existing_content)
+                or 'Next Week'
+            )
+
         if weekly_priority_id:
             weekly_priorities = parse_weekly_priorities(get_week_priorities_file())
             available_weekly_ids = [
@@ -4489,6 +6599,15 @@ async def _handle_call_tool_inner(
             return [types.TextContent(type="text", text=json.dumps({
                 "success": False,
                 "error": f"Invalid due date '{due}'. Use YYYY-MM-DD format."
+            }, indent=2))]
+
+        # bool is an int subtype, so exclude it explicitly.
+        if next_up is not None and (
+            isinstance(next_up, bool) or not isinstance(next_up, int) or next_up < 1
+        ):
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": f"Invalid next_up '{next_up}'. Must be a positive integer."
             }, indent=2))]
 
         if project:
@@ -4524,21 +6643,35 @@ async def _handle_call_tool_inner(
 
         if goal:
             quarterly_goals = parse_quarterly_goals(QUARTER_GOALS_FILE)
+            # Provisional goals carry generated IDs that exist nowhere on disk,
+            # so a task may not link to them until they are structured.
             available_goal_ids = [
                 quarterly_goal.get('goal_id')
                 for quarterly_goal in quarterly_goals
                 if quarterly_goal.get('goal_id')
+                and not quarterly_goal.get('provisional')
             ]
             if goal not in available_goal_ids:
                 available_text = ', '.join(available_goal_ids) or 'none'
-                return [types.TextContent(type="text", text=json.dumps({
+                error_payload = {
                     "success": False,
                     "error": (
                         f"Unknown quarterly goal '{goal}'. "
                         f"Available goal ids: {available_text}"
                     ),
                     "available_goal_ids": available_goal_ids,
-                }, indent=2))]
+                }
+                provisional_count = sum(
+                    1 for quarterly_goal in quarterly_goals
+                    if quarterly_goal.get('provisional')
+                )
+                if provisional_count:
+                    error_payload["note"] = (
+                        f"{provisional_count} goals were recovered from freeform "
+                        "text and need structuring (e.g. via /quarter-plan) "
+                        "before tasks can link to them."
+                    )
+                return [types.TextContent(type="text", text=json.dumps(error_payload, indent=2))]
             goal_link = {
                 'goal_id': goal,
                 'how': 'explicit',
@@ -4650,6 +6783,30 @@ async def _handle_call_tool_inner(
             if source and stamp_source_line
             else None
         ) or generate_task_id()
+
+        # Record the inbound identity before the Dex task is visible on disk so a
+        # concurrent sync cannot push it back as a second external task.
+        external_mapping = None
+        sync_snapshot = None
+        if external_service:
+            from core.integrations import task_sync
+
+            sync_snapshot = task_sync.snapshot_sync_files()
+            external_mapping = task_sync.record_external_task_mapping(
+                task_id=task_id,
+                service=external_service,
+                external_id=external_id,
+                require_canonical=False,
+            )
+            if not external_mapping.get("success"):
+                return [types.TextContent(type="text", text=json.dumps({
+                    "success": False,
+                    "error": str(
+                        external_mapping.get("error")
+                        or "External task mapping failed"
+                    ),
+                    "external_mapping": external_mapping,
+                }, indent=2))]
         
         # Build file references for account/people
         file_refs = []
@@ -4681,10 +6838,12 @@ async def _handle_call_tool_inner(
         if goal:
             tentative_marker = ' (?)' if goal_tentative else ''
             task_entry += f" | Goal: {goal}{tentative_marker}"
+        if next_up is not None:
+            task_entry += f" | Next up: {next_up}"
         
         # Add to 03-Tasks/Tasks.md under the appropriate section
         if get_tasks_file().exists():
-            content = get_tasks_file().read_text()
+            content = read_vault_text(get_tasks_file())
         else:
             content = "# Tasks\n\n"
         
@@ -4714,7 +6873,14 @@ async def _handle_call_tool_inner(
             lines.insert(insert_idx, f"\n{section_header}\n{task_entry}\n")
             new_content = '\n'.join(lines)
         
-        get_tasks_file().write_text(new_content)
+        try:
+            write_vault_text(get_tasks_file(), new_content)
+        except Exception:
+            if sync_snapshot is not None:
+                from core.integrations import task_sync
+
+                task_sync.restore_sync_files(sync_snapshot)
+            raise
 
         if stamp_source_line and source:
             try:
@@ -4744,6 +6910,7 @@ async def _handle_call_tool_inner(
         referenced_pages = [
             page for page in (account, *people, source) if page
         ]
+        # Project pages use the dedicated linker (explicit Project: field only).
         for page in referenced_pages:
             try:
                 result_sync = sync_task_refs_for_page(page)
@@ -4765,10 +6932,16 @@ async def _handle_call_tool_inner(
                 "project": project if project else None,
                 "goal": goal if goal else None,
                 "goal_tentative": goal_tentative,
+                "next_up": next_up,
                 "account": account if account else None,
                 "people": people if people else None,
                 "source": source if source else None
             },
+            "project_related_tasks": project_related_tasks.sync_after_task_change(
+                BASE_DIR,
+                project=project or None,
+                task_id=task_id,
+            ),
             "links": {
                 "account": account_link,
                 "people": people_links,
@@ -4776,6 +6949,7 @@ async def _handle_call_tool_inner(
                 "tentative": tentative_link,
             },
             "stamp": stamp_result,
+            "external_mapping": external_mapping,
             "synced_pages": synced_pages,
             "message": f"Task '{title}' created successfully under {section} with ID: {task_id}"
         }
@@ -4803,13 +6977,13 @@ async def _handle_call_tool_inner(
                 "error": "task not found",
             }))]
 
-        lines = tasks_file.read_text().split("\n")
+        lines = read_vault_text(tasks_file).split("\n")
         task_anchor = re.compile(rf"\^{re.escape(task_id)}(?![A-Za-z0-9_-])")
         task_index = next(
             (
                 index
                 for index, line in enumerate(lines)
-                if line.strip().startswith(("- [ ]", "- [x]")) and task_anchor.search(line)
+                if re.match(r"^-\s*\[[ bBsSxX/]\]", line.strip()) and task_anchor.search(line)
             ),
             None,
         )
@@ -4903,7 +7077,115 @@ async def _handle_call_tool_inner(
                 "goal_id": goal_id,
             }
 
-        tasks_file.write_text("\n".join(lines))
+        write_vault_text(tasks_file, "\n".join(lines))
+        return [types.TextContent(type="text", text=json.dumps(result))]
+
+    elif name == "set_task_next_up":
+        task_id = arguments["task_id"]
+        next_up = arguments.get("next_up")
+        # bool is an int subtype, so exclude it explicitly.
+        if next_up is not None and (
+            isinstance(next_up, bool) or not isinstance(next_up, int) or next_up < 1
+        ):
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": f"Invalid next_up '{next_up}'. Must be a positive integer or null.",
+            }))]
+
+        tasks_file = get_tasks_file()
+        if not tasks_file.exists():
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": "task not found",
+            }))]
+
+        lines = read_vault_text(tasks_file).split("\n")
+        task_anchor = re.compile(rf"\^{re.escape(task_id)}(?![A-Za-z0-9_-])")
+        task_index = next(
+            (
+                index
+                for index, line in enumerate(lines)
+                if re.match(r"^-\s*\[[ bBsSxX/]\]", line.strip()) and task_anchor.search(line)
+            ),
+            None,
+        )
+        if task_index is None:
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": "task not found",
+            }))]
+
+        indexed_child_lines = _task_child_lines(lines, task_index, include_indices=True)
+        next_up_field = re.compile(r"\s*Next up\s*:\s*(\d+)\s*", re.IGNORECASE)
+
+        metadata_line_index = None
+        metadata_parts = None
+        field_part_index = None
+        for child_index, child_line in indexed_child_lines:
+            bullet_match = re.match(r"^([ \t]+-\s*)(.*)$", child_line)
+            if not bullet_match:
+                continue
+            parts = bullet_match.group(2).split("|")
+            for part_index, part in enumerate(parts):
+                if next_up_field.fullmatch(part):
+                    metadata_line_index = child_index
+                    metadata_parts = parts
+                    field_part_index = part_index
+                    break
+            if metadata_line_index is not None:
+                break
+
+        previous_next_up = None
+        if metadata_line_index is not None:
+            previous_next_up = int(
+                next_up_field.fullmatch(metadata_parts[field_part_index]).group(1)
+            )
+
+        changed = True
+        if next_up is None:
+            if metadata_line_index is None:
+                changed = False
+            else:
+                remaining_parts = [
+                    part.strip()
+                    for part_index, part in enumerate(metadata_parts)
+                    if part_index != field_part_index and part.strip()
+                ]
+                if remaining_parts:
+                    prefix = re.match(r"^([ \t]+-\s*)", lines[metadata_line_index]).group(1)
+                    lines[metadata_line_index] = prefix + " | ".join(remaining_parts)
+                else:
+                    del lines[metadata_line_index]
+        elif metadata_line_index is not None:
+            metadata_parts[field_part_index] = re.sub(
+                r"\d+", str(next_up), metadata_parts[field_part_index], count=1
+            )
+            prefix = re.match(r"^([ \t]+-\s*)", lines[metadata_line_index]).group(1)
+            lines[metadata_line_index] = prefix + "|".join(metadata_parts)
+        else:
+            # New bullet goes after everything indented under the task so no
+            # existing child structure is reordered.
+            task_indent = _indent_width(lines[task_index])
+            insert_at = task_index + 1
+            while (
+                insert_at < len(lines)
+                and _is_indented_bullet(lines[insert_at])
+                and _indent_width(lines[insert_at]) > task_indent
+            ):
+                insert_at += 1
+            leading = re.match(r"^[ \t]*", lines[task_index]).group(0)
+            lines.insert(insert_at, f"{leading}\t- Next up: {next_up}")
+
+        if changed:
+            write_vault_text(tasks_file, "\n".join(lines))
+
+        result = {
+            "success": True,
+            "task_id": task_id,
+            "next_up": next_up,
+            "previous_next_up": previous_next_up,
+            "changed": changed,
+        }
         return [types.TextContent(type="text", text=json.dumps(result))]
 
     elif name == "update_task_status":
@@ -4914,13 +7196,19 @@ async def _handle_call_tool_inner(
         
         # If task_id provided, use it directly
         if task_id:
-            result = update_task_status_everywhere(task_id, completed)
+            result = update_task_status_everywhere(task_id, new_status)
             if not result['success']:
                 return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
             
             # Also sync Related Tasks sections
             synced_pages = propagate_task_status_to_refs(result['title'], completed)
             result['related_tasks_synced'] = synced_pages
+            result['project_related_tasks'] = (
+                project_related_tasks.sync_after_task_change(
+                    BASE_DIR,
+                    task_id=task_id,
+                )
+            )
             
             if completed:
                 surface_analytics_attempt(
@@ -4966,7 +7254,7 @@ async def _handle_call_tool_inner(
             
             # If task has an ID, use the sync function
             if task.get('task_id'):
-                result = update_task_status_everywhere(task['task_id'], completed)
+                result = update_task_status_everywhere(task['task_id'], new_status)
 
                 if not result['success']:
                     return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
@@ -4974,6 +7262,13 @@ async def _handle_call_tool_inner(
                 # Also sync Related Tasks sections
                 synced_pages = propagate_task_status_to_refs(task['title'], completed)
                 result['related_tasks_synced'] = synced_pages
+                result['project_related_tasks'] = (
+                    project_related_tasks.sync_after_task_change(
+                        BASE_DIR,
+                        project=task.get('project'),
+                        task_id=task.get('task_id'),
+                    )
+                )
                 
                 if completed:
                     surface_analytics_attempt(
@@ -4988,7 +7283,7 @@ async def _handle_call_tool_inner(
             # Legacy support: task without ID, update only in source file
             else:
                 filepath = Path(task['source_file'])
-                with filepath.open('r', encoding='utf-8', newline='') as file:
+                with open_vault_text(filepath, 'r', newline='') as file:
                     content = file.read()
                 lines = content.split('\n')
                 
@@ -4996,14 +7291,16 @@ async def _handle_call_tool_inner(
                 old_line = lines[line_idx]
                 
                 # Update checkbox based on status
-                if new_status == 'd':
-                    new_line = re.sub(r'^(\s*)- \[ \]', r'\1- [x]', old_line, count=1)
-                else:
-                    new_line = re.sub(r'^(\s*)- \[x\]', r'\1- [ ]', old_line, count=1)
+                target_checkbox = STATUS_CHECKBOXES.get(new_status, '- [ ]')
+                new_line = re.sub(
+                    r'^(\s*)-\s*\[[ bBsSxX/]\]',
+                    lambda match: f'{match.group(1)}{target_checkbox}',
+                    old_line,
+                    count=1,
+                )
                 
                 lines[line_idx] = new_line
-                with filepath.open('w', encoding='utf-8', newline='') as file:
-                    file.write('\n'.join(lines))
+                write_vault_text(filepath, '\n'.join(lines), newline='')
                 
                 # Propagate status change to referenced pages
                 synced_pages = propagate_task_status_to_refs(task['title'], completed)
@@ -5195,18 +7492,32 @@ async def _handle_call_tool_inner(
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
     
     elif name == "get_blocked_tasks":
-        # In this system, blocked tasks would be marked somehow
-        # For now, we look for keywords indicating blocked status
+        # Primary signal: the real `- [b]` blocked status. Title keywords stay
+        # as a secondary heuristic for tasks never explicitly marked blocked.
         all_tasks = get_all_tasks()
         blocked = []
-        
+        seen = set()
+
+        def _add(task, signal):
+            key = (task.get('source_file'), task.get('line_number'))
+            if key in seen:
+                return
+            seen.add(key)
+            blocked.append({**task, 'blocked_signal': signal})
+
+        for task in all_tasks:
+            if task.get('completed'):
+                continue
+            if task.get('status') == 'b':
+                _add(task, 'status')
+
         for task in all_tasks:
             if task.get('completed'):
                 continue
             title_lower = task['title'].lower()
             if any(word in title_lower for word in ['waiting', 'blocked', 'pending', 'waiting on']):
-                blocked.append(task)
-        
+                _add(task, 'title_keyword')
+
         result = {
             "blocked_tasks": blocked,
             "count": len(blocked)
@@ -5275,6 +7586,25 @@ async def _handle_call_tool_inner(
         result = sync_task_refs_for_page(page_path)
         
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
+
+    elif name == "set_project_related_tasks":
+        enabled = arguments.get("enabled")
+        if not isinstance(enabled, bool):
+            result = {
+                "success": False,
+                "error": "enabled must be true or false",
+            }
+        else:
+            result = project_related_tasks.set_preference(BASE_DIR, enabled)
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
+
+    elif name == "refresh_project_related_tasks":
+        project_path = arguments.get("project_path") or ""
+        if project_path:
+            result = project_related_tasks.sync_project_page(BASE_DIR, project_path)
+        else:
+            result = project_related_tasks.refresh_all_project_pages(BASE_DIR)
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
     
     elif name == "refresh_company":
         company_path = arguments['company_path']
@@ -5321,17 +7651,39 @@ async def _handle_call_tool_inner(
         skills_developed = arguments.get('skills_developed', [])
         impact_level = arguments.get('impact_level')
         
-        # Validate pillar
-        if pillar not in PILLARS:
+        # Validate pillar. Setup may have saved the display name; accept that
+        # as well as the id, and reload if onboarding rewrote pillars.yaml
+        # after this process started.
+        pillar = resolve_pillar_id(pillar)
+        if pillar is None:
             return [types.TextContent(type="text", text=json.dumps({
                 "success": False,
-                "error": f"Invalid pillar '{pillar}'. Must be one of: {list(PILLARS.keys())}"
+                "error": f"Invalid pillar '{arguments['pillar']}'. Must be one of: {list(PILLARS.keys())}"
             }, indent=2))]
         
-        # Determine quarter if not provided
-        if not quarter:
-            quarter_info = get_quarter_info()
-            quarter = quarter_info['quarter']
+        # Determine quarter if not provided. An explicit quarter= must be
+        # honored, including forms like Q1-2027; an unreadable value is an
+        # error rather than a silent current-quarter write.
+        if quarter:
+            normalized = _normalize_quarter_label(quarter)
+            if not normalized:
+                return [types.TextContent(type="text", text=json.dumps({
+                    "success": False,
+                    "error": (
+                        f"Invalid quarter '{quarter}'. Use the form 'Q1 2026'."
+                    )
+                }, indent=2))]
+            quarter = normalized
+        else:
+            existing = (
+                parse_quarterly_goals(QUARTER_GOALS_FILE)
+                if QUARTER_GOALS_FILE.exists()
+                else []
+            )
+            quarter = (
+                _inheritable_file_quarter(existing, _tz_today())
+                or get_quarter_info()['quarter']
+            )
         
         # Create the goal
         goal_data = {
@@ -5352,15 +7704,31 @@ async def _handle_call_tool_inner(
         quarter = arguments.get('quarter') if arguments else None
         include_completed = arguments.get('include_completed', True) if arguments else True
         
-        # Determine quarter if not provided
-        if not quarter:
-            quarter_info = get_quarter_info()
-            quarter = quarter_info['quarter']
-        
         # Read goals
         goals_file = QUARTER_GOALS_FILE
         
         goals = parse_quarterly_goals(goals_file)
+        
+        # Determine quarter if not provided
+        if not quarter:
+            quarter = get_quarter_info()['quarter']
+            # Someone planning the next quarter early said so in their profile.
+            # Answer for that quarter, but only once it actually has goals —
+            # otherwise honoring it would replace the goals they can see today
+            # with an empty list, which is the very complaint this addresses.
+            declared = _declared_planning_quarter(_tz_today())
+            if declared and declared != quarter:
+                if any(goal.get('quarter') == declared for goal in goals):
+                    quarter = declared
+            # Same complaint after a quarter rolls over: IDs from the file
+            # still on disk name last quarter. Do not hide those goals when
+            # the caller did not ask for a specific quarter. An unlabelled
+            # neighbour must not block that — those goals show for any
+            # quarter. Expired and far-future file labels stay ignored.
+            if not any(goal.get('quarter') == quarter for goal in goals):
+                inherited = _inheritable_file_quarter(goals, _tz_today())
+                if inherited:
+                    quarter = inherited
         
         # Filter by quarter and completion
         filtered_goals = []
@@ -5368,9 +7736,18 @@ async def _handle_call_tool_inner(
             if goal['quarter'] == quarter or not goal['quarter']:
                 if include_completed or goal['progress'] < 100:
                     # Enrich with linked priorities
-                    linked_priorities = find_linked_priorities(goal['goal_id']) if goal['goal_id'] else []
-                    goal['linked_priorities'] = linked_priorities
-                    goal['linked_priorities_count'] = len(linked_priorities)
+                    # A hand-written goal has no ID, and a provisional goal's
+                    # ID is generated and exists nowhere on disk. Neither one's
+                    # links can be read, so report unknown rather than zero.
+                    activity_known = bool(goal['goal_id']) and not goal.get('provisional')
+                    linked_priorities = (
+                        find_linked_priorities(goal['goal_id']) if activity_known else []
+                    )
+                    goal['activity_known'] = activity_known
+                    goal['linked_priorities'] = linked_priorities if activity_known else None
+                    goal['linked_priorities_count'] = (
+                        len(linked_priorities) if activity_known else None
+                    )
                     filtered_goals.append(goal)
         
         result = {
@@ -5378,18 +7755,55 @@ async def _handle_call_tool_inner(
             "goals": filtered_goals,
             "count": len(filtered_goals)
         }
+        provisional_count = sum(
+            1 for filtered_goal in filtered_goals if filtered_goal.get('provisional')
+        )
+        if provisional_count:
+            result["provisional_count"] = provisional_count
+            result["provisional_note"] = (
+                f"{provisional_count} goals were recovered from a freeform list "
+                "and are provisional: their IDs are generated, nothing links to "
+                "them automatically, and they parse fully once structured "
+                "(### N. Title — **Pillar** ^Qn-YYYY-goal-N). Offer once to "
+                "structure them; don't nag."
+            )
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
-    
+
     elif name == "get_goal_status":
         goal_id = arguments['goal_id']
-        
+
+        # get_goal_by_id(None) happily matches a hand-written goal, whose ID
+        # is also None, and every link lookup below then crashes on it.
+        if not goal_id:
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": (
+                    "This goal has no ID, so Dex cannot tell what links to it. "
+                    "Add an ID like ^Qx-YYYY-goal-N straight after the bolded "
+                    "pillar in its heading in Quarter_Goals.md, or run "
+                    "migrate_quarterly_goals."
+                ),
+            }, indent=2))]
+
         goal = get_goal_by_id(goal_id)
         if not goal:
             return [types.TextContent(type="text", text=json.dumps({
                 "success": False,
                 "error": f"Goal not found: {goal_id}"
             }, indent=2))]
-        
+
+        if goal.get('provisional'):
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": (
+                    f"Goal '{goal['title']}' is provisional: it was recovered "
+                    "from a freeform list and its ID is generated, so it exists "
+                    "nowhere on disk and any match would be a collision. "
+                    "Structure it (e.g. via /quarter-plan) as "
+                    "### N. Title — **Pillar** ^Qn-YYYY-goal-N first."
+                ),
+            }, indent=2))]
+
         # Get linked priorities
         linked_priorities = find_linked_priorities(goal_id)
         
@@ -5410,6 +7824,8 @@ async def _handle_call_tool_inner(
             "linked_priorities_count": len(linked_priorities),
             "completed_priorities": progress_info['completed_priorities'],
             "total_priorities": progress_info['total_priorities'],
+            "open_tasks": progress_info['open_tasks'],
+            "done_tasks": progress_info['done_tasks'],
             "stalled": stalled,
             "warning": "No linked priorities yet" if stalled else None
         }
@@ -5452,11 +7868,13 @@ async def _handle_call_tool_inner(
         success_criteria = arguments.get('success_criteria', '')
         week_date_str = arguments.get('week_date')
         
-        # Validate pillar
-        if pillar not in PILLARS:
+        # Validate pillar. Same contract as create_quarterly_goal: id or the
+        # unique display name from setup, after a pillars.yaml reload.
+        pillar = resolve_pillar_id(pillar)
+        if pillar is None:
             return [types.TextContent(type="text", text=json.dumps({
                 "success": False,
-                "error": f"Invalid pillar '{pillar}'. Must be one of: {list(PILLARS.keys())}"
+                "error": f"Invalid pillar '{arguments['pillar']}'. Must be one of: {list(PILLARS.keys())}"
             }, indent=2))]
         
         # Determine week date
@@ -5515,9 +7933,12 @@ async def _handle_call_tool_inner(
                         'message': f"No quarterly goal match found for \"{title}\". Tagged as operational. If this advances a goal, specify quarterly_goal_id explicitly."
                     }
         
-        # Parse existing priorities to generate ID
+        # Same ISO week as the file keeps last week's list; a new week
+        # archives that file and starts this week's Top 3 from 1.
         priorities_file = get_week_priorities_file()
-        existing_priorities = parse_weekly_priorities(priorities_file) if priorities_file.exists() else []
+        existing_priorities, archived_to = prepare_week_priorities_file_for_week(
+            week_date
+        )
         priority_id = generate_priority_id(week_date, existing_priorities)
         
         # Build priority entry
@@ -5535,13 +7956,7 @@ async def _handle_call_tool_inner(
         if quarterly_goal_id and quarterly_goal_id != 'operational':
             priority_entry += f"\n   - Quarterly goal: [{quarterly_goal_id}]"
         
-        # Add to Week Priorities.md
-        if priorities_file.exists():
-            content = priorities_file.read_text()
-        else:
-            # Create new file
-            priorities_file.parent.mkdir(parents=True, exist_ok=True)
-            content = f"# Week Priorities\n\n**Week of:** {week_date}\n\n---\n\n## 🎯 Top 3 This Week\n\n"
+        content = read_vault_text(priorities_file)
         
         # Insert after "## 🎯 Top 3 This Week" section
         top3_marker = "## 🎯 Top 3 This Week"
@@ -5561,7 +7976,7 @@ async def _handle_call_tool_inner(
             content += "\n" + priority_entry + "\n"
             new_content = content
         
-        priorities_file.write_text(new_content)
+        write_vault_text(priorities_file, new_content)
         
         result = {
             "success": True,
@@ -5573,6 +7988,8 @@ async def _handle_call_tool_inner(
             "goal_inference": goal_inference,
             "message": f"Created weekly priority: {title}"
         }
+        if archived_to:
+            result["archived_previous_week"] = archived_to
         if len(existing_priorities) + 1 > 3:
             result["note"] = (
                 f"You now have {len(existing_priorities) + 1} priorities this week — "
@@ -5635,48 +8052,7 @@ async def _handle_call_tool_inner(
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
     
     elif name == "complete_weekly_priority":
-        priority_id = arguments['priority_id']
-        
-        # Find the priority in Week Priorities.md
-        priorities_file = get_week_priorities_file()
-        if not priorities_file.exists():
-            return [types.TextContent(type="text", text=json.dumps({
-                "success": False,
-                "error": "Week Priorities file not found"
-            }, indent=2))]
-        
-        priorities = parse_weekly_priorities(priorities_file)
-        priority = None
-        for p in priorities:
-            if p.get('priority_id') == priority_id:
-                priority = p
-                break
-        
-        if not priority:
-            return [types.TextContent(type="text", text=json.dumps({
-                "success": False,
-                "error": f"Priority not found: {priority_id}"
-            }, indent=2))]
-        
-        # Mark as completed (for now, just return success)
-        # In full implementation, would update the file
-        
-        # If linked to a goal, recalculate goal progress
-        goal_progress = None
-        if priority.get('linked_goal_id'):
-            progress_info = calculate_goal_progress(priority['linked_goal_id'])
-            # Update goal progress
-            update_goal_in_file(priority['linked_goal_id'], {'progress': progress_info['progress']})
-            goal_progress = progress_info
-        
-        result = {
-            "success": True,
-            "priority_id": priority_id,
-            "title": priority['title'],
-            "completed": True,
-            "linked_goal_updated": goal_progress is not None,
-            "goal_progress": goal_progress
-        }
+        result = complete_weekly_priority_in_file(arguments['priority_id'])
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
     
     elif name == "get_work_summary":
@@ -5716,7 +8092,9 @@ async def _handle_call_tool_inner(
         
         # Check for stalled goals
         for goal in goals:
-            if goal.get('goal_id'):
+            # A provisional goal's ID is generated; it can neither be linked to
+            # nor be shown to lack links, so it is never "stalled".
+            if goal.get('goal_id') and not goal.get('provisional'):
                 linked_priorities = find_linked_priorities(goal['goal_id'])
                 if len(linked_priorities) == 0:
                     warnings.append({
@@ -5755,13 +8133,27 @@ async def _handle_call_tool_inner(
         all_tasks = get_all_tasks()
         active_tasks = [t for t in all_tasks if not t.get('completed')]
         
-        # Find orphaned work
+        # Find orphaned work: open canonical tasks with neither a quarterly-goal
+        # link nor a weekly-priority link.
         priorities_with_no_goal = [p for p in priorities if not p.get('linked_goal_id')]
-        tasks_with_no_priority = []  # Simplified for now
+        tasks_with_no_priority = [
+            {
+                'task_id': t.get('task_id'),
+                'title': t.get('title'),
+                'priority': t.get('priority'),
+                'pillar': t.get('pillar'),
+                'section': t.get('section'),
+                'line_number': t.get('line_number'),
+            }
+            for t in active_tasks
+            if t.get('source', 'tasks') == 'tasks'
+            and not t.get('goal')
+            and not t.get('weekly_priority_id')
+        ]
         goals_with_no_priorities = []
         
         for goal in goals:
-            if goal.get('goal_id'):
+            if goal.get('goal_id') and not goal.get('provisional'):
                 linked_priorities = find_linked_priorities(goal['goal_id'])
                 if len(linked_priorities) == 0:
                     goals_with_no_priorities.append(goal)
@@ -5784,12 +8176,178 @@ async def _handle_call_tool_inner(
         
         if len(priorities_with_no_goal) > 0:
             result['recommendations'].append(f"Consider linking {len(priorities_with_no_goal)} priorities to quarterly goals or mark as operational")
-        
+
+        if len(tasks_with_no_priority) > 0:
+            result['recommendations'].append(
+                f"{len(tasks_with_no_priority)} open tasks are linked to neither a "
+                "quarterly goal nor a weekly priority - link them or consciously "
+                "leave them operational"
+            )
+
         if len(goals_with_no_priorities) > 0:
             result['recommendations'].append(f"{len(goals_with_no_priorities)} goals have no weekly priorities - create priorities to advance them")
         
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
-    
+
+    elif name == "get_goal_backlog":
+        # An explicit null means the caller has a goal with no ID. Coercing that
+        # to 'all' hands back every other goal's backlog as if it were this
+        # goal's, which is worse than refusing.
+        if arguments and 'goal_id' in arguments and arguments['goal_id'] is None:
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": (
+                    "That goal has no ID, so Dex cannot tell which tasks belong "
+                    "to it. Add an ID like ^Qx-YYYY-goal-N straight after the "
+                    "bolded pillar in its heading in Quarter_Goals.md, or run "
+                    "migrate_quarterly_goals. Pass 'all' if you meant every goal."
+                ),
+            }, indent=2))]
+        requested_goal_id = str(arguments.get('goal_id') or 'all').strip() or 'all'
+
+        goals = (
+            parse_quarterly_goals(QUARTER_GOALS_FILE)
+            if QUARTER_GOALS_FILE.exists()
+            else []
+        )
+        goals_by_id = {
+            quarterly_goal['goal_id']: quarterly_goal
+            for quarterly_goal in goals
+            if quarterly_goal.get('goal_id')
+        }
+        if requested_goal_id != 'all' and requested_goal_id not in goals_by_id:
+            available_text = ', '.join(sorted(goals_by_id)) or 'none'
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": (
+                    f"Unknown quarterly goal '{requested_goal_id}'. "
+                    f"Available goal ids: {available_text}, or 'all'."
+                ),
+                "available_goal_ids": sorted(goals_by_id),
+            }, indent=2))]
+
+        open_backlog = sorted(
+            (
+                task for task in get_all_tasks()
+                if not task.get('completed')
+                and task.get('source', 'tasks') == 'tasks'
+            ),
+            key=backlog_sort_key,
+        )
+
+        def summarize_task(task: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                'id': task.get('task_id'),
+                'title': task.get('title'),
+                'priority': task.get('priority'),
+                'pillar': task.get('pillar'),
+                'due': task.get('due'),
+                'next_up': task.get('next_up'),
+                'tentative': bool(task.get('goal_tentative')),
+                'staleness_days': task_staleness_days(task),
+            }
+
+        def group_counts(summaries: List[Dict[str, Any]]) -> Dict[str, int]:
+            return {
+                'count': len(summaries),
+                'stale_count': sum(
+                    1 for summary in summaries
+                    if summary['staleness_days'] is not None
+                    and summary['staleness_days'] >= STALE_TASK_DAYS
+                ),
+            }
+
+        tasks_by_goal: Dict[str, List[Dict[str, Any]]] = {}
+        tasks_by_pillar: Dict[str, List[Dict[str, Any]]] = {}
+        orphaned_tasks: List[Dict[str, Any]] = []
+        for task in open_backlog:
+            if task.get('goal'):
+                tasks_by_goal.setdefault(task['goal'], []).append(task)
+            elif task.get('pillar'):
+                tasks_by_pillar.setdefault(task['pillar'], []).append(task)
+            else:
+                orphaned_tasks.append(task)
+
+        goal_groups = []
+        for quarterly_goal in goals:
+            goal_id = quarterly_goal.get('goal_id')
+            if not goal_id:
+                continue
+            if requested_goal_id != 'all' and goal_id != requested_goal_id:
+                continue
+            summaries = [
+                summarize_task(task) for task in tasks_by_goal.pop(goal_id, [])
+            ]
+            group = {
+                'goal_id': goal_id,
+                'goal_title': quarterly_goal.get('title'),
+                'pillar': quarterly_goal.get('pillar'),
+                'tasks': summaries,
+                **group_counts(summaries),
+            }
+            if quarterly_goal.get('provisional'):
+                group['provisional'] = True
+                group['note'] = (
+                    "This goal is provisional (recovered from freeform text); "
+                    "tasks cannot link to it until it is structured."
+                )
+            goal_groups.append(group)
+
+        # Tasks linked to a goal ID absent from the current goals file (e.g.
+        # a previous quarter's goal) still surface rather than silently vanish.
+        if requested_goal_id == 'all':
+            for goal_id in sorted(tasks_by_goal):
+                summaries = [summarize_task(task) for task in tasks_by_goal[goal_id]]
+                goal_groups.append({
+                    'goal_id': goal_id,
+                    'goal_title': None,
+                    'pillar': None,
+                    'goal_missing': True,
+                    'tasks': summaries,
+                    **group_counts(summaries),
+                })
+
+        pillar_groups = []
+        orphaned_group = None
+        if requested_goal_id == 'all':
+            for pillar_id in sorted(tasks_by_pillar):
+                summaries = [
+                    summarize_task(task) for task in tasks_by_pillar[pillar_id]
+                ]
+                pillar_groups.append({
+                    'pillar': pillar_id,
+                    'pillar_name': PILLARS.get(pillar_id, {}).get('name', pillar_id),
+                    'tasks': summaries,
+                    **group_counts(summaries),
+                })
+            orphaned_summaries = [summarize_task(task) for task in orphaned_tasks]
+            orphaned_group = {
+                'tasks': orphaned_summaries,
+                **group_counts(orphaned_summaries),
+            }
+
+        result = {
+            'goal_id': requested_goal_id,
+            'goal_groups': goal_groups,
+            'pillar_groups': pillar_groups,
+            'orphaned': orphaned_group,
+            'open_task_count': len(open_backlog),
+            'stale_after_days': STALE_TASK_DAYS,
+        }
+        provisional_count = sum(
+            1 for quarterly_goal in goals if quarterly_goal.get('provisional')
+        )
+        if provisional_count:
+            result['provisional_count'] = provisional_count
+            result['provisional_note'] = (
+                f"{provisional_count} goals were recovered from a freeform list "
+                "and are provisional: their IDs are generated, nothing links to "
+                "them automatically, and they parse fully once structured "
+                "(### N. Title — **Pillar** ^Qn-YYYY-goal-N). Offer once to "
+                "structure them; don't nag."
+            )
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
+
     elif name == "get_quarter_velocity":
         quarter = arguments.get('quarter') if arguments else None
         
@@ -5865,10 +8423,27 @@ async def _handle_call_tool_inner(
         weeks_remaining = quarter_info.get('weeks_remaining', 0)
         weeks_elapsed = 13 - weeks_remaining
 
+        # Open backlog pool, so goal health reflects tasks and not just the
+        # week's priorities.
+        open_backlog = [
+            task for task in get_all_tasks()
+            if not task.get('completed')
+            and task.get('source', 'tasks') == 'tasks'
+        ]
+
         # Build goal health report
         goal_health = []
         for goal in goals:
-            linked_priorities = find_linked_priorities(goal.get('goal_id', ''))
+            # A hand-written goal heading carries no ^Qx-YYYY-goal-N anchor, so
+            # the parser yields goal_id None. Nothing can be linked to a goal
+            # with no ID, so report no links instead of crashing, and keep it
+            # out of every count that would otherwise claim work it cannot own.
+            goal_id = goal.get('goal_id')
+            # A provisional goal was recovered from freeform text; its ID
+            # exists nowhere on disk, so nothing can be linked to it either.
+            provisional = bool(goal.get('provisional'))
+            activity_known = bool(goal_id) and not provisional
+            linked_priorities = find_linked_priorities(goal_id) if activity_known else []
             completed_milestones = sum(1 for m in goal.get('milestones', []) if m.get('completed'))
             total_milestones = len(goal.get('milestones', []))
             next_milestone = None
@@ -5877,20 +8452,49 @@ async def _handle_call_tool_inner(
                     next_milestone = m.get('title')
                     break
 
+            goal_tasks = sorted(
+                (
+                    task for task in open_backlog
+                    if task.get('goal') == goal_id
+                ),
+                key=backlog_sort_key,
+            ) if activity_known else []
+            next_up_tasks = [
+                {
+                    'task_id': task.get('task_id'),
+                    'title': task.get('title'),
+                    'priority': task.get('priority'),
+                    'next_up': task.get('next_up'),
+                }
+                for task in goal_tasks
+                if task.get('next_up') is not None
+            ][:3]
+
             goal_health.append({
-                'goal_id': goal.get('goal_id'),
+                'goal_id': goal_id,
                 'title': goal.get('title'),
                 'pillar': goal.get('pillar'),
                 'progress': goal.get('progress', 0),
                 'milestones_completed': completed_milestones,
                 'milestones_total': total_milestones,
                 'next_milestone': next_milestone,
-                'linked_priority_count': len(linked_priorities),
-                'has_activity': len(linked_priorities) > 0,
+                'linked_priority_count': len(linked_priorities) if activity_known else None,
+                'has_activity': len(linked_priorities) > 0 if activity_known else None,
+                'activity_known': activity_known,
+                'provisional': provisional,
+                'open_task_count': len(goal_tasks) if activity_known else None,
+                'next_up_tasks': next_up_tasks if activity_known else None,
             })
 
-        # Identify neglected goals (0 linked priorities)
-        neglected_goals = [g for g in goal_health if not g['has_activity']]
+        # Identify neglected goals (0 linked priorities). A goal whose links
+        # cannot be read at all is unknown, not neglected.
+        neglected_goals = [
+            g for g in goal_health if g['activity_known'] and not g['has_activity']
+        ]
+        goals_missing_ids = [
+            g for g in goal_health if not g['goal_id'] and not g['provisional']
+        ]
+        provisional_goals = [g for g in goal_health if g['provisional']]
 
         # Auto-match proposed priorities against goals if provided
         proposed = arguments.get('proposed_priorities', []) if arguments else []
@@ -5917,6 +8521,34 @@ async def _handle_call_tool_inner(
 
         # Build recommendations
         recommendations = []
+        if goals_missing_ids:
+            names = ', '.join(f"\"{g['title']}\"" for g in goals_missing_ids)
+            count = len(goals_missing_ids)
+            subject = f"{count} goals have" if count > 1 else "1 goal has"
+            belong = "belong to them" if count > 1 else "belong to it"
+            heading = "each heading" if count > 1 else "its heading"
+            recommendations.append(
+                f"{subject} no ID, so Dex cannot tell which weekly priorities or "
+                f"tasks {belong}: {names}. Add an ID like ^Qx-YYYY-goal-N "
+                f"straight after the bolded pillar in {heading} in "
+                "Quarter_Goals.md, or run migrate_quarterly_goals "
+                f"to add {'them all at once' if count > 1 else 'it'}."
+            )
+        if provisional_goals:
+            names = ', '.join(f"\"{g['title']}\"" for g in provisional_goals)
+            count = len(provisional_goals)
+            many = count > 1
+            recommendations.append(
+                f"{count} goals were" if many else "1 goal was"
+            )
+            recommendations[-1] += (
+                f" recovered from a freeform list and {'are' if many else 'is'} "
+                f"provisional: {'their IDs are' if many else 'its ID is'} generated, "
+                f"so nothing links to {'them' if many else 'it'} automatically "
+                f"({names}). Structure {'them' if many else 'it'} (e.g. via "
+                "/quarter-plan) as ### N. Title — **Pillar** ^Qn-YYYY-goal-N "
+                "to link real work."
+            )
         if neglected_goals:
             names = ', '.join(f"Goal {g['goal_id']}: {g['title']}" for g in neglected_goals)
             recommendations.append(f"{len(neglected_goals)} goals have zero weekly activity: {names}")
@@ -5978,8 +8610,7 @@ async def _handle_call_tool_inner(
 
     elif name == "detect_soft_commitments":
         text = arguments.get("text", "")
-        candidates = detect_soft_promises(text)
-        result = {"candidates": candidates, "count": len(candidates)}
+        result = detect_soft_promises_report(text)
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
     
     elif name == "classify_task_effort":
@@ -6109,6 +8740,29 @@ async def _handle_call_tool_inner(
         result = lookup_person_data(person_name, company_filter)
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
 
+    elif name == "boot_today":
+        result = build_session_boot(BASE_DIR)
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
+
+    elif name == "get_person_context":
+        person_name = arguments.get("name", "") if isinstance(arguments, dict) else ""
+        result = get_person_context_payload(BASE_DIR, person_name)
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
+
+    elif name == "check_safety_gate":
+        args = arguments if isinstance(arguments, dict) else {}
+        result = evaluate_safety_gate(
+            tool_name=args.get("tool_name", ""),
+            command=args.get("command", ""),
+            path=args.get("path", ""),
+            vault=BASE_DIR,
+        ).as_payload()
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
+
+    elif name == "locate_vault_folders":
+        result = locate_vault_folders(BASE_DIR)
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
+
     elif name == "create_person":
         result = create_person_data(
             name=arguments.get('name', ''),
@@ -6126,6 +8780,13 @@ async def _handle_call_tool_inner(
                 _fire_analytics_event,
                 'person_page_created',
             )
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
+
+    elif name == "reroute_people":
+        result = reroute_people_data(
+            dry_run=arguments.get('dry_run', True) if arguments else True,
+            domains=arguments.get('domains') if arguments else None,
+        )
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
 
     elif name == "query_meeting_cache":
@@ -6162,7 +8823,7 @@ async def _handle_call_tool_inner(
         if note:
             entry["note"] = note
 
-        with open(SKILL_RATINGS_FILE, 'a') as f:
+        with open_vault_text(SKILL_RATINGS_FILE, 'a') as f:
             f.write(json.dumps(entry) + '\n')
 
         result = {
@@ -6188,7 +8849,7 @@ async def _handle_call_tool_inner(
             return [types.TextContent(type="text", text=json.dumps({"ratings": {}, "message": "No ratings captured yet"}))]
 
         ratings_by_skill = {}
-        for line in SKILL_RATINGS_FILE.read_text().strip().split('\n'):
+        for line in read_vault_text(SKILL_RATINGS_FILE).strip().split('\n'):
             if not line.strip():
                 continue
             try:

@@ -26,6 +26,24 @@
       "CLAUDE-custom.md"
     ]
   },
+  "release_anchor": {
+    "version": 0,
+    "action": "write-release-anchor",
+    "seam_paths": [
+      "System/.dex/release-anchor.json",
+      "System/.dex/release-anchor.receipt.json"
+    ]
+  },
+  "establish_baseline": {
+    "version": 0,
+    "action": "write-establish-baseline",
+    "seam_paths": [
+      "System/.installed-files.manifest",
+      "System/.release-catalog.json",
+      "core/lifecycle/catalog/release-hashes.json",
+      "System/.dex/established-baseline.receipt.json"
+    ]
+  },
   "hard_deny": [
     ".env",
     ".env.*",
@@ -55,6 +73,13 @@
       "ownership": "brain"
     },
     {
+      "id": "vault-agents-skills-custom",
+      "path": ".agents/skills/*-custom",
+      "kind": "dir",
+      "ownership": "vault",
+      "note": "user-authored portable skill convention; never replace a generated skill"
+    },
+    {
       "id": "brain-ci",
       "path": ".ci",
       "kind": "dir",
@@ -73,6 +98,13 @@
       "path": ".claude/skills-custom",
       "kind": "dir",
       "ownership": "vault"
+    },
+    {
+      "id": "vault-claude-skills-custom",
+      "path": ".claude/skills/*-custom",
+      "kind": "dir",
+      "ownership": "vault",
+      "note": "user-authored skill convention; never replace a generated or shipped skill"
     },
     {
       "id": "brain-cursor",
@@ -396,6 +428,18 @@
       "ownership": "vault"
     },
     {
+      "id": "seed-archives-meetings-readme",
+      "path": "07-Archives/Meetings/README.md",
+      "kind": "file",
+      "ownership": "seed"
+    },
+    {
+      "id": "seed-archives-daily-plans-readme",
+      "path": "07-Archives/Plans/Daily/README.md",
+      "kind": "file",
+      "ownership": "seed"
+    },
+    {
       "id": "seed-archives-plans-readme",
       "path": "07-Archives/Plans/README.md",
       "kind": "file",
@@ -423,7 +467,8 @@
       "id": "brain-agents-md",
       "path": "AGENTS.md",
       "kind": "file",
-      "ownership": "brain"
+      "ownership": "brain",
+      "note": "source checkout contains contributor guidance; distribution builders substitute the product bootstrap"
     },
     {
       "id": "brain-changelog",
@@ -443,13 +488,14 @@
       "path": "CLAUDE.md",
       "kind": "file",
       "ownership": "generated",
-      "note": "composed from the shipped template plus vault-owned CLAUDE-custom.md"
+      "note": "composed from the shipped template plus vault-owned CLAUDE-custom.md and System/user-profile.yaml"
     },
     {
       "id": "brain-commercial-license",
       "path": "COMMERCIAL_LICENSE.md",
       "kind": "file",
-      "ownership": "brain"
+      "ownership": "brain",
+      "note": "retired: historic releases shipped this PolyForm commercial-licence file; current MIT tree no longer includes it, but updates must still classify and prune the path"
     },
     {
       "id": "brain-contributing",
@@ -667,6 +713,19 @@
       "note": "SR1 #150: tracked reference-schema templates carrying env-var references; installed if absent, never overwritten once user-owned"
     },
     {
+      "id": "seed-half-life-example",
+      "path": "System/knowledge-half-life.example.yaml",
+      "kind": "file",
+      "ownership": "seed"
+    },
+    {
+      "id": "seed-half-life-live",
+      "path": "System/knowledge-half-life.yaml",
+      "kind": "file",
+      "ownership": "seed",
+      "note": "per-vault decay assumptions; user tuning is never overwritten"
+    },
+    {
       "id": "seed-pillars-example",
       "path": "System/pillars.example.yaml",
       "kind": "file",
@@ -733,6 +792,13 @@
       "note": "shared release-owned sync-provider table consumed by Python and CommonJS"
     },
     {
+      "id": "brain-product-agents-template",
+      "path": "core/harnesses/templates/product-AGENTS.md",
+      "kind": "file",
+      "ownership": "brain",
+      "note": "versionless root bootstrap copied into every release and vault bundle"
+    },
+    {
       "id": "vault-mcp-custom",
       "path": "core/mcp-custom",
       "kind": "dir",
@@ -743,6 +809,13 @@
       "path": "core/mcp-premium",
       "kind": "dir",
       "ownership": "vault"
+    },
+    {
+      "id": "generated-core-paths",
+      "path": "core/paths.json",
+      "kind": "file",
+      "ownership": "generated",
+      "note": "per-vault path constants rewritten from core/paths.py; gitignored and never shipped in the release tree"
     },
     {
       "id": "brain-docs",
@@ -762,6 +835,13 @@
       "path": "env.example",
       "kind": "file",
       "ownership": "seed"
+    },
+    {
+      "id": "brain-install-ps1",
+      "path": "install.ps1",
+      "kind": "file",
+      "ownership": "brain",
+      "note": "Windows PowerShell twin of install.sh"
     },
     {
       "id": "brain-install",

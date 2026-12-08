@@ -43,6 +43,12 @@ SUPPORTED_CONTRACT_VERSIONS = (1, CONTRACT_VERSION)
 VAULT_SCHEMA_SUPPORTED = ">=1 <2"
 ANALYTICS_ATTEMPT_RECEIPT_RELATIVE = "System/.dex/analytics-attempts.jsonl"
 AUTOMATION_OWNERSHIP_RELATIVE = "System/.dex/automation-ownership.json"
+# The adoption log is a runtime file that two callers mutate: feature ticks and
+# consent decisions. Both go through one service operation so a concurrent pair
+# cannot lose a whole-file change. The cap is generous against a shipped starter
+# of a few kilobytes and still bounds the transaction read.
+USAGE_LOG_RELATIVE = "System/usage_log.md"
+USAGE_LOG_TRANSACTION_MAX_BYTES = 256 * 1024
 AUTOMATION_OWNERSHIP_TRANSACTION_MAX_BYTES = 64 * 1024
 # A receipt retains a bounded rolling history. A prior release could write one
 # safe record beyond the retained cap, so the transaction has exactly that
@@ -98,7 +104,10 @@ class Rule:
     """One ownership rule. ``path`` is vault-relative, POSIX separators.
 
     ``kind`` is ``"file"`` (exact match) or ``"dir"`` (the path itself and
-    everything under it). ``note`` documents WHY, for humans and reviews.
+    everything under it). Directory paths may contain shell-style wildcards;
+    matching is segment-aware so a ``*-custom`` namespace cannot consume a
+    slash and accidentally classify a sibling subtree. ``note`` documents WHY,
+    for humans and reviews.
     """
 
     rule_id: str
@@ -134,6 +143,13 @@ RULES: tuple[Rule, ...] = (
     _r("brain-dot-scripts", ".scripts", "dir", "brain"),
     _r("brain-packages", "packages", "dir", "brain",
        "package sources are brain; the committed dist/ views are generated (below)"),
+    _r(
+        "brain-product-agents-template",
+        "core/harnesses/templates/product-AGENTS.md",
+        "file",
+        "brain",
+        "versionless root bootstrap copied into every release and vault bundle",
+    ),
     _r("brain-claude", ".claude", "dir", "brain",
        "shipped skills/hooks/flows; user skills belong in .claude/skills-custom/ (vault)"),
     _r("brain-agents", ".agents", "dir", "brain"),
@@ -177,14 +193,30 @@ RULES: tuple[Rule, ...] = (
        "file", "brain"),
     _r("brain-staging", "staging", "dir", "brain",
        "dev-only staging scaffolding; excluded from releases"),
-    _r("brain-agents-md", "AGENTS.md", "file", "brain"),
+    _r(
+        "brain-agents-md",
+        "AGENTS.md",
+        "file",
+        "brain",
+        "source checkout contains contributor guidance; distribution builders substitute the product bootstrap",
+    ),
     _r("brain-readme", "README.md", "file", "brain"),
     _r("brain-changelog", "CHANGELOG.md", "file", "brain"),
     _r("brain-contributing", "CONTRIBUTING.md", "file", "brain"),
     _r("brain-license", "LICENSE", "file", "brain"),
-    _r("brain-commercial-license", "COMMERCIAL_LICENSE.md", "file", "brain"),
+    _r(
+        "brain-commercial-license",
+        "COMMERCIAL_LICENSE.md",
+        "file",
+        "brain",
+        "retired: historic releases shipped this PolyForm commercial-licence file; "
+        "current MIT tree no longer includes it, but updates must still classify "
+        "and prune the path",
+    ),
     _r("brain-distribution-ready", "DISTRIBUTION_READY.md", "file", "brain"),
     _r("brain-install", "install.sh", "file", "brain"),
+    _r("brain-install-ps1", "install.ps1", "file", "brain",
+       "Windows PowerShell twin of install.sh"),
     _r("brain-package-json", "package.json", "file", "brain"),
     _r("brain-package-lock", "package-lock.json", "file", "brain"),
     _r("brain-pyproject", "pyproject.toml", "file", "brain"),
@@ -209,6 +241,9 @@ RULES: tuple[Rule, ...] = (
     _r("seed-pillars-live", "System/pillars.yaml", "file", "seed",
        "shipped empty; user pillar registry — never overwritten"),
     _r("seed-pillars-example", "System/pillars.example.yaml", "file", "seed"),
+    _r("seed-half-life-live", "System/knowledge-half-life.yaml", "file", "seed",
+       "per-vault decay assumptions; user tuning is never overwritten"),
+    _r("seed-half-life-example", "System/knowledge-half-life.example.yaml", "file", "seed"),
     _r("seed-trusted-mcps-example", "System/trusted-mcps.example.yaml", "file", "seed"),
     _r("seed-mcp-example", "System/.mcp.json.example", "file", "seed"),
     _r("seed-env-example", "env.example", "file", "seed"),
@@ -256,13 +291,21 @@ RULES: tuple[Rule, ...] = (
        "file", "seed"),
     _r("seed-archives-readme", "07-Archives/README.md", "file", "seed"),
     _r("seed-archives-plans-readme", "07-Archives/Plans/README.md", "file", "seed"),
+    _r("seed-archives-daily-plans-readme", "07-Archives/Plans/Daily/README.md",
+       "file", "seed"),
+    _r("seed-archives-meetings-readme", "07-Archives/Meetings/README.md", "file",
+       "seed"),
     _r("seed-archives-projects-readme", "07-Archives/Projects/README.md", "file",
        "seed"),
     _r("seed-archives-reviews-readme", "07-Archives/Reviews/README.md", "file", "seed"),
 
     # --- generated: machine-derived, regenerated ---------------------------
+    _r("generated-core-paths", "core/paths.json", "file", "generated",
+       "per-vault path constants rewritten from core/paths.py; gitignored "
+       "and never shipped in the release tree"),
     _r("generated-claude-md", "CLAUDE.md", "file", "generated",
-       "composed from the shipped template plus vault-owned CLAUDE-custom.md"),
+       "composed from the shipped template plus vault-owned CLAUDE-custom.md "
+       "and System/user-profile.yaml"),
     _r("generated-contracts-dist", "packages/dex-contracts/dist", "dir", "generated",
        "committed for cross-repo consumption; regenerated by scripts/generate-*.py; "
        "drift is CI-gated"),
@@ -340,6 +383,10 @@ RULES: tuple[Rule, ...] = (
        "removal approval"),
     _r("vault-claude-custom", "CLAUDE-custom.md", "file", "vault",
        "the one canonical home for user instructions (Vault_Contract §5)"),
+    _r("vault-claude-skills-custom", ".claude/skills/*-custom", "dir", "vault",
+       "user-authored skill convention; never replace a generated or shipped skill"),
+    _r("vault-agents-skills-custom", ".agents/skills/*-custom", "dir", "vault",
+       "user-authored portable skill convention; never replace a generated skill"),
     _r("vault-skills-custom", ".claude/skills-custom", "dir", "vault"),
     _r("vault-mcp-custom", "core/mcp-custom", "dir", "vault"),
     _r("vault-mcp-premium", "core/mcp-premium", "dir", "vault"),
@@ -524,6 +571,7 @@ ONBOARDING_PROVISION_PATHS = frozenset(
         "System/pillars.yaml",
         "System/.onboarding-complete",
         "System/.onboarding-session.json",
+        "System/.dex/harness-profile.json",
         "CLAUDE.md",
         ".mcp.json",
         "core/paths.json",
@@ -543,6 +591,52 @@ ONBOARDING_PROVISION_PATHS = frozenset(
 CUSTOMIZATION_MIGRATION_SEAMS_VERSION = 0
 CUSTOMIZATION_MIGRATION_SEAM_PREFIXES = ("System/.dex/customization-migrations/",)
 CUSTOMIZATION_MIGRATION_SEAM_PATHS = ("CLAUDE-custom.md",)
+
+# Release-anchor seam (A2 addition, adversarial review 2026-09-05 conditions
+# C1-C3). The re-anchor flow writes exactly one evidence artifact plus its
+# audit receipt, both in one transaction. EXACT FILE PATHS ONLY — no
+# directory grant, no prefix: granting "System/.dex/" (or any slashless
+# prefix) would quietly authorize the ledger, adoption receipts, health
+# state, and the topology marker (review §2.11). The anchor deliberately
+# does NOT join the customization-migration seam list, so a migration-
+# consented transaction can never write or overwrite the anchor under a
+# consent the user gave for something else.
+RELEASE_ANCHOR_SEAMS_VERSION = 0
+RELEASE_ANCHOR_RELATIVE = "System/.dex/release-anchor.json"
+RELEASE_ANCHOR_RECEIPT_RELATIVE = "System/.dex/release-anchor.receipt.json"
+RELEASE_ANCHOR_SEAM_PATHS = (
+    RELEASE_ANCHOR_RELATIVE,
+    RELEASE_ANCHOR_RECEIPT_RELATIVE,
+)
+
+# DEX-135: UNKNOWN-identity baseline establishment writes only these
+# generated identity records plus an audit receipt. Exact paths only —
+# never a directory or prefix grant.
+ESTABLISH_BASELINE_SEAMS_VERSION = 0
+ESTABLISH_BASELINE_RECEIPT_RELATIVE = "System/.dex/established-baseline.receipt.json"
+ESTABLISH_BASELINE_SEAM_PATHS = (
+    "System/.installed-files.manifest",
+    "System/.release-catalog.json",
+    "core/lifecycle/catalog/release-hashes.json",
+    ESTABLISH_BASELINE_RECEIPT_RELATIVE,
+)
+
+# Transition capsules snapshot the two reset-owned config files before a
+# re-onboarding mutates them. They live outside the update lane's capsule root
+# because its status projection treats every entry there as an update capsule.
+TRANSITION_CAPSULE_PREFIX = "System/.dex/transition-capsules/"
+TRANSITION_RESTORE_PATHS = frozenset(
+    {
+        "System/user-profile.yaml",
+        "System/pillars.yaml",
+    }
+)
+CONFLICT_RESOLUTION_CUSTOM_NAMESPACE_RULE_IDS = frozenset(
+    {
+        "vault-claude-skills-custom",
+        "vault-agents-skills-custom",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -595,8 +689,16 @@ def update_write_verdict(
         "legacy-qmd-reconciliation",
         "onboarding-context",
         "onboarding-provision",
+        "transition-capsule",
+        "transition-restore",
         "analytics-receipt",
         "automation-ownership",
+        "conflict-resolution",
+        "adoption-rewind",
+        "release-anchor",
+        "establish-baseline",
+        "usage-log",
+        "dev-leftover-tidy",
     ):
         raise ValueError(f"unknown write operation: {operation}")
 
@@ -636,6 +738,52 @@ def update_write_verdict(
             candidate,
             False,
             "outside-onboarding-provision",
+            resolution.ownership if resolution is not None else None,
+            resolution.rule_id if resolution is not None else None,
+        )
+
+    if operation in ("transition-capsule", "transition-restore"):
+        outside_reason = f"outside-{operation}"
+        try:
+            denied = is_denied(path)
+            candidate = _normalize(path)
+        except ContractViolation:
+            return WriteVerdict(
+                str(path),
+                False,
+                outside_reason,
+                None,
+                None,
+            )
+        try:
+            resolution = resolve(candidate)
+        except ContractViolation:
+            resolution = None
+        if denied:
+            return WriteVerdict(
+                candidate,
+                False,
+                "deny",
+                resolution.ownership if resolution is not None else None,
+                resolution.rule_id if resolution is not None else None,
+            )
+        allowed = (
+            candidate.startswith(TRANSITION_CAPSULE_PREFIX)
+            if operation == "transition-capsule"
+            else candidate in TRANSITION_RESTORE_PATHS
+        )
+        if allowed:
+            return WriteVerdict(
+                candidate,
+                True,
+                f"write-{operation}",
+                resolution.ownership if resolution is not None else None,
+                resolution.rule_id if resolution is not None else None,
+            )
+        return WriteVerdict(
+            candidate,
+            False,
+            outside_reason,
             resolution.ownership if resolution is not None else None,
             resolution.rule_id if resolution is not None else None,
         )
@@ -760,6 +908,43 @@ def update_write_verdict(
             resolution.rule_id if resolution is not None else None,
         )
 
+    if operation == "usage-log":
+        # Deliberately as narrow as the receipt rule: this operation exists so
+        # feature ticks and consent decisions share one guarded writer, and it
+        # may touch exactly one path.
+        try:
+            denied = is_denied(path)
+            candidate = _normalize(path)
+        except ContractViolation:
+            return WriteVerdict(str(path), False, "outside-usage-log", None, None)
+        try:
+            resolution = resolve(candidate)
+        except ContractViolation:
+            resolution = None
+        if denied:
+            return WriteVerdict(
+                candidate,
+                False,
+                "deny",
+                resolution.ownership if resolution is not None else None,
+                resolution.rule_id if resolution is not None else None,
+            )
+        if candidate == USAGE_LOG_RELATIVE:
+            return WriteVerdict(
+                candidate,
+                True,
+                "write-usage-log",
+                resolution.ownership if resolution is not None else None,
+                resolution.rule_id if resolution is not None else None,
+            )
+        return WriteVerdict(
+            candidate,
+            False,
+            "outside-usage-log",
+            resolution.ownership if resolution is not None else None,
+            resolution.rule_id if resolution is not None else None,
+        )
+
     if operation == "analytics-receipt":
         try:
             denied = is_denied(path)
@@ -840,6 +1025,53 @@ def update_write_verdict(
             resolution.rule_id,
         )
 
+    if operation == "dev-leftover-tidy":
+        from core.dev_only import (
+            is_dev_leftover_archive_path,
+            is_tidable_leftover_source,
+        )
+
+        try:
+            denied = is_denied(path)
+            candidate = _normalize(path)
+        except ContractViolation:
+            return WriteVerdict(
+                str(path),
+                False,
+                "unclassified-never-write",
+                None,
+                None,
+            )
+        try:
+            resolution = resolve(candidate)
+        except ContractViolation:
+            resolution = None
+        if denied:
+            return WriteVerdict(
+                candidate,
+                False,
+                "deny",
+                resolution.ownership if resolution is not None else None,
+                resolution.rule_id if resolution is not None else None,
+            )
+        if is_dev_leftover_archive_path(candidate) or is_tidable_leftover_source(
+            candidate
+        ):
+            return WriteVerdict(
+                candidate,
+                True,
+                "write-dev-leftover-tidy",
+                resolution.ownership if resolution is not None else None,
+                resolution.rule_id if resolution is not None else None,
+            )
+        return WriteVerdict(
+            candidate,
+            False,
+            "outside-dev-leftover-tidy",
+            resolution.ownership if resolution is not None else None,
+            resolution.rule_id if resolution is not None else None,
+        )
+
     if operation == "customization-migration":
         try:
             denied = is_denied(path)
@@ -886,6 +1118,161 @@ def update_write_verdict(
             resolution.ownership if resolution is not None else None,
             resolution.rule_id if resolution is not None else None,
         )
+
+    if operation == "release-anchor":
+        # C2: this branch TERMINATES. It must never fall through to the
+        # generic mutation policy (the conflict-resolution/adoption-rewind
+        # idiom) — falling through would let the anchor operation write
+        # brain and generated paths wholesale (review §2.11 hazard 2).
+        try:
+            denied = is_denied(path)
+            candidate = _normalize(path)
+        except ContractViolation:
+            return WriteVerdict(
+                str(path),
+                False,
+                "unclassified-never-write",
+                None,
+                None,
+            )
+
+        try:
+            resolution = resolve(candidate)
+        except ContractViolation:
+            resolution = None
+
+        if denied:
+            return WriteVerdict(
+                candidate,
+                False,
+                "deny",
+                resolution.ownership if resolution is not None else None,
+                resolution.rule_id if resolution is not None else None,
+            )
+
+        if candidate in RELEASE_ANCHOR_SEAM_PATHS:
+            return WriteVerdict(
+                candidate,
+                True,
+                "write-release-anchor",
+                resolution.ownership if resolution is not None else None,
+                resolution.rule_id if resolution is not None else None,
+            )
+
+        return WriteVerdict(
+            candidate,
+            False,
+            "outside-release-anchor",
+            resolution.ownership if resolution is not None else None,
+            resolution.rule_id if resolution is not None else None,
+        )
+
+    if operation == "establish-baseline":
+        # Same terminating shape as release-anchor: exact identity-record
+        # paths only. Falling through would let this repair write brain
+        # files wholesale.
+        try:
+            denied = is_denied(path)
+            candidate = _normalize(path)
+        except ContractViolation:
+            return WriteVerdict(
+                str(path),
+                False,
+                "unclassified-never-write",
+                None,
+                None,
+            )
+
+        try:
+            resolution = resolve(candidate)
+        except ContractViolation:
+            resolution = None
+
+        if denied:
+            return WriteVerdict(
+                candidate,
+                False,
+                "deny",
+                resolution.ownership if resolution is not None else None,
+                resolution.rule_id if resolution is not None else None,
+            )
+
+        if candidate in ESTABLISH_BASELINE_SEAM_PATHS:
+            return WriteVerdict(
+                candidate,
+                True,
+                "write-establish-baseline",
+                resolution.ownership if resolution is not None else None,
+                resolution.rule_id if resolution is not None else None,
+            )
+
+        return WriteVerdict(
+            candidate,
+            False,
+            "outside-establish-baseline",
+            resolution.ownership if resolution is not None else None,
+            resolution.rule_id if resolution is not None else None,
+        )
+
+    if operation == "conflict-resolution":
+        try:
+            denied = is_denied(path)
+            candidate = _normalize(path)
+            resolution = resolve(candidate)
+        except ContractViolation:
+            return WriteVerdict(
+                str(path),
+                False,
+                "unclassified-never-write",
+                None,
+                None,
+            )
+        if denied:
+            return WriteVerdict(
+                candidate,
+                False,
+                "deny",
+                resolution.ownership,
+                resolution.rule_id,
+            )
+        if resolution.rule_id in CONFLICT_RESOLUTION_CUSTOM_NAMESPACE_RULE_IDS:
+            return WriteVerdict(
+                resolution.path,
+                not exists,
+                "write-if-absent",
+                resolution.ownership,
+                resolution.rule_id,
+            )
+
+    if operation == "adoption-rewind":
+        try:
+            denied = is_denied(path)
+            candidate = _normalize(path)
+            resolution = resolve(candidate)
+        except ContractViolation:
+            return WriteVerdict(
+                str(path),
+                False,
+                "unclassified-never-write",
+                None,
+                None,
+            )
+        if denied:
+            return WriteVerdict(
+                candidate,
+                False,
+                "deny",
+                resolution.ownership,
+                resolution.rule_id,
+            )
+        if resolution.rule_id in CONFLICT_RESOLUTION_CUSTOM_NAMESPACE_RULE_IDS:
+            return WriteVerdict(
+                resolution.path,
+                True,
+                "restore-custom-sidecar",
+                resolution.ownership,
+                resolution.rule_id,
+            )
 
     try:
         resolution = resolve(path)
@@ -942,6 +1329,24 @@ def is_denied(path: str) -> bool:
     return False
 
 
+def _matches_dir_rule(candidate: str, rule_path: str) -> bool:
+    """Return whether ``candidate`` is a directory rule's path or descendant.
+
+    Most rules are literal prefixes. A small number intentionally use a
+    segment wildcard (currently ``*-custom``) to describe user namespaces;
+    matching each segment independently keeps ``*`` from crossing a slash.
+    """
+    rule_segments = rule_path.split("/")
+    candidate_segments = candidate.split("/")
+    if len(candidate_segments) < len(rule_segments):
+        return False
+    matched_segments = candidate_segments[: len(rule_segments)]
+    return all(
+        fnmatch.fnmatchcase(candidate_segment, rule_segment)
+        for candidate_segment, rule_segment in zip(matched_segments, rule_segments)
+    )
+
+
 def resolve(path: str) -> Resolution:
     """Resolve ``path`` to its ownership class.
 
@@ -960,7 +1365,7 @@ def resolve(path: str) -> Resolution:
                 # Exact file match always wins outright.
                 return Resolution(candidate, rule.ownership, rule.rule_id, denied)
         else:
-            if candidate == rule.path or candidate.startswith(rule.path + "/"):
+            if _matches_dir_rule(candidate, rule.path):
                 specificity = rule.path.count("/") + 1
                 if specificity > best_specificity:
                     best = rule
@@ -1099,6 +1504,8 @@ def build_contract_schema(
             "ownership_classes",
             "mutation_policy",
             "customization_migration",
+            "release_anchor",
+            "establish_baseline",
             "hard_deny",
             "vault_regions",
             "rules",
@@ -1144,6 +1551,46 @@ def build_contract_schema(
                     "seam_paths": {
                         "type": "array",
                         "items": {"type": "string", "minLength": 1},
+                        "uniqueItems": True,
+                    },
+                },
+            },
+            "release_anchor": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "version",
+                    "action",
+                    "seam_paths",
+                ],
+                "properties": {
+                    "version": {"const": RELEASE_ANCHOR_SEAMS_VERSION},
+                    "action": {"const": "write-release-anchor"},
+                    # Deliberately no seam_prefixes: the anchor seam grants
+                    # exact file paths only (review §2.11).
+                    "seam_paths": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1},
+                        "minItems": 1,
+                        "uniqueItems": True,
+                    },
+                },
+            },
+            "establish_baseline": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "version",
+                    "action",
+                    "seam_paths",
+                ],
+                "properties": {
+                    "version": {"const": ESTABLISH_BASELINE_SEAMS_VERSION},
+                    "action": {"const": "write-establish-baseline"},
+                    "seam_paths": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1},
+                        "minItems": 1,
                         "uniqueItems": True,
                     },
                 },
@@ -1232,6 +1679,16 @@ def build_contract_document(
             "action": "write-with-user-approval",
             "seam_prefixes": list(CUSTOMIZATION_MIGRATION_SEAM_PREFIXES),
             "seam_paths": list(CUSTOMIZATION_MIGRATION_SEAM_PATHS),
+        },
+        "release_anchor": {
+            "version": RELEASE_ANCHOR_SEAMS_VERSION,
+            "action": "write-release-anchor",
+            "seam_paths": list(RELEASE_ANCHOR_SEAM_PATHS),
+        },
+        "establish_baseline": {
+            "version": ESTABLISH_BASELINE_SEAMS_VERSION,
+            "action": "write-establish-baseline",
+            "seam_paths": list(ESTABLISH_BASELINE_SEAM_PATHS),
         },
         "hard_deny": list(HARD_DENY_PATTERNS),
         "vault_regions": list(VAULT_REGIONS),

@@ -93,7 +93,9 @@ def test_meeting_intel_auth_points_missing_keys_to_granola_setup(tmp_path: Path)
 def test_install_instructions_detect_the_app_without_claiming_connection() -> None:
     install_text = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
 
-    assert "/Applications/Granola.app" in install_text
+    assert "core.integrations.granola_paths" in install_text
+    assert "--json" in install_text
+    assert "Granola app check skipped" in install_text
     assert "Granola app detected" in install_text
     assert "/granola-setup" in install_text
     assert "If the app is present, the API key is configured" not in install_text
@@ -104,7 +106,7 @@ def test_install_instructions_detect_the_app_without_claiming_connection() -> No
 def test_onboarding_granola_detection_checks_the_application(monkeypatch, tmp_path: Path) -> None:
     app_path = tmp_path / "Granola.app"
     monkeypatch.setattr(onboarding_server.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(onboarding_server, "GRANOLA_APP_PATH", app_path, raising=False)
+    monkeypatch.setenv("DEX_GRANOLA_APP", str(app_path))
 
     assert onboarding_server.check_granola()["installed"] is False
 
@@ -113,6 +115,15 @@ def test_onboarding_granola_detection_checks_the_application(monkeypatch, tmp_pa
     assert detected["installed"] is True
     assert detected["app_found"] is True
     assert detected["path"] == str(app_path)
+
+
+def test_onboarding_server_does_not_hardcode_the_mac_granola_app() -> None:
+    text = (REPO_ROOT / "core" / "mcp" / "onboarding_server.py").read_text(
+        encoding="utf-8"
+    )
+    assert "/Applications/Granola.app" not in text
+    assert "GRANOLA_APP_PATH" not in text
+    assert "check_granola_status" in text
 
 
 @pytest.mark.parametrize(
@@ -168,7 +179,7 @@ def test_onboarding_offers_detected_meeting_sources_before_step_one() -> None:
     early_offer = text[meeting_sources_index:step_one_index]
 
     assert calendar_index < meeting_sources_index < step_one_index
-    assert "node .claude/hooks/integration-concierge.cjs" in early_offer
+    assert "node core/integrations/integration-concierge.cjs" in early_offer
     assert all(name in early_offer for name in ("Granola", "Zoom", "Teams"))
     assert "import-transcript-folder" in early_offer
     assert "background" in early_offer

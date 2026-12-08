@@ -35,9 +35,12 @@ Agent tool, using the self-contained prompt in this skill's
 1. Read `.claude/skills/daily-plan/AGENT_INSTRUCTIONS.md`.
 2. Substitute its placeholders (`{{TARGET_DATE}}`, `{{TARGET_DATE_PLUS_1}}`,
    `{{DAY_NAME}}`, `{{MONTH}}`, `{{DD}}`).
-3. Call the Agent tool with `subagent_type: "general-purpose"`, that prompt, and
-   a short description.
-4. Verify it wrote the draft plan to `07-Archives/Plans/YYYY-MM-DD.md`, then run
+3. Call the Agent tool with `subagent_type: "general-purpose"`,
+   `model: "sonnet"`, that prompt, and a short description. The brief is
+   mechanical gathering, so it runs on the fast tier declared by this skill's
+   `model_routing.steps.data-gathering`; the judgement calls stay in this
+   conversation on the default model.
+4. Verify it wrote the draft plan to the resolved daily-plan folder (see Daily plan folder), then run
    the remaining interactive steps from its findings and present the plan.
 5. **Close out every `<!-- NEEDS TASK -->` line in the draft.** The subagent
    never creates tasks, so a focus candidate with no existing task is written
@@ -76,9 +79,17 @@ review check, Dex Inbox triage, the meeting-task review and goal-link
 confirmations, inbound external task review, pushing focus tasks to Reminders,
 and usage tracking. These need the user, so they must not be delegated.
 
+Previous-working-day notes (Step 5.10c) are gathering, not the yesterday's
+review check. That step lives in `AGENT_INSTRUCTIONS.md` so a customization of
+it reaches the subagent. The written plan must show the post-condition: notes
+found for a named date/file, or none.
+
 ## Purpose
 
 Generate your daily plan with full context awareness. Automatically gathers information from your calendar, tasks, meetings, relationships, and weekly progress to create a focused plan with genuine situational awareness.
+
+Do not harvest improvement ideas during this skill. The morning plan must not
+turn chat history into the improvements backlog.
 
 ## Usage
 
@@ -94,13 +105,29 @@ Before executing this command, read `System/user-profile.yaml` → `communicatio
 
 ---
 
-## Step 0: Process Unprocessed Meetings
+## Step 0: Process Unprocessed Meetings (only when something is waiting)
 
-Before gathering context, ensure recent meetings are in the vault by running `/process-meetings`. This pulls any unprocessed meetings from the meeting source (Otter.ai, Granola, etc.), creates meeting notes, updates person/company pages, and extracts tasks — so the daily plan has complete data from yesterday and any earlier gaps.
+Before gathering context, ask the session-start sweep how many meeting records
+are still waiting, without re-scanning the vault yourself. The count mode
+prints one integer, bypasses the sweep's once-per-30-minutes notice throttle,
+and writes nothing, so it is safe to call every morning:
 
-- If no new meetings are found, continue silently
-- If meetings are processed, note the count and use the extracted context in the plan
-- Do NOT ask for a skill rating after this sub-step — save that for the end of the full plan
+```bash
+node .claude/hooks/meeting-queue-check.cjs --count
+```
+
+Branch on the answer:
+
+- **`0`:** skip this step entirely and say nothing. Yesterday evening's review
+  already ran the catch-up pass, so on most mornings this is the answer, and
+  re-running a full seven-day `/process-meetings` here found nothing new while
+  costing minutes.
+- **Above `0`:** run `/process-meetings`. This creates meeting notes, updates
+  person/company pages, and extracts tasks, so the plan has complete data.
+  Note the count and use the extracted context in the plan. Do NOT ask for a
+  skill rating after this sub-step — save that for the end of the full plan.
+- **The command fails or prints nothing:** treat that as unknown, not as zero:
+  run `/process-meetings` as before.
 
 ## Step 0.5: Dex Inbox Check (Phone Captures)
 
@@ -115,6 +142,10 @@ Use: reminders_list_items(list_name="Dex Inbox")
 If items found, triage them before building the plan so task counts are accurate. See Step 5.10a for the full triage flow.
 
 **If empty:** Skip silently.
+
+## Step 0.6: Project related tasks (one ask, then never again)
+
+Call `refresh_project_related_tasks` with no path. If the result is `needs_opt_in`, ask once using the returned `ask` text, then call `set_project_related_tasks` with their yes or no. If the result is `on` or `off`, or the tool is unavailable, skip silently. Do not write project pages by hand.
 
 ---
 
@@ -200,8 +231,12 @@ This is critical for genuine situational awareness. Extract:
 
 ### 5.2 Calendar Capacity Analysis (NEW)
 
+Calendar events come from the delegated gatherer. That gatherer reads
+`calendar.provider` in `System/user-profile.yaml` and uses Google Workspace MCP
+when the provider is `google`, or calendar-mcp when it is not.
+
 ```
-Use: analyze_calendar_capacity(days_ahead=1, events=[...from calendar MCP...])
+Use: analyze_calendar_capacity(days_ahead=1, events=[...from the configured calendar source...])
 ```
 
 Understand the *shape* of today:
@@ -326,7 +361,7 @@ Check if any tasks were completed on phone since the last plan:
 Use: reminders_list_completed(list_name="Dex Today")
 ```
 
-**If the tool is unavailable or errors** (Apple Reminders sync is optional and may not be set up on this machine): skip this step silently — do not surface an error for a feature the user never enabled. Note: Reminders access never works when Claude Code runs inside the VS Code extension (macOS never shows the permission dialog to that process) — see the known limitation in `06-Resources/Dex_System/Calendar_Setup.md`. Do not advise reinstalling or reconfiguring; skip silently.
+**If the tool is unavailable or errors** (Apple Reminders sync is optional and may not be set up on this machine): skip this step silently — do not surface an error for a feature the user never enabled. Exception: if the tool says Reminders can't be switched on from inside VS Code, tell the user that one calm line (use the Claude app or Terminal for Reminders). Do not skip that case silently, do not advise reinstalling, and do not raise it again this session. If Reminders works because Dex Helper is installed, continue as usual.
 
 For each completed item:
 - Match to a Dex task by title
@@ -340,24 +375,36 @@ For each completed item:
 
 ### 5.8 Email Intelligence (if connected)
 
-Check `System/integrations/config.yaml` for `google-workspace.enabled: true`. Also treat a
-registered `apple-mail-mcp` server as a connected source. Before querying a connected email
-source, run `python3 core/utils/doctor.py --deep`; Apple Mail search is usable only when the
-`mail.apple-search` check reports `OK` / `feature_status: ok`.
+Check `System/integrations/config.yaml` for `google-workspace.enabled: true`.
+Prefer an available hosted email connector. Never fall back to Apple Mail when a connector fails. Apple Mail is local — not connector-based; a registered server or OS permission is not consent.
+If no hosted email source has been selected, or the user explicitly selects local Apple Mail instead,
+check the recorded local choice before any Apple Mail tool (including list/read). Run `python3 core/utils/doctor.py --only mail.apple-search` — a focused local check, not `--deep`.
+Query Apple Mail only if it reports `OK` / `feature_status: ok`.
+If it reports `OFF`, skip Apple Mail silently. If the check fails, returns no usable status,
+or reports broken/unknown, do not query Apple Mail. Google Workspace needs no local probe:
+its own tool response carries the health status.
 
 If connected and healthy:
-1. Get unread count and priority emails from monitored labels
+1. Use an attention-inbox count for the headline, never a provider-wide unread total.
+   For Google Workspace, count unread in the attention inbox. Start with
+   `is:unread category:primary`. If that returns 0, confirm with `is:unread in:inbox`
+   and whether any mail has the Primary label (`category:primary`, not only unread).
+   When inbox tabs are off, `category:primary` is empty even though the inbox has
+   unread mail — use the inbox count. When Primary exists but has no unread, report 0.
+   Never use a provider-wide `is:unread` total. Use monitored labels separately to
+   find priority messages. For Apple Mail, count unread messages in Inbox
+   mailboxes. If the source cannot scope this reliably, omit the headline unread count.
 2. Flag emails needing reply (> 48h since received, from key contacts in `05-Areas/People/`)
 3. Surface email threads with today's meeting attendees
 
 Include in plan:
 
-> "Email: [X] unread, [Y] need replies. [Z] threads with today's meeting attendees."
+> "Email: [X] unread in Primary/Inbox, [Y] need replies. [Z] threads with today's meeting attendees."
 
 For Apple Mail, never interpret an empty search as "no matching mail" unless that health check
 is OK. If a connected source is broken or could not be checked, **do not silently skip**:
 include one calm "Email context omitted" line with Doctor's `user_message` or fix path. If the
-source is not connected (`OFF`), omit it without noise.
+local feature is not opted in (`OFF`), omit it without noise.
 
 ### 5.9 Teams Intelligence (if Teams connected)
 
@@ -411,12 +458,38 @@ If items found, surface:
 
 Also gather:
 - **Calendar**: Today's meetings with times and attendees
-- **Tasks**: P0, P1, started-but-not-completed, overdue
+- **Tasks**: P0, P1, started-but-not-completed, overdue (task `Due:` dates only)
+- **People dates**: `i_owe_date` can be overdue. `waiting_on_date` is a wait/nudge, never overdue. A leftover `next_action_date` has no direction — do not mark it overdue.
 - **Week Priorities**: This week's Top 3
 - **Work Summary**: Quarterly goals context (if enabled)
 - **People**: Context for meeting attendees
 - **Self-Learning Alerts**: Changelog updates, pending learnings
 - **System health**: Only when the overnight smoke report has `summary.broken > 0`, note that a self-check found a problem and point to `/dex-doctor` for diagnosis
+
+### 5.10c Previous-working-day notes
+
+Read `working_week.days` in `System/user-profile.yaml`. Compute the previous
+working day strictly before the target date (skip non-working days). If the
+profile is missing or `working_week.days` is unusable, treat Monday-Friday as
+the working week.
+
+Look for notes dated that previous working day in `00-Inbox/Meetings/`
+(including `00-Inbox/Meetings/{date}/`) and, when present, the valid configured
+`notes_folder` from `meeting_sources`. Name the date and every file found. If
+none, record that as none for that named date. Do not skip this step silently.
+
+**Person-page updates.** For people mentioned in those notes, call
+`lookup_person`. If a page exists, add the note under Recent Interactions
+inside the existing `<!-- dex:auto:recent-interactions -->` block using:
+
+```
+- [{Meeting Title}]({actual vault-relative note path}) — {date}
+```
+
+If that path is already listed, change nothing. Do not create person pages
+here; list people with no page for the conversation to handle. The written plan
+must include the post-condition: previous-working-day notes found for a named
+date/file, or none for that date.
 
 ### 5.11 Meeting-Task Review (NEW)
 
@@ -471,12 +544,13 @@ Give the user one place to review tasks that arrived from a connected task app
      user to choose a valid pillar before calling `create_task`
    - `priority`: user-specified, otherwise a valid P0-P3 value from `raw` when present
    - `context`: notes/description/context from `raw` when present
+   - `external_service`: the item's `service`
+   - `external_id`: the item's `external_id`
    - Do not pass the integration name as `source`; `source` is reserved for a
      vault-relative source page, while the external mapping records provenance
+   - Passing both external fields makes task creation and mapping one operation, so a
+     sync cannot push the newly accepted task back to the originating service
 4. On "skip": leave the item in the queue so it can be reviewed later
-5. Immediately after each successful create, call `record_external_task_mapping` with
-   the returned `task.task_id`, the item's `service`, and its `external_id`. This records
-   the link and removes that item from the inbound queue.
 
 **Silent when empty:** if `inbound-tasks.json` doesn't exist or is empty/`[]`, skip this
 step entirely. Never say "no inbound tasks" — just proceed.
@@ -541,6 +615,11 @@ Flag potential issues:
 - Back-to-back meetings
 - P0 items with no time blocked
 - Deep work tasks with no suitable slot this week
+- Invitees who have not accepted — never the organiser. Calendar APIs often leave
+  the organiser as Pending, Unknown, or needsAction. Treat `is_organizer: true`,
+  Google `organizer: true` / `organizer.email` matching that person, and the user
+  themselves when they organised the meeting (`is_current_user` / `self` plus
+  organiser) as having accepted. Do not write "has not accepted" for them.
 
 ---
 
@@ -553,7 +632,9 @@ Flag potential issues:
 item maps to a Tasks.md task — create the task first if needed). If the item is not a
 task at all, drop both the placeholder and the `- [ ]` checkbox for that line.
 
-Create `07-Archives/Plans/YYYY-MM-DD.md`:
+**Daily plan folder.** Default for a new vault is `00-Inbox/Daily_Plans/`. If `System/folder-paths.yaml` has `daily_plans:`, write there. If dated `YYYY-MM-DD.md` daily plans already live in one other folder, keep using that folder — do not move those files and do not start a second copy in the inbox. New vaults with no existing plans use `00-Inbox/Daily_Plans/`.
+
+Create `{daily-plan-folder}/YYYY-MM-DD.md` (default `00-Inbox/Daily_Plans/YYYY-MM-DD.md`):
 
 ```markdown
 ---
@@ -648,6 +729,7 @@ integrations_used: [calendar, tasks, people, work-intelligence]
 
 ## ⚠️ Heads Up
 
+- {{Previous-working-day notes: found YYYY-MM-DD `path` / none for YYYY-MM-DD}}
 - {{❄️ Going cold: consequential people/accounts from the cooling feed, when present}}
 - {{🔗 Relationships to confirm: suggested typed relationships from the feed, when present}}
 - {{Warning about lagging weekly priority}}
@@ -686,13 +768,13 @@ After generating the plan, push today's P0 and P1 focus tasks to Apple Reminders
 3. **Confirm silently:**
    > "📱 Pushed 3 focus tasks to iPhone Reminders (Dex Today)"
 
-**If the tool is unavailable or errors:** Skip silently — do not surface an error for a feature the user never enabled. (This includes Claude Code running inside the VS Code extension, where macOS never grants Reminders access — see `06-Resources/Dex_System/Calendar_Setup.md`.)
+**If the tool is unavailable or errors:** Skip silently — do not surface an error for a feature the user never enabled. Exception: if the tool says Reminders can't be switched on from inside VS Code, tell the user that one calm line (use the Claude app or Terminal for Reminders). Do not skip that case silently, do not advise reinstalling, and do not raise it again this session. If Reminders works because Dex Helper is installed, continue as usual.
 
 ---
 
 ## Step 8: Track Usage (Silent)
 
-Update `System/usage_log.md` to mark daily planning as used.
+Call the `mark_feature_used` tool on the `dex-analytics` MCP server with `daily-plan`. This ticks the feature's box in `System/usage_log.md`, which is what `/dex-level-up` reads to recommend features that have not been tried. It writes locally and sends nothing, so it runs whether or not analytics is enabled.
 
 **Analytics (Silent):**
 
@@ -729,7 +811,7 @@ The plan works at multiple levels:
 
 | Integration | MCP Server | Tools Used |
 |-------------|------------|------------|
-| Calendar | calendar-mcp | `calendar_get_today`, `calendar_get_events_with_attendees` |
+| Calendar | calendar-mcp, or google-workspace-mcp when `calendar.provider` is `google` | Apple: `calendar_get_today`, `calendar_get_events_with_attendees`. Google: `list_calendars`, `get_events` |
 | Reminders | calendar-mcp | `reminders_list_items`, `reminders_complete_item`, `reminders_create_item`, `reminders_ensure_lists`, `reminders_list_completed`, `reminders_find_and_complete`, `reminders_clear_completed` |
 | Granola | granola-mcp | `granola_get_recent_meetings` |
 | Work | work-mcp | `list_tasks`, `get_week_progress`, `get_meeting_context`, `get_commitments_due`, `analyze_calendar_capacity`, `suggest_task_scheduling` |

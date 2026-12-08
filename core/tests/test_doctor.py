@@ -9,18 +9,26 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
+import time
 import venv
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from core.harnesses.registry import get_profile
 from core.health import promises as health_promises
 from core.lifecycle import service as lifecycle_service
 from core.lifecycle.bridge import activate_vault
 from core.lifecycle.catalog import with_catalog_identity
 from core.lifecycle.engine import AdoptionReceipt
 from core.lifecycle.ledger import record_adoption
+from core.onboarding.harness_receipt import (
+    build_receipt,
+    build_receipt_for_ids,
+    canonical_receipt_bytes,
+)
 from core.tests.lifecycle_test_helpers import (
     SOURCE_COMMIT,
     write_bridge_release,
@@ -44,10 +52,13 @@ QUICK_IDS = [
     "topology.migration-pending",
     "release.catalog",
     "adoption.plan",
+    "lifecycle.byte-mode",
     "smoke.history",
     "mcp.registered",
     "mcp.orphans",
+    "harness.capabilities",
     "python.env",
+    "platform.support",
     "hooks.wired",
     "jobs.loaded",
     "jobs.fresh",
@@ -56,8 +67,12 @@ QUICK_IDS = [
     "entity.engine",
     "customizations.skills",
     "customizations.mcp",
+    "customizations.transition",
+    "config.claude_direct_edits",
     "core.drift",
     "mail.apple-search",
+    "rituals.duration",
+    "backup.freshness",
     "doctor.self",
 ]
 
@@ -70,11 +85,11 @@ DEEP_IDS = [
     "config.claude_composition",
     "update.post-canary",
     "calendar.access",
+    "helper.privacy",
     "qmd.live",
     "integrations.enabled",
     "mcp.importable",
     "smoke.journeys",
-    "backup.freshness",
 ]
 
 
@@ -143,10 +158,14 @@ def _stub_probes(monkeypatch, *, overrides=None, exclude=()):
         )
 
 
-def _write_valid_configs(context, *, calendar=None):
+def _write_valid_configs(context, *, calendar=None, calendar_provider=None):
     profile = "name: Test User\n"
-    if calendar is not None:
-        profile += f"calendar:\n  work_calendar: {calendar}\n"
+    if calendar is not None or calendar_provider is not None:
+        profile += "calendar:\n"
+        if calendar_provider is not None:
+            profile += f"  provider: {calendar_provider}\n"
+        if calendar is not None:
+            profile += f"  work_calendar: {calendar}\n"
     (context.vault_root / "System" / "user-profile.yaml").write_text(profile)
     (context.vault_root / "System" / "pillars.yaml").write_text("pillars: []\n")
     settings = context.vault_root / ".claude" / "settings.json"
@@ -796,6 +815,212 @@ def test_registry_ids_match_the_approved_spec():
     assert doctor.VERDICTS == frozenset({"OK", "OFF", "BROKEN", "UNKNOWN"})
 
 
+def test_harness_capability_probe_is_calmly_off_before_selection(context):
+    result = doctor._probe_harness_capabilities(context)
+
+    assert result.verdict == "OFF"
+    assert "record your harnesses without restarting onboarding" in result.detail.lower()
+
+
+def test_harness_capability_probe_reports_modes_without_overclaiming(context, monkeypatch):
+    monkeypatch.setattr("core.harnesses.registry.platform_module.system", lambda: "Linux")
+    receipt = build_receipt(
+        [
+            {
+                "id": "codex",
+                "display_name": "Codex",
+                "capabilities": [
+                    {"id": "vault", "mode": "automatic"},
+                    {"id": "mcp", "mode": "on_demand"},
+                    {"id": "pre-tool", "mode": "guided"},
+                ],
+            }
+        ],
+        detected_ids=("codex",),
+        source="user-confirmed",
+        generated_at=NOW,
+    )
+    receipt_path = context.vault_root / "System/.dex/harness-profile.json"
+    receipt_path.parent.mkdir(parents=True)
+    receipt_path.write_bytes(canonical_receipt_bytes(receipt))
+
+    result = doctor._probe_harness_capabilities(context)
+
+    assert result.verdict == "OK"
+    assert "Codex" in result.detail
+    assert "1 automatic" in result.detail
+    assert "1 on demand" in result.detail
+    assert "1 guided" in result.detail
+    assert "fully automatic" not in result.detail.lower()
+    assert "Linux" in result.detail
+    assert "deferred" in result.detail
+    assert result.structured_detail == {
+        "selected": ["codex"],
+        "modes": {
+            "automatic": 1,
+            "guided": 1,
+            "on_demand": 1,
+            "unavailable": 0,
+        },
+        "fully_automatic": False,
+        "limitations": {"codex": list(get_profile("codex").limitations)},
+        "platform": {
+            "id": "linux",
+            "included_in_release": False,
+            "label": "Linux",
+            "notes": "Linux packaging and live-host verification are deferred; the portable runtime remains testable but is outside this release.",
+            "readiness": "deferred",
+            "runtime": {"node": ">=20", "python": ">=3.11"},
+        },
+    }
+    assert "ide" in result.detail.lower()
+
+
+def test_harness_capability_probe_reports_cowork_public_endpoint_limit(context, monkeypatch):
+    monkeypatch.setattr("core.harnesses.registry.platform_module.system", lambda: "Linux")
+    receipt = build_receipt_for_ids(
+        ["cowork"],
+        detected_ids=("cowork",),
+        source="user-confirmed",
+        generated_at=NOW,
+    )
+    receipt_path = context.vault_root / "System/.dex/harness-profile.json"
+    receipt_path.parent.mkdir(parents=True)
+    receipt_path.write_bytes(canonical_receipt_bytes(receipt))
+
+    result = doctor._probe_harness_capabilities(context)
+
+    assert result.verdict == "OK"
+    assert "Claude Cowork" in result.detail
+    assert "public" in result.detail.lower()
+    assert "stdio" in result.detail.lower()
+    assert "fully automatic" not in result.detail.lower()
+    assert result.structured_detail["selected"] == ["cowork"]
+    assert result.structured_detail["limitations"] == {
+        "cowork": list(get_profile("cowork").limitations),
+    }
+
+
+def test_harness_capability_probe_reports_pi_and_bb_limits(context, monkeypatch):
+    monkeypatch.setattr("core.harnesses.registry.platform_module.system", lambda: "Linux")
+    receipt = build_receipt_for_ids(
+        ["pi", "bb"],
+        detected_ids=("pi", "bb"),
+        source="user-confirmed",
+        generated_at=NOW,
+    )
+    receipt_path = context.vault_root / "System/.dex/harness-profile.json"
+    receipt_path.parent.mkdir(parents=True)
+    receipt_path.write_bytes(canonical_receipt_bytes(receipt))
+
+    result = doctor._probe_harness_capabilities(context)
+
+    assert result.verdict == "OK"
+    assert "Pi" in result.detail
+    assert "BB" in result.detail
+    assert "mcp" in result.detail.lower()
+    assert "macos" in result.detail.lower()
+    assert result.structured_detail["selected"] == ["bb", "pi"]
+    assert result.structured_detail["limitations"] == {
+        "bb": list(get_profile("bb").limitations),
+        "pi": list(get_profile("pi").limitations),
+    }
+
+
+def test_harness_capability_probe_reports_chatgpt_work_web_limit(context, monkeypatch):
+    monkeypatch.setattr("core.harnesses.registry.platform_module.system", lambda: "Linux")
+    receipt = build_receipt_for_ids(
+        ["chatgpt-work"],
+        detected_ids=("chatgpt-work",),
+        source="user-confirmed",
+        generated_at=NOW,
+    )
+    receipt_path = context.vault_root / "System/.dex/harness-profile.json"
+    receipt_path.parent.mkdir(parents=True)
+    receipt_path.write_bytes(canonical_receipt_bytes(receipt))
+
+    result = doctor._probe_harness_capabilities(context)
+
+    assert result.verdict == "OK"
+    assert "ChatGPT Work" in result.detail
+    assert "web" in result.detail.lower()
+    assert "https" in result.detail.lower()
+    assert "desktop" in result.detail.lower()
+    assert "vault" in result.detail.lower()
+    assert "fully automatic" not in result.detail.lower()
+    assert result.structured_detail["selected"] == ["chatgpt-work"]
+    assert result.structured_detail["limitations"] == {
+        "chatgpt-work": list(get_profile("chatgpt-work").limitations),
+    }
+
+
+def test_harness_capability_probe_reports_copilot_cli_hook_limit(context, monkeypatch):
+    monkeypatch.setattr("core.harnesses.registry.platform_module.system", lambda: "Linux")
+    receipt = build_receipt_for_ids(
+        ["copilot-cli"],
+        detected_ids=("copilot-cli",),
+        source="user-confirmed",
+        generated_at=NOW,
+    )
+    receipt_path = context.vault_root / "System/.dex/harness-profile.json"
+    receipt_path.parent.mkdir(parents=True)
+    receipt_path.write_bytes(canonical_receipt_bytes(receipt))
+
+    result = doctor._probe_harness_capabilities(context)
+
+    assert result.verdict == "OK"
+    assert "GitHub Copilot CLI" in result.detail
+    assert "hook" in result.detail.lower()
+    assert "person" in result.detail.lower()
+    assert "ubuntu cloud" in result.detail.lower()
+    assert "fully automatic" not in result.detail.lower()
+    assert result.structured_detail["selected"] == ["copilot-cli"]
+    assert result.structured_detail["limitations"] == {
+        "copilot-cli": list(get_profile("copilot-cli").limitations),
+    }
+
+
+def test_harness_capability_probe_reports_malformed_receipt_as_broken(context):
+    receipt_path = context.vault_root / "System/.dex/harness-profile.json"
+    receipt_path.parent.mkdir(parents=True)
+    receipt_path.write_text("not JSON\n", encoding="utf-8")
+
+    result = doctor._probe_harness_capabilities(context)
+
+    assert result.verdict == "BROKEN"
+    assert "harness" in result.detail.lower()
+    assert result.heal is not None
+    assert result.heal.applied is False
+
+
+def test_harness_capability_probe_reports_non_list_detected_ids_as_broken(context):
+    receipt = build_receipt(
+        [
+            {
+                "id": "codex",
+                "display_name": "Codex",
+                "capabilities": [
+                    {"id": "vault", "mode": "automatic"},
+                ],
+            }
+        ],
+        detected_ids=("codex",),
+        source="detected",
+        generated_at=NOW,
+    )
+    receipt["detected"] = "codex"
+    receipt_path = context.vault_root / "System/.dex/harness-profile.json"
+    receipt_path.parent.mkdir(parents=True)
+    receipt_path.write_bytes((json.dumps(receipt) + "\n").encode("utf-8"))
+
+    result = doctor._probe_harness_capabilities(context)
+
+    assert result.verdict == "BROKEN"
+    assert "detected" in result.detail.lower()
+    assert result.heal is not None
+    assert result.heal.applied is False
+
+
 def test_release_catalog_probe_is_calmly_off_for_older_installs(context):
     result = doctor._probe_release_catalog(context)
 
@@ -1037,6 +1262,37 @@ def test_pre_split_archive_probe_reports_age_size_and_retention(context):
     assert "one full release cycle after conversion" in result.detail
 
 
+def test_vault_git_reports_product_gitignore_that_still_hides_notes_folders(context):
+    from core.update import apply_update
+
+    _write_split_topology(context)
+    (context.vault_root / ".gitignore").write_text(
+        "00-Inbox/\n04-Projects/\n05-Areas/\n",
+        encoding="utf-8",
+    )
+
+    result = doctor._probe_vault_git(context)
+
+    assert result.verdict == "UNKNOWN"
+    assert "product copy" in result.detail
+    assert "/dex-update" in result.detail
+    assert result.heal == doctor.Heal(
+        tier=2,
+        action="Run /dex-update so Dex can make your notes folders trackable in vault history.",
+        applied=False,
+    )
+
+    composed = apply_update._compose_gitignore(
+        b"00-Inbox/\n04-Projects/\n05-Areas/\n",
+        context.vault_root,
+    )
+    (context.vault_root / ".gitignore").write_bytes(composed)
+    healthy = doctor._probe_vault_git(context)
+    assert healthy.verdict == "OK"
+    assert "healthy" in healthy.detail
+    assert healthy.heal is None
+
+
 def test_migration_recovery_verdicts_name_exact_commands_and_manual_repair_warning(context):
     state = context.vault_root / "System/.dex/migration-v2-state.json"
     state.parent.mkdir(parents=True, exist_ok=True)
@@ -1140,6 +1396,47 @@ def test_smoke_history_reports_latest_healthy_run(context):
 
     assert result.verdict == "OK"
     assert result.detail == f"last verified {(NOW - timedelta(hours=1)).isoformat()} (1 journeys OK)"
+
+
+def test_smoke_history_reports_a_stopped_ledger_rather_than_its_last_verdict(context):
+    """A ledger that stopped must say so, not replay the verdict it stopped on."""
+    stopped_at = NOW - timedelta(days=8)
+    _write_smoke_history(context, _smoke_entry(stopped_at))
+
+    result = doctor._probe_smoke_history(context)
+
+    assert result.verdict == "UNKNOWN"
+    assert "have not run since" in result.detail
+    assert "8 days ago" in result.detail
+    assert "not the system now" in result.detail
+
+
+def test_smoke_history_staleness_outranks_a_stale_broken_verdict(context):
+    """Staleness is the finding. An old BROKEN is not evidence about now either.
+
+    Reporting the old verdict here would send someone chasing a failure that may
+    have been fixed days ago, while the live problem is that nothing is checking.
+    """
+    _write_smoke_history(
+        context,
+        _smoke_entry(NOW - timedelta(days=10)),
+        _smoke_entry(NOW - timedelta(days=9), broken=1),
+    )
+
+    result = doctor._probe_smoke_history(context)
+
+    assert result.verdict == "UNKNOWN"
+    assert "have not run since" in result.detail
+
+
+def test_smoke_history_still_reports_a_recent_run_normally(context):
+    """The bound must not swallow a ledger that is simply current."""
+    _write_smoke_history(context, _smoke_entry(NOW - timedelta(hours=20)))
+
+    result = doctor._probe_smoke_history(context)
+
+    assert result.verdict == "OK"
+    assert "have not run since" not in result.detail
 
 
 def test_smoke_history_attributes_config_mtime(context):
@@ -1504,7 +1801,10 @@ def test_heal_does_not_overwrite_a_raising_structure_probe_with_ok(monkeypatch, 
     monkeypatch.setattr(
         doctor,
         "_apply_t1_heals",
-        lambda _context: ({"vault.structure": ["regenerated core/paths.json"]}, []),
+        lambda _context, **_kwargs: (
+            {"vault.structure": ["regenerated core/paths.json"]},
+            [],
+        ),
     )
 
     def explode(_context):
@@ -1525,11 +1825,198 @@ def test_heal_does_not_overwrite_a_raising_structure_probe_with_ok(monkeypatch, 
 def test_main_heal_flag_invokes_t1_and_still_returns_json(monkeypatch, context, capsys):
     _stub_probes(monkeypatch)
     calls = []
-    monkeypatch.setattr(doctor, "_apply_t1_heals", lambda candidate: (calls.append(candidate) or {}, []))
+    monkeypatch.setattr(
+        doctor,
+        "_apply_t1_heals",
+        lambda candidate, **_kwargs: (calls.append(candidate) or {}, []),
+    )
 
     assert doctor.main(["--heal"], context=context) == 0
     assert json.loads(capsys.readouterr().out)["mode"] == "quick"
     assert calls == [context]
+
+
+def test_main_heal_reports_progress_before_repairs_and_checks(
+    monkeypatch, context, capsys
+):
+    """A stuck step must not leave the person staring at an empty terminal."""
+    observed_stderr = []
+
+    def heal(_context, **_kwargs):
+        observed_stderr.append(capsys.readouterr().err)
+        return {}, []
+
+    def first_probe(_context):
+        observed_stderr.append(capsys.readouterr().err)
+        return doctor.ProbeResult("OK", "Stub probe completed.")
+
+    _stub_probes(monkeypatch)
+    monkeypatch.setattr(doctor, "_apply_t1_heals", heal)
+    monkeypatch.setattr(doctor, "_probe_vault_structure", first_probe)
+    monkeypatch.setattr(doctor, "_write_last_run", lambda *_args, **_kwargs: None)
+
+    assert doctor.main(["--heal"], context=context) == 0
+    captured = capsys.readouterr()
+
+    assert observed_stderr[0] == f"{doctor.START_PROGRESS}\n{doctor.HEAL_PROGRESS}\n"
+    assert observed_stderr[1] == (
+        f"{doctor.CHECK_PROGRESS}\n{doctor._check_progress(doctor.QUICK_CHECKS[0])}\n"
+    )
+    assert doctor.ADOPTION_PROGRESS in captured.err
+    assert doctor.SAVE_PROGRESS in captured.err
+    assert json.loads(captured.out)["mode"] == "quick"
+
+
+def test_collect_runs_probes_in_process_without_shared_timeout_threads(
+    monkeypatch, context, capsys
+):
+    """Checks must not be abandoned in daemon threads after a shared deadline."""
+    caller = threading.get_ident()
+    seen: list[int] = []
+
+    def first_probe(_context):
+        seen.append(threading.get_ident())
+        return doctor.ProbeResult("OK", "Stub probe completed.")
+
+    _stub_probes(monkeypatch)
+    monkeypatch.setattr(doctor, "_probe_vault_structure", first_probe)
+
+    report = doctor.collect(context=context)
+
+    assert seen == [caller]
+    assert _check(report, "vault.structure")["verdict"] == "OK"
+    assert capsys.readouterr().err == ""
+
+
+def test_collect_without_progress_stays_silent(monkeypatch, context, capsys):
+    _stub_probes(monkeypatch)
+    monkeypatch.setattr(doctor, "_write_last_run", lambda *_args, **_kwargs: None)
+
+    doctor.collect(heal=True, context=context)
+
+    assert capsys.readouterr().err == ""
+
+
+def test_main_names_each_selected_check_before_it_runs(monkeypatch, context, capsys):
+    seen: list[str] = []
+
+    def drift(_context):
+        seen.append(capsys.readouterr().err)
+        return doctor.ProbeResult("OK", "Stub probe completed.")
+
+    _stub_probes(monkeypatch)
+    monkeypatch.setattr(doctor, "_probe_core_drift", drift)
+    monkeypatch.setattr(doctor, "_write_last_run", lambda *_args, **_kwargs: None)
+
+    assert doctor.main(["--only", "core.drift"], context=context) == 0
+    captured = capsys.readouterr()
+
+    assert seen == [
+        f"{doctor.START_PROGRESS}\n{doctor.CHECK_PROGRESS}\nChecking core.drift...\n"
+    ]
+    assert "Checking vault.structure..." not in captured.err
+    assert doctor.ADOPTION_PROGRESS not in captured.err
+    assert doctor.SAVE_PROGRESS not in captured.err
+    assert json.loads(captured.out)["mode"] == "quick"
+
+
+def test_main_rejects_verbose_as_unknown_flag(capsys):
+    with pytest.raises(SystemExit) as raised:
+        doctor.main(["--verbose"])
+    assert raised.value.code == 2
+    assert "unrecognized arguments: --verbose" in capsys.readouterr().err
+
+
+def test_heal_stages_are_named_before_each_repair(monkeypatch, context, capsys):
+    seen: list[str] = []
+
+    def executables(_context):
+        seen.append(capsys.readouterr().err)
+        return []
+
+    (context.vault_root / "core" / "paths.json").write_text("{}\n")
+    for name in doctor.PARA_PATH_NAMES:
+        context.core_path(name).mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(doctor, "_paths_export_for", lambda _context: {})
+    monkeypatch.setattr(doctor, "_repo_shipped_executables", executables)
+    monkeypatch.setattr(doctor, "_env_permission_finding", lambda _context: None)
+    monkeypatch.setattr(doctor, "_acknowledge_resolved_preflight_errors", lambda _context: 0)
+    monkeypatch.setattr(doctor, "_heal_claude_composition", lambda _context: None)
+    monkeypatch.setattr(
+        doctor,
+        "_probe_capability_rooms",
+        lambda _context: doctor.ProbeResult("OK", "rooms"),
+    )
+
+    doctor._apply_t1_heals(context, progress=True)
+
+    assert seen == [
+        f"{doctor._heal_stage_progress(doctor.HEAL_STAGE_PATHS)}\n"
+        f"{doctor._heal_stage_progress(doctor.HEAL_STAGE_EXECUTABLES)}\n"
+    ]
+    leftover = capsys.readouterr().err
+    for stage in (
+        doctor.HEAL_STAGE_ENV,
+        doctor.HEAL_STAGE_PREFLIGHT,
+        doctor.HEAL_STAGE_ROOMS,
+        doctor.HEAL_STAGE_COMPOSITION,
+    ):
+        assert doctor._heal_stage_progress(stage) in leftover
+
+
+def test_heal_failure_stays_in_thread_and_later_heals_still_run(monkeypatch, context):
+    caller = threading.get_ident()
+    seen: list[tuple[str, int]] = []
+
+    def fail_executables(_context):
+        seen.append(("exec", threading.get_ident()))
+        raise RuntimeError("exec boom")
+
+    def env_finding(_context):
+        seen.append(("env", threading.get_ident()))
+        return None
+
+    (context.vault_root / "core" / "paths.json").write_text("{}\n")
+    for name in doctor.PARA_PATH_NAMES:
+        context.core_path(name).mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(doctor, "_paths_export_for", lambda _context: {})
+    monkeypatch.setattr(doctor, "_repo_shipped_executables", fail_executables)
+    monkeypatch.setattr(doctor, "_env_permission_finding", env_finding)
+    monkeypatch.setattr(doctor, "_acknowledge_resolved_preflight_errors", lambda _context: 0)
+    monkeypatch.setattr(doctor, "_heal_claude_composition", lambda _context: None)
+    monkeypatch.setattr(
+        doctor,
+        "_probe_capability_rooms",
+        lambda _context: doctor.ProbeResult("OK", "rooms"),
+    )
+
+    actions, errors = doctor._apply_t1_heals(context)
+
+    assert [name for name, _ident in seen] == ["exec", "env"]
+    assert all(ident == caller for _name, ident in seen)
+    assert errors == ["Executable-mode heal failed: exec boom"]
+    assert actions == {}
+
+
+def test_doctor_reads_never_use_locale_codec():
+    source = Path(doctor.__file__).read_text(encoding="utf-8")
+    leftover = []
+    for lineno, line in enumerate(source.splitlines(), 1):
+        stripped = line.strip()
+        if ".read_text(" not in stripped:
+            continue
+        if "text_io.read_text" in stripped:
+            continue
+        leftover.append(f"{lineno}:{stripped}")
+    assert leftover == []
+
+
+def test_doctor_skill_keeps_collector_stderr_visible():
+    skill = (REPO_ROOT / ".claude/skills/dex-doctor/SKILL.md").read_text(encoding="utf-8")
+    assert "doctor.py --heal 2>/dev/null" not in skill
+    assert "python3 core/utils/doctor.py --heal" in skill
+    assert ".venv/Scripts/python.exe" in skill
+    assert "names each check as it starts" in skill
 
 
 def test_main_deep_flag_runs_the_deep_registry(monkeypatch, context, capsys):
@@ -1539,6 +2026,47 @@ def test_main_deep_flag_runs_the_deep_registry(monkeypatch, context, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["mode"] == "deep"
     assert [check["id"] for check in report["checks"]] == QUICK_IDS + DEEP_IDS
+
+
+def test_main_only_flag_narrows_the_registry_to_the_named_check(monkeypatch, context, capsys):
+    """``--deep --only mail.apple-search`` answers one question, not every probe.
+
+    The morning plan needs to know whether Apple Mail search is usable. Running
+    the whole deep registry for that answer cost smoke journeys, the search
+    index, and every connected tool each morning.
+    """
+    _stub_probes(monkeypatch)
+    published = []
+    monkeypatch.setattr(doctor, "_publish_health_snapshot", lambda report, ctx: published.append(report))
+
+    assert doctor.main(["--deep", "--only", "mail.apple-search"], context=context) == 0
+    report = json.loads(capsys.readouterr().out)
+
+    assert report["mode"] == "deep"
+    assert [check["id"] for check in report["checks"]] == ["mail.apple-search", "doctor.self"]
+    assert report["instruments"]["attempted"] == 2
+    assert published == [], "a narrowed run must not replace the whole-system health snapshot"
+
+
+def test_main_only_flag_accepts_several_checks_in_registry_order(monkeypatch, context, capsys):
+    _stub_probes(monkeypatch)
+
+    assert doctor.main(["--only", QUICK_IDS[2], "--only", QUICK_IDS[0]], context=context) == 0
+    report = json.loads(capsys.readouterr().out)
+
+    assert [check["id"] for check in report["checks"]] == [QUICK_IDS[0], QUICK_IDS[2], "doctor.self"]
+
+
+def test_main_only_flag_rejects_an_unknown_or_out_of_registry_check(monkeypatch, context, capsys):
+    _stub_probes(monkeypatch)
+
+    assert doctor.main(["--only", "helper.privacy"], context=context) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "unknown check id(s) for the quick registry: helper.privacy" in captured.err
+
+    assert doctor.main(["--deep", "--only", "no.such-check"], context=context) == 1
+    assert "no.such-check" in capsys.readouterr().err
 
 
 def test_cli_still_emits_json_when_yaml_is_not_importable(tmp_path):
@@ -1923,6 +2451,18 @@ def test_relative_interpreter_paths_resolve_from_the_vault(context):
     assert doctor._resolved_interpreter(".venv/bin/python", context) == str(python)
 
 
+def test_windows_interpreter_paths_resolve_with_backslashes(context, monkeypatch):
+    python = context.vault_root / ".venv" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.write_text("rem\n", encoding="utf-8")
+    monkeypatch.setattr(doctor.os, "access", lambda _path, _mode: True)
+
+    raw = str(python).replace("/", "\\")
+    assert doctor._looks_like_filesystem_path(raw) is True
+    assert doctor._resolved_interpreter(raw, context) == str(python)
+    assert doctor._resolved_interpreter(".venv\\Scripts\\python.exe", context) == str(python)
+
+
 def test_hooks_wired_detects_dangling_hook_files(context):
     settings = context.vault_root / ".claude" / "settings.json"
     settings.parent.mkdir()
@@ -2228,7 +2768,13 @@ def test_jobs_loaded_treats_a_live_pid_as_authoritative_over_a_previous_exit(mon
     assert result.verdict == "OK"
 
 
-def test_jobs_loaded_does_not_treat_pid_zero_as_a_running_service(monkeypatch, context):
+@pytest.mark.parametrize(
+    "wait_status, wording",
+    [(256, "last exited with code 1"), (15, "was stopped by signal 15")],
+)
+def test_jobs_loaded_does_not_treat_pid_zero_as_a_running_service(
+    monkeypatch, context, wait_status, wording
+):
     _write_plist(context, "com.dex.meeting-intel")
     monkeypatch.setattr(doctor, "_is_macos", lambda: True)
     monkeypatch.setattr(doctor, "_launchctl_domain_check", lambda: None)
@@ -2236,13 +2782,13 @@ def test_jobs_loaded_does_not_treat_pid_zero_as_a_running_service(monkeypatch, c
     monkeypatch.setattr(
         doctor,
         "_launchctl_status",
-        lambda _label: {"loaded": True, "pid": 0, "last_exit_status": -15},
+        lambda _label: {"loaded": True, "pid": 0, "last_exit_status": wait_status},
     )
 
     result = doctor._probe_jobs_loaded(context)
 
     assert result.verdict == "BROKEN"
-    assert "last exited with status -15" in result.detail
+    assert wording in result.detail
 
 
 def test_jobs_loaded_maps_invalid_or_unsubstituted_plist_to_broken_t2(monkeypatch, context):
@@ -2384,6 +2930,7 @@ def test_jobs_loaded_degrades_to_unknown_off_macos(monkeypatch, context):
         ("com.dex.meeting-intel", timedelta(hours=48)),
         ("com.dex.changelog-checker", timedelta(days=7)),
         ("com.dex.learning-review", timedelta(days=7)),
+        ("com.dex.vault-backup", timedelta(days=2)),
     ],
 )
 def test_freshness_thresholds_are_strictly_greater_than_the_limit(label, expected_max_age, context):
@@ -2936,6 +3483,18 @@ def test_preflight_queue_maps_server_and_queued_errors_to_broken(monkeypatch, co
     assert queued.heal is None
 
 
+def test_preflight_checks_additional_registered_core_server(monkeypatch, context):
+    server = context.vault_root / "core" / "mcp" / "beta_server.py"
+    server.parent.mkdir(parents=True)
+    server.write_text("# valid script")
+    _write_mcp_config(context, {"beta-mcp": {"command": sys.executable, "args": [str(server)]}})
+    monkeypatch.setattr(doctor.preflight.importlib.util, "find_spec", lambda _name: object())
+
+    result = doctor._probe_preflight_queue(context)
+
+    assert result.verdict == "OK"
+
+
 def test_preflight_surfaces_unknown_registered_core_server(monkeypatch, context):
     server = context.vault_root / "core" / "mcp" / "session_memory_server.py"
     server.parent.mkdir(parents=True)
@@ -2989,6 +3548,37 @@ def test_customization_skills_are_ok_when_every_frontmatter_is_valid(context):
     assert "1 user customization" in result.detail
 
 
+def test_skills_custom_directory_counts_as_a_user_customization(context):
+    _write_skill(context, "daily-plan")
+    custom = context.vault_root / ".claude" / "skills-custom" / "board-update" / "SKILL.md"
+    custom.parent.mkdir(parents=True)
+    custom.write_text(
+        "---\nname: board-update\ndescription: Draft the board update.\n---\nBody.\n",
+        encoding="utf-8",
+    )
+
+    result = doctor._probe_customization_skills(context)
+
+    assert result.verdict == "OK"
+    assert result.detail == "Validated 1 user customization and 1 shipped skill"
+
+
+def test_invalid_skill_in_skills_custom_is_a_user_customization(context):
+    custom = context.vault_root / ".claude" / "skills-custom" / "board-update" / "SKILL.md"
+    custom.parent.mkdir(parents=True)
+    custom.write_text(
+        "---\nname: wrong-name\ndescription: Draft the board update.\n---\nBody.\n",
+        encoding="utf-8",
+    )
+
+    result = doctor._probe_customization_skills(context)
+
+    relative = custom.relative_to(context.vault_root).as_posix()
+    assert result.verdict == "BROKEN"
+    assert f"user customization {relative}" in result.detail
+    assert "/dex-update" not in result.detail
+
+
 def test_customization_skills_ignore_empty_retired_skill_directories(context):
     _write_skill(context, "daily-plan")
     retired = context.vault_root / ".claude" / "skills" / "retired-shipped-skill"
@@ -2998,6 +3588,56 @@ def test_customization_skills_ignore_empty_retired_skill_directories(context):
 
     assert result.verdict == "OK"
     assert result.detail == "Validated 0 user customizations and 1 shipped skill"
+
+
+def test_customization_skills_ignore_empty_nested_folders_after_a_deleted_skill(context):
+    """DEX-258: an empty skill shell is not a broken skill, even with empty subfolders."""
+    _write_skill(context, "daily-plan")
+    leftover = context.vault_root / ".claude" / "skills" / "deleted-skill" / "references"
+    leftover.mkdir(parents=True)
+
+    result = doctor._probe_customization_skills(context)
+
+    assert result.verdict == "OK"
+    assert result.detail == "Validated 0 user customizations and 1 shipped skill"
+    assert "deleted-skill" not in result.detail
+
+
+def test_customization_skills_still_flag_a_nonempty_folder_without_skill_file(context):
+    _write_skill(context, "daily-plan")
+    leftover = context.vault_root / ".claude" / "skills" / "broken-skill"
+    leftover.mkdir(parents=True)
+    (leftover / "notes.md").write_text("left behind\n", encoding="utf-8")
+
+    result = doctor._probe_customization_skills(context)
+
+    relative = (leftover / "SKILL.md").relative_to(context.vault_root).as_posix()
+    assert result.verdict == "BROKEN"
+    assert relative in result.detail
+
+
+def test_capability_rooms_ignore_empty_disabled_skill_folders(context):
+    """DEX-258: an empty disabled-room skill folder is not a live broken skill."""
+    (context.vault_root / "System/.onboarding-complete").touch()
+    (context.vault_root / "System/user-profile.yaml").write_text(
+        "name: Legacy User\n"
+        "capabilities:\n"
+        "  career:\n"
+        "    enabled: false\n"
+        "  companies:\n"
+        "    enabled: false\n"
+        "  quarter_goals:\n"
+        "    enabled: false\n",
+        encoding="utf-8",
+    )
+    empty = context.vault_root / ".claude/skills/quarter-plan"
+    empty.mkdir(parents=True)
+    (empty / "references").mkdir()
+
+    result = doctor._probe_capability_rooms(context)
+
+    assert result.verdict == "OK"
+    assert "quarter-plan" not in result.detail
 
 
 def test_customization_skill_containers_are_not_validated_or_counted_as_skills(context):
@@ -3230,6 +3870,58 @@ def test_core_drift_is_ok_for_a_clean_release_checkout(tmp_path):
     drift_context = _drift_context(tmp_path)
 
     assert doctor._probe_core_drift(drift_context).verdict == "OK"
+
+
+def test_core_drift_treats_an_ahead_of_release_install_as_this_checkout(tmp_path):
+    """An unreleased install must not be scored against the older published tip.
+
+    package.json can name a version that has no tag yet. The merge-base
+    fallback then compares newer shipped files to the latest published
+    release and reports them as drift. Judge the working tree against HEAD.
+    """
+    drift_context = _drift_context(tmp_path)
+    vault = drift_context.vault_root
+    (vault / "package.json").write_text('{\n  "version": "9.9.9"\n}\n')
+    _git(vault, "add", "package.json")
+    _git(vault, "commit", "-m", "published release")
+    _git(vault, "update-ref", _remote_release_ref("stable"), "HEAD")
+
+    (vault / "core" / "shipped.py").write_text("SHIPPED = 2\n")
+    (vault / "package.json").write_text('{\n  "version": "9.9.10"\n}\n')
+    _git(vault, "add", "package.json", "core/shipped.py")
+    _git(vault, "commit", "-m", "unreleased install")
+
+    result = doctor._probe_core_drift(drift_context)
+
+    assert result.verdict == "OK"
+    assert "ahead of the latest published release" in result.detail
+    assert "core/shipped.py" not in result.detail
+
+    (vault / "core" / "shipped.py").write_text("SHIPPED = 999  # user edit\n")
+    edited = doctor._probe_core_drift(drift_context)
+    assert edited.verdict == "UNKNOWN"
+    assert "core/shipped.py" in edited.detail
+
+
+def test_core_drift_without_a_matching_tag_still_uses_merge_base_when_not_ahead(
+    tmp_path,
+):
+    drift_context = _drift_context(tmp_path)
+    vault = drift_context.vault_root
+    (vault / "package.json").write_text('{\n  "version": "9.9.9"\n}\n')
+    _git(vault, "add", "package.json")
+    _git(vault, "commit", "-m", "published release")
+    published = _git(vault, "rev-parse", "HEAD").stdout.strip()
+    _git(vault, "update-ref", _remote_release_ref("stable"), published)
+
+    (vault / "core" / "shipped.py").write_text("SHIPPED = 2\n")
+    _git(vault, "commit", "-am", "local history moved without a newer version")
+
+    result = doctor._probe_core_drift(drift_context)
+
+    assert result.verdict == "UNKNOWN"
+    assert "core/shipped.py" in result.detail
+    assert "ahead of the latest published release" not in result.detail
 
 
 def test_core_drift_compares_against_the_installed_release_identity(tmp_path):
@@ -3781,6 +4473,39 @@ def test_smoke_journeys_roll_up_unknown_and_use_the_same_interpreter(monkeypatch
     assert observed["kwargs"]["cwd"] == context.vault_root
 
 
+def test_smoke_journeys_use_scripts_python_on_windows(monkeypatch, context):
+    python = context.vault_root / ".venv" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.write_text("rem\n", encoding="utf-8")
+    monkeypatch.setattr(doctor.os, "name", "nt")
+    monkeypatch.setattr(doctor.os, "access", lambda _path, _mode: True)
+    observed = {}
+
+    def run(command, **kwargs):
+        observed["command"] = command
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=json.dumps(
+                {
+                    "schema_version": 1,
+                    "journeys": [
+                        {"id": "configs", "verdict": "OK", "detail": "ok", "duration_ms": 1}
+                    ],
+                    "summary": {"ok": 1, "broken": 0, "unknown": 0, "off": 0},
+                }
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+
+    result = doctor._probe_smoke_journeys(context)
+
+    assert result.verdict == "OK"
+    assert observed["command"][0] == str(python)
+
+
 def test_smoke_journeys_use_vault_venv_where_yaml_is_actually_installed(
     tmp_path,
 ):
@@ -4033,6 +4758,40 @@ def test_backup_freshness_broken_when_configured_but_never_ran(context):
     assert result.heal.tier == 3
 
 
+def test_backup_freshness_runs_in_the_ordinary_checkup(monkeypatch, context):
+    """A silent backup failure must not hide behind the extra live-service scan."""
+    _stub_probes(monkeypatch)
+    report = doctor.collect(context=context)
+    assert any(check["id"] == "backup.freshness" for check in report["checks"])
+    assert "backup.freshness" in {definition.id for definition in doctor.QUICK_CHECKS}
+    assert "backup.freshness" not in {definition.id for definition in doctor.DEEP_CHECKS}
+
+
+def test_vault_backup_freshness_uses_last_success_not_a_failed_run_timestamp(context):
+    """A job that fails every night still has a recent timestamp; that is not health."""
+    _write_plist(context, "com.dex.vault-backup")
+    promise = health_promises.promise_by_id("com.dex.vault-backup")
+    assert promise is not None
+    receipt = context.vault_root / promise.receipt_path
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    stale_success = NOW - timedelta(days=3)
+    receipt.write_text(
+        json.dumps({
+            "ok": False,
+            "timestamp": NOW.isoformat().replace("+00:00", "Z"),
+            "error": "one file blocked the archive",
+            "last_success": stale_success.isoformat().replace("+00:00", "Z"),
+        }),
+        encoding="utf-8",
+    )
+
+    result = doctor._probe_jobs_fresh(context)
+
+    assert result.verdict == "BROKEN"
+    assert "Vault backup" in result.detail
+    assert stale_success.date().isoformat() in result.detail
+
+
 def test_backup_freshness_unknown_when_stamp_is_unreadable(context):
     _write_backup_config(context)
     runtime = context.vault_root / "System" / ".dex"
@@ -4114,6 +4873,247 @@ def test_calendar_permission_boundaries_and_configured_name(monkeypatch, context
     assert doctor._probe_calendar_access(context).verdict == "OK"
 
 
+def test_google_calendar_provider_skips_eventkit(monkeypatch, context):
+    _write_valid_configs(context, calendar="primary", calendar_provider="google")
+    _write_mcp_config(
+        context,
+        {"google-workspace-mcp": {"command": "npx", "args": ["-y", "google-workspace-mcp"]}},
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_calendar_permission_status",
+        lambda _context: pytest.fail("Google calendar must not probe EventKit permission"),
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_calendar_list_result",
+        lambda _context: pytest.fail("Google calendar must not list EventKit calendars"),
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_google_calendar_list_result",
+        lambda _context: {
+            "success": True,
+            "calendars": ["Work"],
+            "calendar_ids": ["primary"],
+            "primary_id": "primary",
+        },
+    )
+
+    result = doctor._probe_calendar_access(context)
+
+    assert result.verdict == "OK"
+    assert "1 calendar" in result.detail
+
+
+def test_google_calendar_provider_without_connector_is_unknown_not_eventkit(
+    monkeypatch,
+    context,
+):
+    _write_valid_configs(context, calendar_provider="google")
+    monkeypatch.setattr(
+        doctor,
+        "_calendar_permission_status",
+        lambda _context: pytest.fail("Google calendar must not probe EventKit permission"),
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_calendar_list_result",
+        lambda _context: pytest.fail("Google calendar must not list EventKit calendars"),
+    )
+
+    missing = doctor._probe_calendar_access(context)
+
+    assert missing.verdict == "UNKNOWN"
+    assert missing.heal is None
+    assert "live calendar list could not be completed" in missing.detail
+    assert "EventKit" not in missing.detail
+
+
+def test_google_calendar_provider_without_mcp_lists_when_token_is_present(
+    monkeypatch,
+    context,
+):
+    _write_valid_configs(context, calendar="primary", calendar_provider="google")
+    monkeypatch.setattr(
+        doctor,
+        "_calendar_permission_status",
+        lambda _context: pytest.fail("Google calendar must not probe EventKit permission"),
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_calendar_list_result",
+        lambda _context: pytest.fail("Google calendar must not list EventKit calendars"),
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_google_calendar_list_result",
+        lambda _context: {
+            "success": True,
+            "calendars": ["Work"],
+            "calendar_ids": ["primary"],
+            "primary_id": "primary",
+        },
+    )
+
+    result = doctor._probe_calendar_access(context)
+
+    assert result.verdict == "OK"
+    assert "1 calendar" in result.detail
+
+
+def test_google_calendar_missing_token_is_unknown_not_broken(monkeypatch, context):
+    _write_valid_configs(context, calendar_provider="google")
+    _write_mcp_config(
+        context,
+        {"google-workspace-mcp": {"command": "npx", "args": ["-y", "google-workspace-mcp"]}},
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_calendar_permission_status",
+        lambda _context: pytest.fail("Google calendar must not probe EventKit permission"),
+    )
+
+    result = doctor._probe_calendar_access(context)
+
+    assert result.verdict == "UNKNOWN"
+    assert "live calendar list could not be completed" in result.detail
+
+
+def test_google_calendar_auth_failure_is_broken_with_setup_heal(monkeypatch, context):
+    _write_valid_configs(context, calendar_provider="google")
+    _write_mcp_config(
+        context,
+        {"google-workspace-mcp": {"command": "npx", "args": ["-y", "google-workspace-mcp"]}},
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_google_calendar_list_result",
+        lambda _context: {"success": False, "error": "Unauthorized", "http_status": 401},
+    )
+
+    result = doctor._probe_calendar_access(context)
+
+    assert result.verdict == "BROKEN"
+    assert result.heal.action == "Run /google-workspace-setup to connect Google Calendar."
+
+
+def test_google_calendar_expired_token_with_refresh_is_unknown_not_broken(
+    monkeypatch,
+    context,
+):
+    _write_valid_configs(context, calendar_provider="google")
+    _write_mcp_config(
+        context,
+        {"google-workspace-mcp": {"command": "npx", "args": ["-y", "google-workspace-mcp"]}},
+    )
+    token_path = context.vault_root / "System" / ".gmail-oauth-token.json"
+    token_path.write_text(
+        '{"access_token": "expired", "refresh_token": "still-valid"}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_google_calendar_list_result",
+        lambda _context: {"success": False, "error": "Unauthorized", "http_status": 401},
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_calendar_permission_status",
+        lambda _context: pytest.fail("Google calendar must not probe EventKit permission"),
+    )
+
+    result = doctor._probe_calendar_access(context)
+
+    assert result.verdict == "UNKNOWN"
+    assert "live calendar list could not be completed" in result.detail
+    assert result.heal is None
+
+
+def test_google_calendar_missing_configured_name(monkeypatch, context):
+    _write_valid_configs(context, calendar="Team Calendar", calendar_provider="google")
+    _write_mcp_config(
+        context,
+        {"google-workspace-mcp": {"command": "npx", "args": ["-y", "google-workspace-mcp"]}},
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_google_calendar_list_result",
+        lambda _context: {
+            "success": True,
+            "calendars": ["Home"],
+            "calendar_ids": ["home@example.com"],
+            "primary_id": "home@example.com",
+        },
+    )
+
+    missing = doctor._probe_calendar_access(context)
+
+    assert missing.verdict == "BROKEN"
+    assert "Home" in missing.detail
+    assert "work_calendar" in missing.heal.action
+
+
+def test_skipped_calendar_provider_is_off_without_eventkit(monkeypatch, context):
+    _write_valid_configs(context, calendar_provider="none")
+    monkeypatch.setattr(
+        doctor,
+        "_calendar_permission_status",
+        lambda _context: pytest.fail("A skipped calendar must not probe EventKit"),
+    )
+
+    assert doctor._probe_calendar_access(context).verdict == "OFF"
+
+
+def test_google_calendar_list_adapter_reads_calendar_list_payload(monkeypatch, context):
+    token_path = context.vault_root / "System" / ".gmail-oauth-token.json"
+    token_path.write_text('{"access_token": "secret-token"}', encoding="utf-8")
+    captured = {}
+
+    class _Response:
+        def read(self):
+            return json.dumps(
+                {
+                    "items": [
+                        {"id": "primary", "summary": "Work", "primary": True},
+                        {"id": "home@example.com", "summary": "Home"},
+                    ]
+                }
+            ).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["authorization"] = request.headers.get("Authorization") or request.get_header(
+            "Authorization"
+        )
+        captured["timeout"] = timeout
+        return _Response()
+
+    class _Opener:
+        def open(self, request, timeout):
+            return fake_urlopen(request, timeout)
+
+    monkeypatch.setattr(doctor.urllib.request, "build_opener", lambda _handler: _Opener())
+
+    result = doctor._google_calendar_list_result(context)
+
+    assert captured["url"] == "https://www.googleapis.com/calendar/v3/users/me/calendarList"
+    assert captured["authorization"] == "Bearer secret-token"
+    assert captured["timeout"] == 10
+    assert result["success"] is True
+    assert result["calendars"] == ["Work", "Home"]
+    assert result["calendar_ids"] == ["primary", "home@example.com"]
+    assert result["primary_id"] == "primary"
+    assert doctor._google_work_calendar_found("primary", result) is True
+    assert doctor._google_work_calendar_found("Work", result) is True
+
+
 def test_calendar_sandbox_failure_is_unknown(monkeypatch, context):
     _write_valid_configs(context, calendar="Team Calendar")
     monkeypatch.setattr(doctor, "_calendar_permission_status", lambda _context: "authorized")
@@ -4146,6 +5146,7 @@ def test_apple_mail_search_is_a_quick_check_and_adapts_the_focused_probe(
             user_message="Mail search needs attention.",
         )
 
+    _record_apple_mail_consent(context)
     monkeypatch.setattr(doctor.apple_mail_health, "probe", probe)
     monkeypatch.setattr(doctor, "_is_macos", lambda: True)
     monkeypatch.setattr(doctor, "_apple_mail_cli_present", lambda: True)
@@ -4181,9 +5182,9 @@ def test_focused_mail_check_does_not_run_the_deep_registry_or_write_last_run(
     for definition in doctor.DEEP_CHECKS:
         monkeypatch.setattr(doctor, definition.probe, mark(definition.id))
 
-    report = doctor.collect(check_id="mail.apple-search", context=context)
+    report = doctor.collect(only=["mail.apple-search"], context=context)
 
-    assert report["mode"] == "focused"
+    assert report["mode"] == "quick"
     assert "adoption" not in report
     assert [check["id"] for check in report["checks"]] == [
         "mail.apple-search",
@@ -4211,11 +5212,11 @@ def test_focused_mail_check_cli_returns_honest_broken_status(
         },
     )
 
-    assert doctor.main(["--check", "mail.apple-search"], context=context) == 0
+    assert doctor.main(["--only", "mail.apple-search"], context=context) == 0
     report = json.loads(capsys.readouterr().out)
     mail = _check(report, "mail.apple-search")
 
-    assert report["mode"] == "focused"
+    assert report["mode"] == "quick"
     assert mail["feature_status"] == "broken"
     assert mail["user_message"]
     assert "returns nothing" in mail["user_message"]
@@ -4224,18 +5225,20 @@ def test_focused_mail_check_cli_returns_honest_broken_status(
 
 
 def test_focused_check_rejects_an_unknown_id(context):
-    with pytest.raises(ValueError, match="Unknown doctor check"):
-        doctor.collect(check_id="mail.not-a-real-check", context=context)
+    with pytest.raises(ValueError, match="unknown check id"):
+        doctor.collect(only=["mail.not-a-real-check"], context=context)
 
 
-def test_focused_check_cannot_run_the_deep_registry(context):
-    with pytest.raises(ValueError, match="focused check cannot run the full deep registry"):
-        doctor.collect(deep=True, check_id="mail.apple-search", context=context)
+def _record_apple_mail_consent(context):
+    path = context.home / doctor.apple_mail_health.LOCAL_CONSENT_RELATIVE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(doctor.apple_mail_health.LOCAL_CONSENT_VALUE)
 
 
 def _register_apple_mail_for_doctor(context):
+    _record_apple_mail_consent(context)
     (context.home / ".claude.json").write_text(
-        json.dumps({"mcpServers": {"user-apple-mail": {"command": "apple-mail-mcp", "args": ["serve"]}}})
+        json.dumps({"mcpServers": {"user-apple-mail": {"command": "apple-mail-mcp", "args": ["serve", "--watch"]}}})
     )
 
 
@@ -4280,7 +5283,7 @@ def test_public_download_quick_doctor_fail_closes_a_dummy_mail_index(
     _stub_probes(monkeypatch, exclude={"mail.apple-search"})
     _register_apple_mail_for_doctor(context)
     index = context.home / ".apple-mail-mcp" / "index.db"
-    index.parent.mkdir(parents=True)
+    index.parent.mkdir(parents=True, exist_ok=True)
     index.write_bytes(b"not a sqlite database")
     index.chmod(0o600)
     monkeypatch.setattr(doctor, "_is_macos", lambda: True)
@@ -4295,23 +5298,23 @@ def test_public_download_quick_doctor_fail_closes_a_dummy_mail_index(
 
 
 def test_calendar_permission_adapter_preserves_eventkit_status(monkeypatch, context):
+    from core.utils import macos_privacy_helper as helper_mod
+
     monkeypatch.setattr(doctor, "_is_macos", lambda: True)
     for raw_status, expected in (
-        ("0\n", "not_determined"),
-        ("1\n", "restricted"),
-        ("2\n", "denied"),
-        ("3\n", "authorized"),
-        ("4\n", "write_only"),
-        ("7\n", "unknown (7)"),
+        ("not_determined", "not_determined"),
+        ("restricted", "restricted"),
+        ("denied", "denied"),
+        ("granted", "authorized"),
+        ("write_only", "write_only"),
+        ("weird", "unknown (weird)"),
     ):
         monkeypatch.setattr(
-            doctor.subprocess,
-            "run",
-            lambda command, _raw=raw_status, **_kwargs: subprocess.CompletedProcess(
-                command,
-                0,
-                stdout=_raw,
-                stderr="",
+            helper_mod,
+            "run_helper_op",
+            lambda *_args, _raw=raw_status, **_kwargs: (
+                True,
+                json.dumps({"calendar": _raw, "reminders": "granted"}),
             ),
         )
         assert doctor._calendar_permission_status(context) == expected
@@ -4329,28 +5332,72 @@ def test_calendar_write_only_requires_full_access_and_unknown_preserves_raw_stat
         lambda _context: pytest.fail("non-readable permission states must not query calendars"),
     )
 
-    def eventkit_status(raw_status):
+    from core.utils import macos_privacy_helper as helper_mod
+
+    def helper_status(calendar_status):
         monkeypatch.setattr(
-            doctor.subprocess,
-            "run",
-            lambda command, **_kwargs: subprocess.CompletedProcess(
-                command,
-                0,
-                stdout=f"{raw_status}\n",
-                stderr="",
+            helper_mod,
+            "run_helper_op",
+            lambda *_args, **_kwargs: (
+                True,
+                json.dumps({"calendar": calendar_status, "reminders": "granted"}),
             ),
         )
 
-    eventkit_status(4)
+    helper_status("write_only")
     write_only = doctor._probe_calendar_access(context)
     assert write_only.verdict == "BROKEN"
     assert "write only" in write_only.detail.lower()
     assert "full calendar access" in write_only.heal.action.lower()
 
-    eventkit_status(7)
+    helper_status("weird")
     unknown = doctor._probe_calendar_access(context)
     assert unknown.verdict == "UNKNOWN"
-    assert "7" in unknown.detail
+    assert "weird" in unknown.detail
+
+
+def test_calendar_access_without_helper_on_mac_is_broken(monkeypatch, context):
+    from core.utils import macos_privacy_helper as helper_mod
+
+    _write_valid_configs(context, calendar="Team Calendar")
+    monkeypatch.setattr(doctor, "_is_macos", lambda: True)
+    monkeypatch.setattr(
+        helper_mod,
+        "run_helper_op",
+        lambda *_args, **_kwargs: (
+            False,
+            json.dumps({"error": helper_mod.HELPER_MISSING_MESSAGE, "code": "helper_unusable"}),
+        ),
+    )
+    monkeypatch.setattr(
+        doctor,
+        "_calendar_list_result",
+        lambda _context: pytest.fail("unusable helper must not query calendars"),
+    )
+    result = doctor._probe_calendar_access(context)
+    assert result.verdict == "BROKEN"
+    assert "Dex Helper" in result.detail
+    assert "Install Dex Helper" in result.heal.action
+
+
+def test_helper_privacy_missing_on_mac_is_broken(monkeypatch, context):
+    from core.utils import macos_privacy_helper as helper_mod
+
+    monkeypatch.setattr(doctor, "_is_macos", lambda: True)
+    monkeypatch.setattr(helper_mod, "doctor_status_line", lambda vault_root=None: "Dex Helper: not installed")
+    monkeypatch.setattr(helper_mod, "helper_app_bundle", lambda vault_root=None: None)
+    result = doctor._probe_helper_privacy(context)
+    assert result.verdict == "BROKEN"
+    assert result.detail == "Dex Helper: not installed"
+    assert "Install Dex Helper" in result.heal.action
+
+
+def test_helper_privacy_off_mac_is_off(monkeypatch, context):
+    monkeypatch.setattr(doctor, "_is_macos", lambda: False)
+    result = doctor._probe_helper_privacy(context)
+    assert result.verdict == "OFF"
+    assert result.detail == "Dex Helper: not installed"
+    assert result.heal is None
 
 
 def test_calendar_list_adapter_calls_the_real_mcp_helper(monkeypatch, context):
@@ -4776,6 +5823,27 @@ def test_post_update_canary_probe_reads_the_receipt(context):
     ok = doctor._probe_post_update_canary(context)
     assert ok.verdict == "OK"
     assert "1.85.0" in ok.detail
+    assert "needs refreshing" not in ok.detail
+
+    receipt.write_text(
+        json.dumps(
+            {
+                "contract": "dex.health.post-update-canary/v1",
+                "checked_at": "2026-08-10T12:00:00+00:00",
+                "dex_version": "1.85.0",
+                "ok": True,
+                "error": None,
+                "proof_record_refresh_needed": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    refresh = doctor._probe_post_update_canary(context)
+    assert refresh.verdict == "OK"
+    assert "needs refreshing" in refresh.detail
+    assert "python3 -m core.update.reanchor_cli" in refresh.detail
+    assert "couldn't be trusted" not in refresh.detail
+    assert "can't be trusted" not in refresh.detail
 
     receipt.write_text(
         json.dumps(
@@ -4938,3 +6006,43 @@ def test_pipedrive_sandbox_failure_is_unknown_not_broken(monkeypatch, context):
 def test_pipedrive_check_is_registered_in_the_deep_check_list():
     ids = {definition.id for definition in doctor.DEEP_CHECKS}
     assert "pipedrive.connection" in ids
+
+
+@pytest.mark.parametrize("selection", [{}, {"deep": True}, {"only": ["mail.apple-search"]}])
+def test_doctor_mail_off_without_consent_even_with_legacy_registration(monkeypatch, context, selection):
+    _stub_probes(monkeypatch, exclude={"mail.apple-search"})
+    _register_apple_mail_for_doctor(context)
+    (context.home / doctor.apple_mail_health.LOCAL_CONSENT_RELATIVE).unlink()
+
+    def must_not_probe():
+        pytest.fail("disabled Apple Mail must not check the command or mailbox")
+
+    monkeypatch.setattr(doctor, "_apple_mail_cli_present", must_not_probe)
+    monkeypatch.setattr(doctor.apple_mail_health, "probe", lambda *_: must_not_probe())
+    mail = _check(doctor.collect(context=context, **selection), "mail.apple-search")
+    assert mail["verdict"] == "OFF"
+    assert mail["feature_status"] == "off"
+    assert "local" in mail["detail"]
+    assert not mail.get("user_message")
+    assert not mail.get("heal")
+
+
+def test_generic_mcp_target_check_does_not_report_disabled_mail_missing(monkeypatch, context):
+    path = doctor._mcp_config_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"mcpServers": {"apple-mail": {"command": "apple-mail-mcp"}}}))
+    monkeypatch.setattr(doctor.shutil, "which", lambda *_: pytest.fail("disabled command must not be checked"))
+    result = doctor._probe_mcp_registered(context)
+    assert result.verdict == "OK"
+    assert "apple-mail" not in result.detail
+
+
+def test_focused_cli_reports_real_missing_index_without_running_other_probes(monkeypatch, context, capsys):
+    _register_apple_mail_for_doctor(context)
+    monkeypatch.setattr(doctor, "_is_macos", lambda: True)
+    monkeypatch.setattr(doctor, "_apple_mail_cli_present", lambda: True)
+    assert doctor.main(["--only", "mail.apple-search"], context=context) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [check["id"] for check in report["checks"]] == ["mail.apple-search", "doctor.self"]
+    _assert_doctor_mail_is_fail_closed(_check(report, "mail.apple-search"))
+    assert not context.last_run_path.exists()

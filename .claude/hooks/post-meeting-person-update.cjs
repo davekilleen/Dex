@@ -8,7 +8,10 @@ const fs = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
 const {
+  hasBrokenRelativeMeetingLink,
   parseEntityPage,
+  skippedPersonPageWarning,
+  unreadablePersonPageWarning,
 } = require('../../.scripts/lib/entity-pages.cjs');
 const {
   flushEntityOps,
@@ -190,9 +193,26 @@ try {
     if (!personPath) continue;
 
     const original = fs.readFileSync(personPath, 'utf8');
-    if (original.includes(relativeMeetingPath)) continue;
+    if (
+      original.includes(relativeMeetingPath)
+      && !hasBrokenRelativeMeetingLink(original, relativeMeetingPath)
+    ) continue;
     const entity = parseEntityPage(personPath);
-    if (entity.quarantined) continue;
+    const relativePersonPath = path.relative(vaultRoot, personPath).split(path.sep).join('/');
+    if (entity.quarantined) {
+      console.error(unreadablePersonPageWarning(
+        entity.name || stem.replace(/_/g, ' '),
+        relativePersonPath,
+      ));
+      continue;
+    }
+    if (entity.type !== 'person') {
+      console.error(skippedPersonPageWarning(
+        entity.name || stem.replace(/_/g, ' '),
+        relativePersonPath,
+      ));
+      continue;
+    }
     ops.push({
       op: 'mutate',
       path: personPath,

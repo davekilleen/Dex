@@ -16,16 +16,77 @@ Usage:
 
 import json
 import sys
+import threading
 import time
 from datetime import datetime
+from pathlib import Path
 
 import EventKit
 from Foundation import NSDate, NSRunLoop
+
+_repo_root = str(Path(__file__).resolve().parents[3])
+if _repo_root not in sys.path:
+    sys.path.append(_repo_root)
+
+from core.utils.reminders_host import reminders_blocked_without_helper
+
+REMINDERS_ACCESS_DENIED = (
+    "Reminders access denied. Enable it in System Settings → "
+    "Privacy & Security → Reminders, then try again."
+)
+
+
+def _reminders_unavailable_message() -> str:
+    return reminders_blocked_without_helper() or REMINDERS_ACCESS_DENIED
+
+
+def request_reminders_access(store, completion):
+    """Request full Reminders access with the current macOS API when available."""
+    if hasattr(store, "requestFullAccessToRemindersWithCompletion_"):
+        store.requestFullAccessToRemindersWithCompletion_(completion)
+    else:
+        store.requestAccessToEntityType_completion_(
+            EventKit.EKEntityTypeReminder, completion
+        )
+
+
+def ensure_reminders_access(store):
+    """Return whether the store has full Reminders access, requesting it once if new."""
+    status = EventKit.EKEventStore.authorizationStatusForEntityType_(
+        EventKit.EKEntityTypeReminder
+    )
+    full_access = getattr(EventKit, "EKAuthorizationStatusFullAccess", 3)
+    if status == full_access:
+        return True
+
+    # VS Code and Claude desktop never show a useful Reminders ask without
+    # Dex Helper. Requesting here can wait a minute for a dialog that never
+    # appears, which looks like a denial loop.
+    if reminders_blocked_without_helper():
+        return False
+
+    not_determined = getattr(EventKit, "EKAuthorizationStatusNotDetermined", 0)
+    if status != not_determined:
+        return False
+
+    done = threading.Event()
+    result = [False]
+
+    def completion(granted, error):
+        result[0] = bool(granted)
+        done.set()
+
+    request_reminders_access(store, completion)
+    done.wait(timeout=60)
+    return result[0]
 
 
 def get_store():
     """Get an authorized EKEventStore for Reminders."""
     store = EventKit.EKEventStore.alloc().init()
+    if not ensure_reminders_access(store):
+        print(json.dumps({"error": _reminders_unavailable_message()}))
+        sys.exit(1)
     return store
 
 

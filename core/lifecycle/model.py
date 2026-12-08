@@ -85,6 +85,17 @@ def _version(value: object, context: str) -> str:
     return candidate
 
 
+def _dev_only_patterns(raw: object) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or any(not isinstance(item, str) or not item for item in raw):
+        raise _unknown("release dev_only_patterns must be an array of non-empty strings")
+    ordered = tuple(raw)
+    if ordered != tuple(sorted(set(ordered))):
+        raise _unknown("release dev_only_patterns must be sorted and unique")
+    return ordered
+
+
 def _relative_path(value: object, context: str) -> str:
     candidate = _string(value, context)
     if "\\" in candidate or candidate.startswith("/") or any(ord(char) < 32 for char in candidate):
@@ -276,6 +287,32 @@ class ManifestBinding:
 
 
 @dataclass(frozen=True)
+class HashTableBinding:
+    """Optional binding of the sibling whole-tree hash table by exact hash.
+
+    The catalog document stays human-reviewable; the ~2,100 per-file hash
+    rows live in a sibling JSON file whose exact bytes this binding pins.
+    An older catalog without the binding keeps exactly the sparse-coverage
+    behavior it always had.
+    """
+
+    path: str
+    sha256: str
+
+    @classmethod
+    def from_dict(cls, raw: object) -> "HashTableBinding":
+        value = _mapping(raw, "release hash-table binding")
+        _closed_fields(value, required={"path", "sha256"}, context="release hash-table binding")
+        path = _relative_path(value["path"], "release hash-table path")
+        if path == "System/.installed-files.manifest":
+            raise _unknown("release hash-table binding must not name the installed manifest")
+        return cls(path, _sha256(value["sha256"], "release hash-table sha256"))
+
+    def to_dict(self) -> dict[str, object]:
+        return {"path": self.path, "sha256": self.sha256}
+
+
+@dataclass(frozen=True)
 class ReleaseIdentity:
     version: str
     channel: str
@@ -283,6 +320,8 @@ class ReleaseIdentity:
     manifest: ManifestBinding
     immutable_distribution_tag: str | None = None
     immutable_distribution_tag_pattern: str | None = None
+    hash_table: HashTableBinding | None = None
+    dev_only_patterns: tuple[str, ...] | None = None
 
     @classmethod
     def from_dict(cls, raw: object, *, catalog_version: int) -> "ReleaseIdentity":
@@ -291,6 +330,13 @@ class ReleaseIdentity:
             "immutable_distribution_tag"
             if catalog_version == 1
             else "immutable_distribution_tag_pattern"
+        )
+        # The whole-tree hash-table binding and the shipped .distignore
+        # pattern list are optional and v2-only; the public v1 shape stays
+        # byte-frozen. An older catalog without the list keeps today's
+        # unproved-file behaviour.
+        optional_fields = (
+            {"hash_table", "dev_only_patterns"} if catalog_version >= 2 else frozenset()
         )
         _closed_fields(
             value,
@@ -301,8 +347,15 @@ class ReleaseIdentity:
                 "source_commit",
                 "manifest",
             },
+            optional=optional_fields,
             context="release identity",
         )
+        hash_table = (
+            HashTableBinding.from_dict(value["hash_table"])
+            if "hash_table" in value
+            else None
+        )
+        dev_only_patterns = _dev_only_patterns(value.get("dev_only_patterns"))
         version = _version(value["version"], "release version")
         channel = _string(value["channel"], "release channel")
         if channel not in ("release", "release-beta"):
@@ -320,7 +373,13 @@ class ReleaseIdentity:
                 raise _unknown("immutable distribution tag disagrees with release channel or version")
             if not commit.startswith(match.group("short")):
                 raise _unknown("immutable distribution tag disagrees with the source commit")
-            return cls(version, channel, commit, manifest, immutable_distribution_tag=tag)
+            return cls(
+                version,
+                channel,
+                commit,
+                manifest,
+                immutable_distribution_tag=tag,
+            )
         tag_pattern = _string(value[identity_field], "immutable distribution tag pattern")
         expected_pattern = f"dist/{channel}/v{version}-<release-commit-prefix>"
         if tag_pattern != expected_pattern:
@@ -333,6 +392,8 @@ class ReleaseIdentity:
             commit,
             manifest,
             immutable_distribution_tag_pattern=tag_pattern,
+            hash_table=hash_table,
+            dev_only_patterns=dev_only_patterns,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -348,6 +409,10 @@ class ReleaseIdentity:
             result["immutable_distribution_tag_pattern"] = self.immutable_distribution_tag_pattern
         else:
             raise _unknown("release identity has no immutable distribution tag contract")
+        if self.hash_table is not None:
+            result["hash_table"] = self.hash_table.to_dict()
+        if self.dev_only_patterns is not None:
+            result["dev_only_patterns"] = list(self.dev_only_patterns)
         return result
 
 

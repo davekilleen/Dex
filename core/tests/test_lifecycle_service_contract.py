@@ -8,6 +8,7 @@ import json
 import plistlib
 import re
 import shutil
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -511,6 +512,28 @@ def test_release_delivery_is_non_mutating_and_exposed_only_through_the_lifecycle
     )
 
 
+def test_release_delivery_reports_missing_channel_reader_dependency(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    vault = tmp_path / "vault"
+    profile = vault / "System" / "user-profile.yaml"
+    profile.parent.mkdir(parents=True)
+    profile.write_text("updates:\n  channel: stable\n", encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "yaml", None)
+
+    response = service.deliver_latest_release(vault)
+
+    assert response == {
+        "api_version": service.api_version,
+        "status": "not-delivered",
+        "evidence": {
+            "status": "UNKNOWN",
+            "reason": "missing-dependency",
+        },
+    }
+
+
 def test_legacy_release_delivery_operation_is_a_non_mutating_bridge(tmp_path: Path) -> None:
     response = service.deliver_and_apply_latest_release(tmp_path / "vault")
 
@@ -579,7 +602,7 @@ def test_archive_removal_is_previewed_approved_and_receipted(tmp_path: Path) -> 
     vault = tmp_path / "vault"
     archive = vault / ".dex/pre-split-archive.git"
     archive.mkdir(parents=True)
-    (archive / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (archive / "HEAD").write_bytes(b"ref: refs/heads/main\n")
     (archive / "objects").mkdir()
     (archive / "objects" / "sample").write_bytes(b"archive bytes")
 

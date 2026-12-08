@@ -10,7 +10,35 @@ const yaml = require('js-yaml');
 
 const repoRoot = path.resolve(__dirname, '../../..');
 const provisionScript = path.join(repoRoot, 'core', 'provision.cjs');
+const provisionLib = require(provisionScript);
 const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, 'core', 'provision-contract.json'), 'utf8'));
+
+const PYTHON_ENV_KEYS = [
+  'DEX_PYTHON',
+  'DEX_PROVISION_PYTHON',
+  'DEX_CAPABILITY_PYTHON',
+  'DEX_HARNESS_PYTHON',
+  'DEX_LIFECYCLE_PYTHON',
+];
+
+function withoutPythonEnv(callback) {
+  const saved = Object.fromEntries(PYTHON_ENV_KEYS.map(key => [key, process.env[key]]));
+  for (const key of PYTHON_ENV_KEYS) delete process.env[key];
+  try {
+    return callback();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function executable(filePath) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, '#!/bin/sh\nexit 0\n');
+  fs.chmodSync(filePath, 0o755);
+}
 
 function copy(source, target) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -121,7 +149,11 @@ test('fresh provision creates the full profile, seeds, MCP config, paths, and by
         assert.ok(fs.readdirSync(target).length > 0, `provision created empty directory ${directory}`);
       }
     }
-    assert.match(fs.readFileSync(path.join(vault, contract.seed_files.tasks), 'utf8'), /## Build #build/);
+    const tasksSeed = fs.readFileSync(path.join(vault, contract.seed_files.tasks), 'utf8');
+    assert.match(tasksSeed, /## P1 - Important \(max 5\)/);
+    assert.match(tasksSeed, /## P3 - Backlog/);
+    assert.match(tasksSeed, /^- Build$/m);
+    assert.match(tasksSeed, /^- Learn Fast$/m);
     assert.equal(fs.existsSync(path.join(vault, contract.seed_files.week_priorities)), true);
 
     const profile = yaml.load(fs.readFileSync(path.join(vault, 'System', 'user-profile.yaml'), 'utf8'));
@@ -323,6 +355,81 @@ test('adopt preserves an existing entity_creation choice', () => {
   });
 });
 
+test('onboard over a completed vault carries forward what was not re-answered', () => {
+  withVault(vault => {
+    fs.writeFileSync(
+      path.join(vault, 'System', 'user-profile.yaml'),
+      [
+        'name: Dana',
+        'role: Fractional CPO',
+        'email_domain: example.org',
+        'work_email: dana@example.org',
+        'calendar:',
+        '  provider: apple',
+        '  work_calendar: Work',
+        'journaling:',
+        '  morning: true',
+        'vault:',
+        '  auto_commit: true',
+        'entity_creation:',
+        '  mode: auto',
+        'capabilities:',
+        '  career:',
+        '    enabled: false',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(vault, 'System', 'pillars.yaml'),
+      [
+        'pillars:',
+        '  - id: build',
+        '    name: Build',
+        '    description: Ship the engine',
+        '    keywords: [roadmap, strategy]',
+        'priority_limits:',
+        '  P0: 2',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(vault, 'System', '.onboarding-complete'),
+      '{"completed":true,"completed_at":"2026-01-15T10:00:00.000Z","role":"Fractional CPO"}\n',
+    );
+    const profilePath = path.join(vault, 'reset-profile.json');
+    fs.writeFileSync(profilePath, JSON.stringify({
+      name: 'Dana',
+      role: 'Chief Product Officer',
+      email_domain: 'example.com',
+      pillars: [{ name: 'Build', description: '' }, { name: 'Team' }],
+    }));
+
+    const result = runProvision(vault, ['--onboard', '--profile', profilePath]);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.summary.profile_plan.mode, 'merge');
+    const profile = yaml.load(fs.readFileSync(path.join(vault, 'System', 'user-profile.yaml'), 'utf8'));
+    assert.equal(profile.role, 'Chief Product Officer');
+    assert.equal(profile.email_domain, 'example.com');
+    assert.equal(profile.work_email, 'dana@example.org');
+    assert.deepEqual(profile.calendar, { provider: 'apple', work_calendar: 'Work' });
+    assert.equal(profile.journaling.morning, true);
+    assert.equal(profile.vault.auto_commit, true);
+    assert.deepEqual(profile.entity_creation, { mode: 'auto' });
+    assert.deepEqual(profile.capabilities.career, { enabled: false });
+    const pillars = yaml.load(fs.readFileSync(path.join(vault, 'System', 'pillars.yaml'), 'utf8'));
+    assert.deepEqual(pillars.priority_limits, { P0: 2 });
+    assert.deepEqual(pillars.pillars[0], {
+      id: 'build', name: 'Build', description: 'Ship the engine', keywords: ['roadmap', 'strategy'],
+    });
+    assert.deepEqual(pillars.pillars[1], { id: 'team', name: 'Team', description: '' });
+    const marker = JSON.parse(fs.readFileSync(path.join(vault, 'System', '.onboarding-complete'), 'utf8'));
+    assert.equal(marker.completed_at, '2026-01-15T10:00:00.000Z');
+    assert.equal(marker.role, 'Chief Product Officer');
+    assert.ok(marker.last_reconfigured_at);
+  });
+});
+
 test('adopt never overwrites existing seeds even without an onboarding marker', () => {
   withVault(vault => {
     fs.mkdirSync(path.join(vault, '03-Tasks'), { recursive: true });
@@ -398,6 +505,156 @@ test('dry-run reports all work and writes nothing', () => {
     assert.ok(result.summary.created.length > 0);
     assert.deepEqual(fileSnapshot(vault), before);
   });
+});
+
+test('resolveStagePython honours an explicit DEX_PROVISION_PYTHON', () => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-provision-python-'));
+  try {
+    const configured = path.join(vault, 'pinned-python');
+    executable(configured);
+    executable(path.join(vault, '.venv', 'bin', 'python'));
+    process.env.DEX_PROVISION_PYTHON = configured;
+    try {
+      assert.equal(
+        provisionLib.resolveStagePython(vault, 'DEX_PROVISION_PYTHON'),
+        configured,
+      );
+    } finally {
+      delete process.env.DEX_PROVISION_PYTHON;
+    }
+  } finally {
+    fs.rmSync(vault, { recursive: true, force: true });
+  }
+});
+
+test('resolveStagePython uses the vault virtualenv before system python3', () => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-provision-python-'));
+  try {
+    const virtualenv = path.join(vault, '.venv', 'bin', 'python');
+    executable(virtualenv);
+    withoutPythonEnv(() => {
+      assert.equal(
+        provisionLib.resolveStagePython(vault, 'DEX_PROVISION_PYTHON'),
+        virtualenv,
+      );
+    });
+  } finally {
+    fs.rmSync(vault, { recursive: true, force: true });
+  }
+});
+
+test('resolveStagePython refuses a too-old system python in plain words', () => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-provision-python-'));
+  try {
+    const fakeBin = path.join(vault, 'fake-bin');
+    const oldPython = path.join(fakeBin, 'python3');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(oldPython, '#!/bin/sh\nexit 2\n');
+    fs.chmodSync(oldPython, 0o755);
+    withoutPythonEnv(() => {
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${fakeBin}${path.delimiter}${previousPath}`;
+      try {
+        assert.throws(
+          () => provisionLib.resolveStagePython(vault, 'DEX_PROVISION_PYTHON'),
+          error => /Python 3\.11/.test(error.message) && /too old/.test(error.message),
+        );
+      } finally {
+        process.env.PATH = previousPath;
+      }
+    });
+  } finally {
+    fs.rmSync(vault, { recursive: true, force: true });
+  }
+});
+
+test('onboard provision transaction runs through the vault virtualenv python', () => {
+  withVault(vault => {
+    const hostPython = childProcess.execFileSync(
+      process.env.DEX_PYTHON || 'python3',
+      ['-c', 'import sys; print(sys.executable)'],
+      { encoding: 'utf8' },
+    ).trim();
+    const stamp = path.join(vault, 'used-python');
+    const venvPython = path.join(vault, '.venv', 'bin', 'python');
+    fs.mkdirSync(path.dirname(venvPython), { recursive: true });
+    fs.writeFileSync(
+      venvPython,
+      `#!/bin/sh\nprintf '%s\\n' "$0" >> ${JSON.stringify(stamp)}\nexec ${JSON.stringify(hostPython)} "$@"\n`,
+    );
+    fs.chmodSync(venvPython, 0o755);
+
+    const fakeBin = path.join(vault, 'fake-bin');
+    fs.mkdirSync(fakeBin);
+    fs.writeFileSync(
+      path.join(fakeBin, 'python3'),
+      '#!/bin/sh\necho "TypeError: unsupported operand type(s) for |: \'type\' and \'type\'" >&2\nexit 1\n',
+    );
+    fs.chmodSync(path.join(fakeBin, 'python3'), 0o755);
+
+    const result = runProvision(vault, [], {
+      PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`,
+      DEX_PYTHON: '',
+      DEX_PROVISION_PYTHON: '',
+      DEX_CAPABILITY_PYTHON: '',
+      DEX_HARNESS_PYTHON: '',
+      DEX_LIFECYCLE_PYTHON: '',
+    });
+    assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+    assert.match(fs.readFileSync(stamp, 'utf8'), new RegExp(venvPython.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  });
+});
+
+test('jsonEscapeVaultPath makes a Windows vault path legal inside JSON', () => {
+  const windowsPath = 'C:\\Users\\Joe\\Dex "Vault"';
+  const escaped = provisionLib.jsonEscapeVaultPath(windowsPath);
+  assert.equal(JSON.parse(`"${escaped}"`), windowsPath);
+  assert.throws(() => JSON.parse(`{"p":"${windowsPath}"}`));
+  assert.deepEqual(JSON.parse(`{"p":"${escaped}"}`), { p: windowsPath });
+});
+
+test('pathExports survives a JSON round-trip with Windows backslashes and quotes', () => {
+  const windowsPath = 'C:\\Users\\Joe\\Dex "Vault"';
+  const parsed = JSON.parse(JSON.stringify(provisionLib.pathExports(windowsPath)));
+  assert.equal(parsed.VAULT_ROOT, windowsPath);
+});
+
+test('configuredMcp JSON-escapes backslashes and quotes in the vault path', () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-provision-winpath-'));
+  const vault = path.join(parent, 'Joe "Vault"\\notes');
+  fs.mkdirSync(path.join(vault, 'System'), { recursive: true });
+  fs.copyFileSync(
+    path.join(repoRoot, 'System', '.mcp.json.example'),
+    path.join(vault, 'System', '.mcp.json.example'),
+  );
+  try {
+    const mcp = provisionLib.configuredMcp(vault);
+    assert.equal(mcp.mcpServers['work-mcp'].env.VAULT_PATH, vault);
+    assert.equal(
+      JSON.parse(JSON.stringify(mcp)).mcpServers['work-mcp'].env.VAULT_PATH,
+      vault,
+    );
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('provision keeps the real JSON-parse cause in the debug log', () => {
+  withVault(vault => {
+    const fakePython = path.join(vault, 'fake-python');
+    fs.writeFileSync(fakePython, '#!/bin/sh\nprintf \'not-json from authority\\n\'\n');
+    fs.chmodSync(fakePython, 0o755);
+    const result = runProvision(vault, [], { DEX_CAPABILITY_PYTHON: fakePython });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /provision debug:/);
+    assert.match(result.stderr, /not-json from authority|JSON|Unexpected|SyntaxError/i);
+  });
+});
+
+test('provision never interpolates an unescaped vault path into JSON text', () => {
+  const source = fs.readFileSync(provisionScript, 'utf8');
+  assert.match(source, /function jsonEscapeVaultPath/);
+  assert.doesNotMatch(source, /replaceAll\(['"]\{\{VAULT_PATH\}\}['"],\s*vaultRoot\)/);
 });
 
 test('missing shipped paths produce one clear non-zero failure', () => {

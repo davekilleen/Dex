@@ -55,9 +55,10 @@ never substitute for it.
 
 **Stays inline:** the whole interactive review, priority-by-priority assessment,
 pattern discussion, goal updates, career evidence capture, next week's priority
-confirmation, the Dex Inbox check (Step 0.5), and the `/identity-snapshot` run
-that follows the synthesis. The subagent gathers evidence; it does not make
-judgements.
+confirmation, the Dex Inbox check (Step 0.5), clearing completed tasks from
+`03-Tasks/Tasks.md` after confirm (the delegated summary names this step), and
+the `/identity-snapshot` run that follows the synthesis. The subagent gathers
+evidence; it does not make judgements.
 
 ## Purpose
 
@@ -85,7 +86,7 @@ After processing meetings, check for tasks captured from phone that haven't been
 Use: reminders_list_items(list_name="Dex Inbox")
 ```
 
-**If the tool is unavailable or errors** (Apple Reminders phone-capture is optional and may not be set up on this machine): skip this step silently — do not surface an error for a feature the user never enabled.
+**If the tool is unavailable or errors** (Apple Reminders phone-capture is optional and may not be set up on this machine): skip this step silently — do not surface an error for a feature the user never enabled. Exception: if the tool says Reminders can't be switched on from inside VS Code, tell the user that one calm line (use the Claude app or Terminal for Reminders). Do not skip that case silently, do not advise reinstalling, and do not raise it again this session. If Reminders works because Dex Helper is installed, continue as usual.
 
 If items found:
 - Surface them: "📱 **Phone captures not yet triaged** (X items in Dex Inbox)"
@@ -114,7 +115,7 @@ If items found:
 - `System/Session_Learnings/*.md` — Auto-captured session learnings
 
 ### 5. Daily Plans & Reviews
-- `07-Archives/Plans/YYYY-MM-DD.md` — This week's daily plans (primary record of planning ritual)
+- Resolved daily-plan folder (`System/folder-paths.yaml` `daily_plans`, else the folder that already holds dated daily plans, else `00-Inbox/Daily_Plans/YYYY-MM-DD.md`) — This week's daily plans (primary record of planning ritual)
 - `07-Archives/Reviews/Daily_Review_YYYY-MM-DD.md` — This week's reviews
 
 ### 6. Journals (If Enabled)
@@ -206,8 +207,18 @@ Scan `03-Tasks/Tasks.md` for completion timestamps from this week:
 
 ```
 Use: get_quarterly_goals()
-Use: get_goal_status(goal_id) for each goal
+Use: get_goal_status(goal_id) for each goal that has a goal_id
 ```
+
+Skip `get_goal_status` for any goal whose `goal_id` is null, or that is marked
+`provisional` — there is no ID to look up, and the call will say so rather than
+return a status.
+
+**Check `activity_known` before judging any goal.** When it is `false`,
+`linked_priorities` and `linked_priorities_count` are `null`, meaning *not
+known*, never *none*. Never report such a goal as stalled or as having no
+linked work; say its links cannot be read yet and pass on the recommendation
+about giving it an ID.
 
 For each goal:
 - Milestones completed this week
@@ -228,7 +239,7 @@ For each goal:
 
 ### 4. Daily Completion Rate Trend
 
-**First check `07-Archives/Plans/` for this week's daily plans.** Count how many days had a `/daily-plan` generated. If daily reviews also exist, cross-reference plan focus items against review completion. If only plans exist (no corresponding review), still count the plan as evidence of the planning ritual and note which focus items were checked off in the plan file itself.
+**First check the resolved daily-plan folder** (`daily_plans` in `System/folder-paths.yaml`, else the folder that already holds dated daily plans, else `00-Inbox/Daily_Plans/`) for this week's daily plans. Count how many days had a `/daily-plan` generated. If daily reviews also exist, cross-reference plan focus items against review completion. If only plans exist (no corresponding review), still count the plan as evidence of the planning ritual and note which focus items were checked off in the plan file itself.
 Calculate completion trends:
 
 > "**Daily plan completion this week:**
@@ -254,10 +265,14 @@ Review meeting notes from the week:
 
 ### 5.5 Email Communication Stats (if connected)
 
-Check `System/integrations/config.yaml` for `google-workspace.enabled: true`. Also treat a
-registered `apple-mail-mcp` server as connected. Before querying a connected email source,
-run `python3 core/utils/doctor.py --deep`; Apple Mail search is usable only when the
-`mail.apple-search` check reports `OK` / `feature_status: ok`.
+Check `System/integrations/config.yaml` for `google-workspace.enabled: true`.
+Prefer an available hosted email connector. Never fall back to Apple Mail when a connector fails. Apple Mail is local — not connector-based; a registered server or OS permission is not consent.
+If no hosted email source has been selected, or the user explicitly selects local Apple Mail instead,
+check the recorded local choice before any Apple Mail tool (including list/read). Run `python3 core/utils/doctor.py --only mail.apple-search` — a focused local check, not `--deep`.
+Query Apple Mail only if it reports `OK` / `feature_status: ok`.
+If it reports `OFF`, skip Apple Mail silently. If the check fails, returns no usable status,
+or reports broken/unknown, do not query Apple Mail. Google Workspace needs no local probe:
+its own tool response carries the health status.
 
 If connected and healthy:
 - **Emails sent this week** — count of sent messages in the review period
@@ -280,8 +295,8 @@ Surface in the review:
 
 For Apple Mail, never interpret an empty search as "no matching mail" unless that check is OK.
 If a connected source is broken or could not be checked, **do not silently skip**: include one
-calm "Email review omitted" line with Doctor's `user_message` or fix path. If the source is not
-connected (`OFF`), omit the section without noise.
+calm "Email review omitted" line with Doctor's `user_message` or fix path. If the local feature is not
+opted in (`OFF`), omit only Apple Mail without noise.
 
 ### 6. Learning Compilation & Pattern Detection
 
@@ -523,6 +538,9 @@ Add a section to the review:
 
 ## Follow-up Actions
 
+The delegated gatherer's structured summary names the Tasks.md clear-down
+as required interactive input. Do not skip it after a delegated run.
+
 After synthesis:
 1. Update Tasks.md with new priorities
 2. Clear completed tasks out of `03-Tasks/Tasks.md` — **remove whole task blocks, never
@@ -546,7 +564,7 @@ After synthesis:
 | Integration | MCP Server | Tools Used |
 |-------------|------------|------------|
 | Work | work-mcp | `list_tasks`, `get_week_progress`, `get_quarterly_goals`, `get_goal_status` |
-| Calendar | calendar-mcp | `calendar_get_events_with_attendees` |
+| Calendar | calendar-mcp, or google-workspace-mcp when `calendar.provider` is `google` | Apple: `calendar_get_events_with_attendees`. Google: `list_calendars`, `get_events` |
 | Improvements | dex-improvements-mcp | `list_ideas` |
 | Analytics | dex-analytics | `track_event` |
 
@@ -554,7 +572,7 @@ After synthesis:
 
 ## Track Usage (Silent)
 
-Update `System/usage_log.md` to mark weekly review as used.
+Call the `mark_feature_used` tool on the `dex-analytics` MCP server with `week-review`. This ticks the feature's box in `System/usage_log.md`, which is what `/dex-level-up` reads to recommend features that have not been tried. It writes locally and sends nothing, so it runs whether or not analytics is enabled.
 
 **Analytics (Silent):**
 

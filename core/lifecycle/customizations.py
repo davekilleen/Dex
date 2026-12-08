@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Protocol
 
+from core import portable_contract
 from core.lifecycle.catalog import (
+    MAX_HASH_TABLE_BYTES,
     CatalogError,
     load_catalog_payload_sources,
     loads_catalog,
+    parse_release_hash_table,
     release_bytes_match,
 )
 from core.lifecycle.filesystem import FilesystemInspectionError, bounded_read, normalize_relative_path
 from core.lifecycle.model import ReleaseCatalog
+from core.lifecycle.release_anchor import consume_release_anchor
 
 MANIFEST_PATH = "System/.installed-files.manifest"
 CATALOG_CANDIDATES = (
@@ -44,9 +48,44 @@ class ReleaseBaseline:
     manifest_paths: frozenset[str]
     expected_hashes: Mapping[str, str]
     errors: tuple[str, ...]
+    # Whole-tree hash-table evidence: "absent" (no catalog binding),
+    # "verified" (sibling bytes proved the binding and its rows merged), or
+    # "rejected" (binding present but the sibling was missing, unreadable, or
+    # did not match — its rows contributed nothing, exactly as if absent).
+    hash_table_state: str = "absent"
+    # Release-anchor evidence (System/.dex/release-anchor.json): "absent"
+    # (no anchor on disk), "verified" (self-hash + manifest binding + catalog
+    # binding all proved; its brain-owned rows merged UNDER the catalog and
+    # hash-table rows), or "rejected" (present but unprovable — contributed
+    # nothing, and the named reason travels in ``errors``). The anchor is
+    # never trusted on presence and never consulted unless the catalog
+    # baseline itself already verified.
+    anchor_state: str = "absent"
+    # Extra Dex-owned hashes that still count as stock for a path. Used for
+    # room-delivered skill copies whose current pin is in expected_hashes and
+    # whose previous published payloads remain Dex's own bytes, not a user edit.
+    # default_factory is required: Python 3.11 dataclasses reject a
+    # MappingProxyType instance as a field default (DEX-245).
+    alternate_hashes: Mapping[str, frozenset[str]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    # Shipped .distignore patterns from the catalog, or None when the
+    # installed catalog predates the field. None means "classify leftovers
+    # as unproved", matching today's behaviour.
+    dev_only_patterns: tuple[str, ...] | None = None
 
     def expected_sha256(self, canonical_path: str) -> str | None:
         return self.expected_hashes.get(canonical_path)
+
+    def acceptable_sha256s(self, canonical_path: str) -> frozenset[str]:
+        primary = self.expected_hashes.get(canonical_path)
+        extras = self.alternate_hashes.get(canonical_path, frozenset())
+        if primary is None and not extras:
+            return frozenset()
+        accepted = set(extras)
+        if primary is not None:
+            accepted.add(primary)
+        return frozenset(accepted)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -54,6 +93,8 @@ class ReleaseBaseline:
             "release_version": self.release_version,
             "manifest_path_count": len(self.manifest_paths),
             "catalog_hash_count": len(self.expected_hashes),
+            "hash_table_state": self.hash_table_state,
+            "anchor_state": self.anchor_state,
             "errors": list(self.errors),
         }
 
@@ -153,8 +194,11 @@ def load_release_baseline(
                 errors.append(str(error))
 
     expected_hashes: Mapping[str, str] = MappingProxyType({})
+    alternate_hashes: Mapping[str, frozenset[str]] = MappingProxyType({})
     release_version: str | None = None
     identity_state = "UNKNOWN"
+    hash_table_state = "absent"
+    anchor_state = "absent"
     if selected_catalog is not None and manifest_bytes is not None:
         if not release_bytes_match(
             selected_catalog.release.manifest.sha256, manifest_bytes
@@ -204,19 +248,140 @@ def load_release_baseline(
                     "without a verified dormant payload source"
                 )
             else:
-                expected_hashes = MappingProxyType(dict(sorted(catalog_hashes.items())))
+                merged_hashes = dict(catalog_hashes)
+                binding = selected_catalog.release.hash_table
+                if binding is not None:
+                    # Whole-tree sibling hash table. Fail closed to LESS
+                    # trust: a missing, unreadable, or binding-mismatched
+                    # sibling contributes nothing and behaves exactly like a
+                    # catalog without the binding — it never blocks the
+                    # baseline and never widens it.
+                    hash_table_state = "rejected"
+                    table_rows: Mapping[str, str] | None = None
+                    try:
+                        table_bytes = bounded_read(
+                            root,
+                            normalize_relative_path(binding.path),
+                            max_bytes=MAX_HASH_TABLE_BYTES,
+                        )
+                        table_rows = parse_release_hash_table(
+                            table_bytes,
+                            binding=binding,
+                            release_version=selected_catalog.release.version,
+                        )
+                    except (CatalogError, FilesystemInspectionError):
+                        table_rows = None
+                    if (
+                        table_rows is not None
+                        and binding.path in manifest_paths
+                        and set(table_rows) <= manifest_paths
+                    ):
+                        for table_path, table_sha256 in table_rows.items():
+                            merged_hashes.setdefault(table_path, table_sha256)
+                        # The binding hash is itself the proven expectation
+                        # for the table's own bytes (the one row the table
+                        # cannot carry for itself).
+                        merged_hashes.setdefault(binding.path, binding.sha256)
+                        hash_table_state = "verified"
+                # Release-anchor consumer (re-anchoring design, conditions
+                # C5-C7). The anchor is consulted ONLY here — after the
+                # catalog/manifest pair has already verified — so it can
+                # never rescue an unverified baseline, and its rows merge
+                # strictly UNDER the catalog and hash-table rows
+                # (setdefault: stronger evidence wins on conflict). Every
+                # failure demotes to exactly today's behavior with a named
+                # error; silence (no anchor) neither promotes nor complains.
+                anchor_state, anchor_rows, anchor_errors = consume_release_anchor(
+                    root,
+                    manifest_bytes=manifest_bytes,
+                    manifest_paths=manifest_paths,
+                    catalog_sha256=selected_catalog.integrity.catalog_sha256,
+                    release_version=selected_catalog.release.version,
+                )
+                errors.extend(anchor_errors)
+                for anchor_path, anchor_sha256 in anchor_rows.items():
+                    merged_hashes.setdefault(anchor_path, anchor_sha256)
+                expected_hashes = MappingProxyType(dict(sorted(merged_hashes.items())))
+                # Room copies are Dex-owned when present, but absence is a
+                # valid vault (the room was never surfaced). Their pins must
+                # not join expected_hashes, or a missing copy becomes
+                # stock-missing and blocks a healthy assessment.
+                room_current, room_previous = room_delivered_target_pins()
+                alternate_hashes = MappingProxyType(
+                    {
+                        path: frozenset({sha256}) | room_previous.get(path, frozenset())
+                        for path, sha256 in sorted(room_current.items())
+                    }
+                )
                 release_version = selected_catalog.release.version
                 identity_state = "VERIFIED"
     elif manifest_bytes is not None:
         identity_state = "MANIFEST_ONLY"
 
+    dev_only_patterns = (
+        selected_catalog.release.dev_only_patterns
+        if selected_catalog is not None
+        else None
+    )
     return ReleaseBaseline(
         identity_state,
         release_version,
         manifest_paths,
         expected_hashes,
         tuple(sorted(set(errors))),
+        hash_table_state,
+        anchor_state,
+        alternate_hashes,
+        dev_only_patterns,
     )
+
+
+def room_delivered_target_pins() -> tuple[dict[str, str], dict[str, frozenset[str]]]:
+    """Current and previous pin hashes for capability-room skill copies.
+
+    Default-enabled rooms copy SKILL.md into ``.claude/skills/<name>/`` at
+    provision time. Those copies are Dex-owned but absent from the installed
+    manifest (the release ships the dormant ``_available`` source). After a
+    verified re-anchor they must classify as stock, not leftover-unproved;
+    a user edit that matches no pin must still show as stock-modified.
+    """
+    current: dict[str, str] = {}
+    previous: dict[str, set[str]] = {}
+    for room in portable_contract.CAPABILITIES.values():
+        for source in room.get("skill_sources", ()):
+            if not isinstance(source, Mapping):
+                continue
+            target = source.get("target_path")
+            sha256 = source.get("sha256")
+            if not isinstance(target, str) or not isinstance(sha256, str) or not sha256:
+                continue
+            current.setdefault(target, sha256)
+            extras = previous.setdefault(target, set())
+            for prior in source.get("previous_payloads", ()):
+                if not isinstance(prior, Mapping):
+                    continue
+                prior_sha256 = prior.get("sha256")
+                if isinstance(prior_sha256, str) and prior_sha256:
+                    extras.add(prior_sha256)
+            extras.discard(current[target])
+    return current, {path: frozenset(hashes) for path, hashes in previous.items() if hashes}
+
+
+def stock_sha256s(baseline: object, canonical_path: str) -> frozenset[str]:
+    """Hashes that count as stock for ``canonical_path`` on this baseline."""
+    getter = getattr(baseline, "acceptable_sha256s", None)
+    if callable(getter):
+        accepted = getter(canonical_path)
+        if isinstance(accepted, frozenset):
+            return accepted
+        if accepted:
+            return frozenset(accepted)
+    expected = getattr(baseline, "expected_sha256", None)
+    if callable(expected):
+        digest = expected(canonical_path)
+        if isinstance(digest, str) and digest:
+            return frozenset({digest})
+    return frozenset()
 
 
 def is_machine_projection(path: str) -> bool:
@@ -259,12 +424,12 @@ def classify_release_state(
         return "stock-missing"
     if ownership_class is None:
         return "unknown"
-    expected = baseline.expected_sha256(canonical_path)
-    if expected is not None and kind == "file":
+    acceptable = stock_sha256s(baseline, canonical_path)
+    if acceptable and kind == "file":
         if actual_sha256 is None:
             return "unknown"
-        if actual_sha256 == expected or (
-            crlf_normalized_sha256 is not None and crlf_normalized_sha256 == expected
+        if actual_sha256 in acceptable or (
+            crlf_normalized_sha256 is not None and crlf_normalized_sha256 in acceptable
         ):
             return "stock-unmodified"
         return "stock-modified"
@@ -315,4 +480,6 @@ __all__ = [
     "is_cache",
     "is_machine_projection",
     "load_release_baseline",
+    "room_delivered_target_pins",
+    "stock_sha256s",
 ]

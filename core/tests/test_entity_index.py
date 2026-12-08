@@ -385,7 +385,7 @@ def test_frontmatter_relationships_project_edges_and_power_neighbors(
                 alice_id,
                 "related_to",
                 None,
-                "[[Unresolved Person]]",
+                "[[Unresolved_Person]]",
                 alice_id,
             ),
             (
@@ -408,7 +408,7 @@ def test_frontmatter_relationships_project_edges_and_power_neighbors(
         entity_vault["root"], alice_id, **_kwargs(entity_vault)
     ) == [
         {
-            "other": "[[Unresolved Person]]",
+            "other": "[[Unresolved_Person]]",
             "edge_type": "related_to",
             "direction": "out",
             "label": "related_to",
@@ -834,6 +834,8 @@ def test_quarantined_page_is_findable_without_trusting_frontmatter(
             "emails": [],
             "first_name": "broken",
             "last_interaction": None,
+            "i_owe_date": None,
+            "waiting_on_date": None,
             "name": "Broken Profile",
             "path": "05-Areas/People/External/Broken_Profile.md",
             "role": None,
@@ -849,6 +851,78 @@ def test_quarantined_page_is_findable_without_trusting_frontmatter(
     assert result["matches"][0]["name"] == "Broken Profile"
     assert result["matches"][0]["status"] == "quarantined"
     assert result["matches"][0]["emails"] == []
+
+
+def test_people_scan_indexes_location_type_labels(
+    entity_vault: dict[str, Path],
+) -> None:
+    internal = entity_vault["people"] / "Internal" / "Alice_Smith.md"
+    external = entity_vault["people"] / "External" / "Jordan_Lee.md"
+    internal.parent.mkdir(parents=True)
+    internal.write_text(
+        "---\ntype: internal\nname: Alice Smith\n---\n"
+        "# Alice Smith\n\n## Notes\n\nKept as written.\n",
+        encoding="utf-8",
+    )
+    external.write_text(
+        "---\ntype: external\nname: Jordan Lee\n---\n"
+        "# Jordan Lee\n\n## Meeting History\n\n"
+        "- [Roadmap](../../00-Inbox/Meetings/roadmap.md) — 2026-07-10\n",
+        encoding="utf-8",
+    )
+
+    entity_index.build_from_vault(entity_vault["root"], **_kwargs(entity_vault))
+
+    people = entity_index.people_index_data(
+        entity_vault["root"], **_kwargs(entity_vault)
+    )
+    names = {entry["name"] for entry in people["people"]}
+    assert names == {"Alice Smith", "Jordan Lee"}
+    alice = entity_index.lookup_person(
+        entity_vault["root"], "Alice Smith", **_kwargs(entity_vault)
+    )
+    assert alice["matches"][0]["name"] == "Alice Smith"
+    assert "warning" not in alice["matches"][0]
+
+
+def test_people_scan_skips_unmarked_markdown_under_people(
+    entity_vault: dict[str, Path],
+) -> None:
+    person = _write_person(entity_vault)
+    note = entity_vault["people"] / "External" / "Team_Process.md"
+    note.write_text(
+        "# Weekly Standup\n\nStandup reminder, not a person record.\n",
+        encoding="utf-8",
+    )
+    typed_note = entity_vault["people"] / "External" / "Playbook.md"
+    typed_note.write_text(
+        "---\ntype: note\nname: Weekly Standup\n---\n# Playbook\n",
+        encoding="utf-8",
+    )
+
+    entity_index.build_from_vault(entity_vault["root"], **_kwargs(entity_vault))
+
+    people = entity_index.people_index_data(
+        entity_vault["root"], **_kwargs(entity_vault)
+    )
+    assert [entry["name"] for entry in people["people"]] == ["Alice Smith"]
+    assert people["total"] == 1
+    lookup = entity_index.lookup_person(
+        entity_vault["root"], "Weekly Standup", **_kwargs(entity_vault)
+    )
+    assert lookup["matches"] == []
+    with entity_index.connect(
+        entity_index.database_path(entity_vault["root"])
+    ) as connection:
+        stored = {
+            row[0]: row[1]
+            for row in connection.execute(
+                "SELECT path, entity_type FROM source_files"
+            )
+        }
+    assert stored[person.relative_to(entity_vault["root"]).as_posix()] == "person"
+    assert stored[note.relative_to(entity_vault["root"]).as_posix()] is None
+    assert stored[typed_note.relative_to(entity_vault["root"]).as_posix()] is None
 
 
 def test_people_scan_skips_nested_archive_and_stray_root_pages(

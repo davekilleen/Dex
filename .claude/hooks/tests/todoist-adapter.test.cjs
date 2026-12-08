@@ -92,6 +92,100 @@ test('create embeds the Dex marker and resolves project, priority, and due date'
   });
 });
 
+test('toExternal puts vault-aware Obsidian source links in the description', () => {
+  const adapter = loadAdapter();
+  const payload = adapter.toExternal(
+    {
+      title: 'Draft executive intro email',
+      task_id: 'task-20260918-001',
+      context: 'Keep the summary concise.',
+      source_links: [
+        {
+          path: '00-Inbox/Meetings/2026-09-18-kickoff.md',
+          label: '2026-09-18-kickoff',
+          uri: 'obsidian://open?vault=My%20Vault&file=00-Inbox%2FMeetings%2F2026-09-18-kickoff.md',
+        },
+      ],
+    },
+    {},
+  );
+
+  assert.equal(payload.content, 'Draft executive intro email');
+  assert.equal(
+    payload.description,
+    'Keep the summary concise.\n\n'
+      + '[2026-09-18-kickoff](obsidian://open?vault=My%20Vault&file=00-Inbox%2FMeetings%2F2026-09-18-kickoff.md)\n'
+      + '[dex:task-20260918-001]',
+  );
+});
+
+test('toExternal builds an Obsidian link from source_paths when links are missing', () => {
+  const adapter = loadAdapter();
+  const payload = adapter.toExternal(
+    {
+      title: 'Follow up with Ada',
+      task_id: 'task-20260918-002',
+      source_paths: ['05-Areas/People/Internal/Ada.md'],
+      vault_name: 'Dex Notes',
+    },
+    {},
+  );
+
+  assert.equal(payload.content, 'Follow up with Ada');
+  assert.match(
+    payload.description,
+    /\[Ada\]\(obsidian:\/\/open\?vault=Dex%20Notes&file=05-Areas%2FPeople%2FInternal%2FAda\.md\)/,
+  );
+  assert.match(payload.description, /\[dex:task-20260918-002\]$/);
+});
+
+test('toExternal omits vault= when the vault name is unknown', () => {
+  const adapter = loadAdapter();
+  const payload = adapter.toExternal(
+    {
+      title: 'Open the note',
+      task_id: 'task-20260918-003',
+      source_paths: ['04-Projects/Launch.md'],
+    },
+    {},
+  );
+
+  assert.match(
+    payload.description,
+    /\[Launch\]\(obsidian:\/\/open\?file=04-Projects%2FLaunch\.md\)/,
+  );
+  assert.equal(payload.description.includes('vault='), false);
+});
+
+test('buildObsidianOpenUri rejects traversal, schemes, and absolute paths', () => {
+  const adapter = loadAdapter();
+  assert.equal(adapter.buildObsidianOpenUri('../etc/passwd', 'Vault'), '');
+  assert.equal(adapter.buildObsidianOpenUri('foo/../../secret.md', 'Vault'), '');
+  assert.equal(adapter.buildObsidianOpenUri('https://evil.example/note', 'Vault'), '');
+  assert.equal(adapter.buildObsidianOpenUri('/etc/passwd', 'Vault'), '');
+  assert.equal(adapter.buildObsidianOpenUri('C:\\Windows\\note.md', 'Vault'), '');
+  assert.equal(adapter.buildObsidianOpenUri('note.md\njavascript:alert(1)', 'Vault'), '');
+  assert.equal(
+    adapter.buildObsidianOpenUri('05-Areas/People/Internal/X.md', 'vault/../evil'),
+    'obsidian://open?file=05-Areas%2FPeople%2FInternal%2FX.md',
+  );
+});
+
+test('formatSourceLinks ignores injected non-obsidian URIs', () => {
+  const adapter = loadAdapter();
+  assert.equal(
+    adapter.formatSourceLinks({
+      source_links: [
+        { label: 'Nope', uri: 'javascript:alert(1)' },
+        { label: 'Also no', uri: 'obsidian://open?file=ok.md\njavascript:alert(1)' },
+        { label: 'Extra query', uri: 'obsidian://open?file=ok.md&redirect=https://evil.example' },
+        { label: 'Hash', uri: 'obsidian://open?file=ok.md#javascript:alert(1)' },
+      ],
+    }),
+    '',
+  );
+});
+
 test('toExternal preserves the locked P0 through P3 priority mapping', () => {
   const adapter = loadAdapter();
   assert.deepEqual(
@@ -125,7 +219,16 @@ test('complete closes an opaque task ID instead of deleting it', async (t) => {
 });
 
 test('getChanges filters by since, skips Dex markers, and returns completed events', async (t) => {
-  const since = '2026-07-12T09:00:00.000Z';
+  // Keep the lookback inside one completion window. A fixed mid-2026
+  // timestamp crossed the 89-day split on 2026-10-09 and the stub then
+  // returned the same completed task twice.
+  const sinceMs = Date.now() - 60 * 60 * 1000;
+  const since = new Date(sinceMs).toISOString();
+  const olderCreated = new Date(sinceMs - 1000).toISOString();
+  const dexCreated = new Date(sinceMs + 60 * 1000).toISOString();
+  const externalCreated = new Date(sinceMs + 2 * 60 * 1000).toISOString();
+  const completedAt = new Date(sinceMs + 3 * 60 * 1000).toISOString();
+  const due = new Date(sinceMs + 8 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   let completedQuery = null;
   const apiBase = await startStub(t, (request, response) => {
     const requestUrl = new URL(request.url, 'http://stub.test');
@@ -142,22 +245,22 @@ test('getChanges filters by since, skips Dex markers, and returns completed even
           {
             id: 'older_A',
             content: 'Older task',
-            created_at: '2026-07-12T08:59:59.000Z',
+            created_at: olderCreated,
             description: '',
           },
           {
             id: 'dex_A',
             content: 'Dex task',
-            created_at: '2026-07-12T09:01:00.000Z',
+            created_at: dexCreated,
             description: '[dex:task-20260712-003]',
           },
           {
             id: 'external_A',
             content: 'External task',
-            created_at: '2026-07-12T09:02:00.000Z',
+            created_at: externalCreated,
             description: 'Created on mobile',
             project_id: 'project_A',
-            due: { date: '2026-07-20' },
+            due: { date: due },
           },
         ],
         next_cursor: null,
@@ -171,7 +274,7 @@ test('getChanges filters by since, skips Dex markers, and returns completed even
           {
             id: 'completed_A',
             content: 'Finished externally',
-            completed_at: '2026-07-12T09:03:00.000Z',
+            completed_at: completedAt,
             project_id: 'project_A',
           },
         ],
@@ -200,11 +303,11 @@ test('getChanges filters by since, skips Dex markers, and returns completed even
     external_id: 'external_A',
     project: 'External Inbox',
     list: null,
-    due: '2026-07-20',
+    due,
     completed_at: null,
   });
   assert.equal(changes[1].task.external_id, 'completed_A');
-  assert.equal(changes[1].task.completed_at, '2026-07-12T09:03:00.000Z');
+  assert.equal(changes[1].task.completed_at, completedAt);
   assert.equal(completedQuery.get('since'), since);
   assert.ok(Date.parse(completedQuery.get('until')) >= Date.parse(since));
 });

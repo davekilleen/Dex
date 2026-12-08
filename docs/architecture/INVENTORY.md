@@ -1,6 +1,6 @@
 <!-- GENERATED FILE — DO NOT EDIT BY HAND. -->
 <!-- Generator: scripts/generate-architecture-inventory.py -->
-<!-- Content SHA-256: dd9818642b133e90d8c327eb4d9932c3d452fd96737126d36f1a9162fd25b536 -->
+<!-- Content SHA-256: fc334f9a080c5e5f1cbde5d49f7f20196182dc906070949234ecb9a32b5c3bf2 -->
 
 # Architecture Inventory
 
@@ -12,22 +12,22 @@ This inventory is derived only from repository code and shipped skill files.
 
 | Server | Source | Tool count | `feature_status` honesty contract | Exposed tools |
 | --- | --- | ---: | :---: | --- |
-| `dex-analytics` | `core/mcp/analytics_server.py` | 4 | yes | `check_analytics_status`, `identify_user`, `test_connection`, `track_event` |
+| `dex-analytics` | `core/mcp/analytics_server.py` | 5 | yes | `check_analytics_status`, `identify_user`, `mark_feature_used`, `test_connection`, `track_event` |
 | `dex-calendar-mcp` | `core/mcp/calendar_server.py` | 15 | yes | `calendar_create_event`, `calendar_delete_event`, `calendar_get_events`, `calendar_get_events_with_attendees`, `calendar_get_next_event`, `calendar_get_today`, `calendar_list_calendars`, `calendar_search_events`, `reminders_clear_completed`, `reminders_complete_item`, `reminders_create_item`, `reminders_ensure_lists`, `reminders_find_and_complete`, `reminders_list_completed`, `reminders_list_items` |
 | `dex-career-mcp` | `core/mcp/career_server.py` | 8 | yes | `analyze_coverage`, `generate_evidence_from_work`, `parse_ladder`, `promotion_readiness_score`, `scan_evidence`, `scan_work_for_evidence`, `skills_gap_analysis`, `timeline_analysis` |
 | `dex-customization-migration-mcp` | `core/mcp/customization_migration_server.py` | 7 | yes | `assess_customizations`, `preview_customization_capsule`, `read_activation_status`, `read_customization_capsule_blob`, `read_customization_capsule_section`, `read_customization_migration_status`, `read_staging_status` |
 | `dex-granola-mcp` | `core/mcp/granola_server.py` | 6 | yes | `granola_check_available`, `granola_get_extent`, `granola_get_meeting_details`, `granola_get_recent_meetings`, `granola_get_today_meetings`, `granola_search_meetings` |
 | `dex-improvements-mcp` | `core/mcp/dex_improvements_server.py` | 9 | no | `capture_idea`, `enrich_idea`, `get_backlog_stats`, `get_idea_details`, `list_ideas`, `mark_implemented`, `synthesize_changelog`, `synthesize_learnings`, `validate_backlog` |
-| `dex-onboarding-mcp` | `core/mcp/onboarding_server.py` | 15 | no | `apply_confirmed_onboarding_context`, `check_onboarding_complete`, `cleanup_qa_session`, `finalize_onboarding`, `generate_nudge_calendar`, `get_onboarding_status`, `prepare_entity_page_offer`, `preview_confirmed_onboarding_context`, `respond_to_entity_page_offer`, `run_first_week_analysis`, `save_calendar_selection`, `set_entity_creation_default`, `start_onboarding_session`, `validate_and_save_step`, `verify_dependencies` |
+| `dex-onboarding-mcp` | `core/mcp/onboarding_server.py` | 19 | no | `apply_confirmed_onboarding_context`, `check_onboarding_complete`, `cleanup_qa_session`, `finalize_onboarding`, `generate_nudge_calendar`, `get_onboarding_status`, `inspect_harnesses`, `prepare_entity_page_offer`, `preview_confirmed_onboarding_context`, `respond_to_entity_page_offer`, `restore_transition_capsule`, `run_first_week_analysis`, `save_calendar_selection`, `save_harness_selection`, `set_entity_creation_default`, `start_onboarding_session`, `validate_and_save_step`, `verify_dependencies`, `verify_transition` |
 | `dex-pipedrive-mcp` | `core/integrations/pipedrive/pipedrive_server.py` | 15 | yes | `pipedrive_add_deal_activity`, `pipedrive_add_deal_note`, `pipedrive_create_deal`, `pipedrive_create_org`, `pipedrive_find_deal`, `pipedrive_find_org`, `pipedrive_get_deal`, `pipedrive_get_mapping`, `pipedrive_get_pipeline_snapshot`, `pipedrive_list_deals`, `pipedrive_list_stages`, `pipedrive_list_users`, `pipedrive_save_mapping`, `pipedrive_status`, `pipedrive_update_deal` |
 | `dex-resume-mcp` | `core/mcp/resume_server.py` | 12 | yes | `add_role`, `compile_resume`, `export_resume`, `extract_achievements`, `generate_linkedin`, `generate_role_writeup`, `list_sessions`, `load_session`, `pull_career_evidence`, `save_session`, `start_session`, `validate_metrics` |
-| `dex-session-memory` | `core/mcp/session_memory_server.py` | 8 | no | `get_entity_timeline`, `get_observation_timeline`, `get_recent_decisions`, `get_recent_tool_usage`, `get_session_context`, `get_session_summary`, `search_observations`, `search_sessions` |
-| `dex-work-mcp` | `core/mcp/work_server.py` | 47 | yes | `analyze_calendar_capacity`, `build_company_index`, `build_people_index`, `capture_skill_rating`, `check_goal_alignment`, `check_priority_limits`, `classify_task_effort`, `complete_weekly_priority`, `confirm_goal_link`, `confirm_relationship`, `create_company`, `create_person`, `create_quarterly_goal`, `create_task`, `create_weekly_priority`, `detect_soft_commitments`, `dismiss_relationship`, `get_blocked_tasks`, `get_commitments_due`, `get_goal_status`, `get_meeting_context`, `get_pillar_summary`, `get_quarter_velocity`, `get_quarterly_goals`, `get_skill_ratings`, `get_system_status`, `get_week_priorities`, `get_week_progress`, `get_weekly_planning_context`, `get_work_summary`, `list_companies`, `list_tasks`, `lookup_person`, `match_capture_to_calendar`, `migrate_quarterly_goals`, `migrate_weekly_priorities`, `process_inbox_with_dedup`, `query_meeting_cache`, `rebuild_meeting_cache`, `record_external_task_mapping`, `refresh_company`, `suggest_focus`, `suggest_task_scheduling`, `sync_external_tasks`, `sync_task_refs`, `update_goal_progress`, `update_task_status` |
+| `dex-session-memory` | `core/mcp/session_memory_server.py` | 8 | yes | `get_entity_timeline`, `get_observation_timeline`, `get_recent_decisions`, `get_recent_tool_usage`, `get_session_context`, `get_session_summary`, `search_observations`, `search_sessions` |
+| `dex-work-mcp` | `core/mcp/work_server.py` | 56 | yes | `analyze_calendar_capacity`, `boot_today`, `build_company_index`, `build_people_index`, `capture_skill_rating`, `check_goal_alignment`, `check_priority_limits`, `check_safety_gate`, `classify_task_effort`, `complete_weekly_priority`, `confirm_goal_link`, `confirm_relationship`, `create_company`, `create_person`, `create_quarterly_goal`, `create_task`, `create_weekly_priority`, `detect_soft_commitments`, `dismiss_relationship`, `get_blocked_tasks`, `get_commitments_due`, `get_goal_backlog`, `get_goal_status`, `get_meeting_context`, `get_person_context`, `get_pillar_summary`, `get_quarter_velocity`, `get_quarterly_goals`, `get_skill_ratings`, `get_system_status`, `get_week_priorities`, `get_week_progress`, `get_weekly_planning_context`, `get_work_summary`, `list_companies`, `list_tasks`, `locate_vault_folders`, `lookup_person`, `match_capture_to_calendar`, `migrate_quarterly_goals`, `migrate_weekly_priorities`, `process_inbox_with_dedup`, `query_meeting_cache`, `rebuild_meeting_cache`, `record_external_task_mapping`, `refresh_company`, `refresh_project_related_tasks`, `reroute_people`, `set_project_related_tasks`, `set_task_next_up`, `suggest_focus`, `suggest_task_scheduling`, `sync_external_tasks`, `sync_task_refs`, `update_goal_progress`, `update_task_status` |
 
 ## Skills
 
-**Skill count:** 82<br>
-**Discoverability-risk count:** 4
+**Skill count:** 84<br>
+**Discoverability-risk count:** 3
 
 A description has a trigger when its frontmatter contains the word `when` or `whenever` (case-insensitive). Length is measured in characters.
 
@@ -54,11 +54,11 @@ A description has a trigger when its frontmatter contains the word `when` or `wh
 | `backup-now` | `.claude/skills/backup-now/SKILL.md` | Run a vault backup right now and report the verified result. Use when the user says 'back up now', 'take a backup before I do this', or is about to make a big change. Not for scheduling or changing where backups go (`backup-setup`); not for getting files back (`backup-restore`). | 279 | when |
 | `backup-restore` | `.claude/skills/backup-restore/SKILL.md` | Verify a vault backup, prove it restores, or restore it to a folder of the user's choosing. Use when the user says 'restore my backup', 'test my backups', 'are my backups any good', or after data loss. Never overwrites the live vault. Not for taking a backup (`backup-now`); not for scheduling (`backup-setup`). | 311 | when |
 | `backup-setup` | `.claude/skills/backup-setup/SKILL.md` | Set up automatic vault backups to a synced folder or a cloud provider, with verified archives and tiered retention. Use when the user says 'back up my vault', 'set up backups', 'where are my backups going', or asks about losing their notes. Not for restoring or testing a restore (`backup-restore`); not for a one-off backup right now (`backup-now`). | 350 | when |
-| `calendar-setup` | `.claude/skills/calendar-setup/SKILL.md` | Grant Python calendar access for ~30x faster calendar queries. Use when the user says 'connect my calendar', 'calendar is slow', 'set up calendar access'. Not for connecting Google Workspace as a whole; use `google-workspace-setup`. | 232 | when |
+| `calendar-setup` | `.claude/skills/calendar-setup/SKILL.md` | Install Dex Helper and grant Calendar access for ~30x faster calendar queries. Use when the user says 'connect my calendar', 'calendar is slow', 'set up calendar access'. Not for connecting Google Workspace as a whole; use `google-workspace-setup`. | 248 | when |
+| `change-job` | `.claude/skills/change-job/SKILL.md` | Guided job or role transition: re-run the setup questions with every unanswered setting carried forward and checked afterwards, re-sort people for the new work email domain, archive the old role's goals, priorities and projects (never deleted), re-point open tasks at the new pillars, and close with a ledger of what changed and how to undo each step. Use when the user says 'I changed jobs', 'I'm changing jobs', 'new role', 'new job', 'went full-time', or 'I'm now [role] at [company]'. Not for a preference change within the same job; use `reset`. Not for first-time setup; use `setup`. | 589 | when |
 | `commitments` | `.claude/skills/commitments/SKILL.md` | Reconcile the promises you made and the asks you received across meetings and notes into a clear owner/due/source list, then — only with your confirmation — turn the real ones into tracked tasks. Use when the user says 'what did I promise', 'what am I on the hook for', 'anything I owe people', 'loose ends', or after a run of meetings. Also use proactively during daily-plan/daily-review when uncaptured commitments surface. Not for tracking work you handed off to others; use `delegate-check`. Not for recording a decision you made; use `decision-log`. | 554 | when |
-| `connect` | `.claude/skills/connect/SKILL.md` | Connect, check and manage your app integrations — Google and Linear are reviewed and ready; hundreds more (Slack, Notion, GitHub and others) connect with an extra confirmation. OAuth or paste-a-key, tokens stored encrypted on your machine. | 239 | **discoverability-risk** |
 | `create-mcp` | `.claude/skills/create-mcp/SKILL.md` | Build a brand-new MCP integration from scratch with a guided wizard. Use when the user wants Dex to talk to a tool that has no existing server — 'build an integration for X', 'Dex can't connect to Y yet'. Not for installing an MCP that already exists; use `integrate-mcp`. Not for a prompt-only workflow with no external tool; use `create-skill`. | 346 | when |
-| `create-skill` | `.claude/skills/create-skill/SKILL.md` | Author a new Dex skill — a reusable `/command` — that actually fires and passes the quality bar. Runs a collision check, classifies the shape, writes a router-grade description, generates the real package (SKILL.md + evals), and grades it with `skill-score` before calling it done. Use when the user says 'make a skill', 'I want a /command for X', 'turn this into a skill'. A skill the user builds for themselves is saved as `-custom` (protected from updates) and coached, never blocked; a first-party skill is held to the hard gate. Not for connecting an external tool; use `create-mcp`. Not for grading a skill that already exists; use `skill-score`. | 652 | when |
+| `create-skill` | `.claude/skills/create-skill/SKILL.md` | Author a new Dex skill that actually fires and passes the quality bar. Runs a collision check, classifies the shape, writes a router-grade description, generates the real package (SKILL.md + evals), and grades it with `skill-score` before calling it done. Use when the user says 'make a skill', 'I want a /command for X', 'turn this into a skill'. A skill the user builds for themselves is saved under `.claude/skills-custom/` (protected from updates) and coached, never blocked — ask for it by its trigger phrases; do not offer `/{name}` because Claude Code does not dispatch that folder. A first-party skill under `.claude/skills/` can be `/{name}` once the host lists it. Not for connecting an external tool; use `create-mcp`. Not for grading a skill that already exists; use `skill-score`. | 793 | when |
 | `daily-plan` | `.claude/skills/daily-plan/SKILL.md` | Build today's plan from calendar, tasks, priorities and commitments, with smart scheduling suggestions. Use when the user says 'plan my day', 'what's on today', 'help me focus', or starts the morning. Also use proactively at the first session of the day. Not for reviewing a finished day; use `daily-review`. | 308 | when |
 | `daily-review` | `.claude/skills/daily-review/SKILL.md` | Close out the day: what got done vs planned, meeting follow-ups, learnings, and tomorrow's focus. Use when the user says 'review my day', 'wrap up', 'end of day', or it's evening. Also use proactively when the day's work is clearly done. Not for setting up the morning; use `daily-plan`. | 287 | when |
 | `decision-log` | `.claude/skills/decision-log/SKILL.md` | Capture an important decision with its context, options, rationale, and review date, then find it again when it matters. | 120 | when |
@@ -82,6 +82,7 @@ A description has a trigger when its frontmatter contains the word `when` or `wh
 | `enable-semantic-search` | `.claude/skills/enable-semantic-search/SKILL.md` | Turn on local AI-powered semantic (meaning-based) search over the vault, with smart collection discovery. Use when the user says 'enable semantic search', 'search by meaning', 'set up QMD', or search keeps missing obvious matches. Not for scraping the web; use `scrape`. | 270 | when |
 | `feedback` | `.claude/skills/feedback/SKILL.md` | Report a Dex bug to the Dex team with zero homework — Dex investigates locally, builds a privacy-safe report, shows it to you (or auto-sends if you've chosen that), and tracks the ticket until it's fixed. Use when the user says "report this", "send this to the Dex team", "file feedback", "/feedback", asks "what happened to my bug report", or accepts Doctor's offer to report a Dex bug. Also use when the user describes something in Dex misbehaving in their own words, without asking for a report at all — "the meeting sync is doing something weird", "this keeps breaking", "X stopped working", "that's not what I asked for" — investigate first, then offer. Not for capturing ideas about your own vault or workflow; use the improvements backlog for those. Not for trouble in the user's own notes, calendar or projects, which is never a Dex defect. | 848 | when |
 | `getting-started` | `.claude/skills/getting-started/SKILL.md` | Interactive post-onboarding tour that adapts to whatever data exists (calendar, Granola, or none). Use right after onboarding, or when the user says 'show me around', 'how do I start'. Also use proactively when the vault is < 7 days old. Not for the initial setup itself; use `setup`. | 284 | when |
+| `goal-backlog` | `.claude/skills/goal-backlog/SKILL.md` | Groom the open task pool goal by goal: see everything under each quarter goal, confirm doubtful goal links, retire what has gone stale, and mark what gets picked up first when that goal earns week-time. Use when the user says 'groom my backlog', 'what's under this goal', 'my tasks are a swamp', 'clean up my tasks', or when open tasks have piled up untouched. Not for routing new inbox items; use `triage`. Not for setting the week's priorities; use `week-plan`. | 463 | when |
 | `google-workspace-setup` | `.claude/skills/google-workspace-setup/SKILL.md` | Connect Google Workspace (Gmail, Calendar, Docs) for email-aware planning and meeting prep. Use when the user says 'connect Gmail/Google', 'hook up my work email'. Not for local macOS calendar speed only; use `calendar-setup`. Not for Microsoft; use `ms-teams-setup`. | 267 | when |
 | `granola-setup` | `.claude/skills/granola-setup/SKILL.md` | Connect Granola via its official API for automatic meeting sync and transcripts. Use when the user says 'connect Granola', 'my meetings aren't syncing', 'set up meeting notes'. Not for Zoom recordings; use `zoom-setup`. Not for processing meetings already synced; use `process-meetings`. | 287 | when |
 | `identity-snapshot` | `.claude/skills/identity-snapshot/SKILL.md` | Generate a living profile of the user's working patterns, decision tendencies and quality preferences from their Dex data. Use when the user says 'what are my patterns', 'how do I work', or during `week-review`. Also use proactively when the model (older than 7 days) is stale. Not for planning a week; use `week-plan`. | 319 | when |
@@ -100,7 +101,7 @@ A description has a trigger when its frontmatter contains the word `when` or `wh
 | `project-health` | `.claude/skills/project-health/SKILL.md` | Scan active projects for status, blockers and next actions. Use when the user says 'how are my projects', 'what's stuck', 'project status'. Also use proactively when projects have gone quiet. Not for writing a spec for a new product idea; use `product-brief`. | 259 | when |
 | `prompt-improver` | `.claude/skills/prompt-improver/SKILL.md` | Rewrite a vague prompt into a rich, structured one, with automatic fallback. Use when the user says 'improve this prompt', 'make this prompt better', or hands over a thin instruction. Not for creating a reusable skill; use `create-skill`. | 238 | when |
 | `relationship-radar` | `.claude/skills/relationship-radar/SKILL.md` | Spot the relationships going cold — people you were in regular contact with and haven't touched in a while, and important contacts who are slipping — ranked by how stale each has become, so you can reconnect before it costs you. Use when the user says 'who should I reach out to', 'who am I losing touch with', 'who's going cold', 'who needs attention', or during a weekly review. Also use proactively when someone important hasn't come up in a long time. Not for prepping a specific upcoming meeting; use `meeting-prep`. Not for specific promises you owe people; use `commitments`. | 582 | when |
-| `reset` | `.claude/skills/reset/SKILL.md` | Restructure an existing Dex vault for a new role or changed preferences, without losing data. Use when the user says 'I changed jobs', 'restructure my Dex', 'my role is different now'. Not for first-time setup; use `setup`. Not for just toggling one feature; use `manage-capabilities`. | 285 | when |
+| `reset` | `.claude/skills/reset/SKILL.md` | Re-run the setup questions over an existing Dex vault when preferences or setup answers changed, without losing data. Use when the user says 'restructure my Dex', 'redo my setup', 'my pillars are wrong now'. Not for a job or role change; use `change-job` — it runs this same reset plus the people, archive and task passes. Not for first-time setup; use `setup`. Not for just toggling one feature; use `manage-capabilities`. | 423 | when |
 | `review` | `.claude/skills/review/SKILL.md` | Deprecation alias for `daily-review`. The end-of-day review was renamed; `/review` now redirects to `daily-review` and will be removed after one release. Use when the user types `/review` out of habit — hand straight off to `daily-review`, which owns end-of-day review and learning capture. Not for running the review here; use `daily-review`. | 343 | when |
 | `save-insight` | `.claude/skills/save-insight/SKILL.md` | Capture a reusable learning from completed work so future similar work is easier. Use when the user says 'save this learning', 'capture this insight', or finishes something tricky. Also use proactively after non-routine work. Not for recording a *decision* and its rationale; use `decision-log`. | 295 | when |
 | `scrape` | `.claude/skills/scrape/SKILL.md` | Scrape web pages via Scrapling — stealth fetching, anti-bot bypass, CSS selectors, no API key. Use when the user says 'scrape', 'pull data from this URL', 'extract from this site'. Not for meaning-based search of the user's own vault; use `enable-semantic-search`. | 264 | when |
@@ -113,8 +114,9 @@ A description has a trigger when its frontmatter contains the word `when` or `wh
 | `week-plan` | `.claude/skills/week-plan/SKILL.md` | Set the week's priorities against goals, calendar shape and task effort. Use when the user says 'plan my week', 'what should I focus on this week', or on their first working day. Also use proactively at the first session of a new week. Not for reviewing the week just past; use `week-review`. | 292 | when |
 | `week-review` | `.claude/skills/week-review/SKILL.md` | Review the week with concrete accomplishments (not fake percentages), pattern detection and goal tracking. Use when the user says 'how was my week', 'week review', or it's their last working day. Also use proactively when a week's priorities are largely resolved. Not for planning the coming week; use `week-plan`. | 314 | when |
 | `weekly-reflection` | `.claude/skills/weekly-reflection/SKILL.md` | A short guided reflection on what energized you, what drained you, and one change for next week. Use when the user wants to reflect on how work *felt*, not what got done — 'reflect on my week', 'what's draining me'. Not for progress-and-goals tracking; use `week-review`. | 271 | when |
+| `wispr-setup` | `.claude/skills/wispr-setup/SKILL.md` | Connect Wispr Flow so meeting captures arrive in your vault on their own. Use when the user says 'connect Wispr', 'set up Wispr Flow', 'my Wispr meetings aren't in Dex'. Not for Granola; use `granola-setup`. Not for processing meetings already in the vault; use `process-meetings`. | 281 | when |
 | `xray` | `.claude/skills/xray/SKILL.md` | Explain what just happened under the hood — the context, MCP tools, and hooks behind Dex's last response — as AI education. Use when the user says 'how did you do that', 'what just happened', 'explain the mechanics'. Not for a system health check; use `dex-doctor`. | 265 | when |
-| `zoom-setup` | `.claude/skills/zoom-setup/SKILL.md` | Connect Zoom for meeting recordings, scheduling and transcript context. Use when the user says 'connect Zoom', 'pull my Zoom recordings'. Not for Granola-sourced notes; use `granola-setup`. Not for Teams; use `ms-teams-setup`. | 226 | when |
+| `zoom-setup` | `.claude/skills/zoom-setup/SKILL.md` | Connect the official Zoom for Claude connector for meeting recordings, transcripts, AI summaries, cloud-recording lists and Zoom Chat/Canvas search. Use when the user says 'connect Zoom', 'pull my Zoom recordings', 'search my Zoom meetings'. Not for Granola-sourced notes; use `granola-setup`. Not for Teams; use `ms-teams-setup`. | 330 | when |
 
 ## MCP-to-skill connectedness
 
@@ -122,17 +124,17 @@ References are exact tool-name matches in skill bodies (frontmatter excluded). U
 
 | Server | Referencing skill count | Surface status | Skills (referenced tools) |
 | --- | ---: | --- | --- |
-| `dex-analytics` | 28 | **over-surfaced** | `commitments` (`track_event`); `create-mcp` (`track_event`); `create-skill` (`track_event`); `daily-plan` (`track_event`); `daily-review` (`track_event`); `dex-add-mcp` (`track_event`); `dex-backlog` (`track_event`); `dex-improve` (`track_event`); `dex-level-up` (`track_event`); `dex-obsidian-setup` (`track_event`); `dex-whats-new` (`track_event`); `getting-started` (`track_event`); `initiative-kickoff` (`track_event`); `integrate-mcp` (`track_event`); `journal` (`track_event`); `meeting-closeout` (`track_event`); `meeting-prep` (`track_event`); `process-meetings` (`track_event`); `product-brief` (`track_event`); `project-health` (`track_event`); `prompt-improver` (`track_event`); `relationship-radar` (`track_event`); `reset` (`track_event`); `save-insight` (`track_event`); `triage` (`track_event`); `week-plan` (`track_event`); `week-review` (`track_event`); `xray` (`track_event`) |
+| `dex-analytics` | 30 | **over-surfaced** | `change-job` (`track_event`); `commitments` (`track_event`); `create-mcp` (`mark_feature_used`, `track_event`); `create-skill` (`mark_feature_used`, `track_event`); `daily-plan` (`mark_feature_used`, `track_event`); `daily-review` (`mark_feature_used`, `track_event`); `dex-add-mcp` (`mark_feature_used`, `track_event`); `dex-backlog` (`mark_feature_used`, `track_event`); `dex-improve` (`mark_feature_used`, `track_event`); `dex-level-up` (`mark_feature_used`, `track_event`); `dex-obsidian-setup` (`mark_feature_used`, `track_event`); `dex-whats-new` (`mark_feature_used`, `track_event`); `getting-started` (`mark_feature_used`, `track_event`); `goal-backlog` (`track_event`); `initiative-kickoff` (`track_event`); `integrate-mcp` (`mark_feature_used`, `track_event`); `journal` (`mark_feature_used`, `track_event`); `meeting-closeout` (`track_event`); `meeting-prep` (`mark_feature_used`, `track_event`); `process-meetings` (`mark_feature_used`, `track_event`); `product-brief` (`mark_feature_used`, `track_event`); `project-health` (`mark_feature_used`, `track_event`); `prompt-improver` (`mark_feature_used`, `track_event`); `relationship-radar` (`track_event`); `reset` (`mark_feature_used`, `track_event`); `save-insight` (`mark_feature_used`, `track_event`); `triage` (`mark_feature_used`, `track_event`); `week-plan` (`mark_feature_used`, `track_event`); `week-review` (`mark_feature_used`, `track_event`); `xray` (`mark_feature_used`, `track_event`) |
 | `dex-calendar-mcp` | 6 | normal | `daily-plan` (`calendar_get_events_with_attendees`, `calendar_get_today`, `reminders_clear_completed`, `reminders_complete_item`, `reminders_create_item`, `reminders_ensure_lists`, `reminders_find_and_complete`, `reminders_list_completed`, `reminders_list_items`); `daily-review` (`calendar_get_events_with_attendees`, `calendar_get_today`, `reminders_clear_completed`, `reminders_find_and_complete`, `reminders_list_completed`, `reminders_list_items`); `meeting-prep` (`calendar_get_events_with_attendees`); `process-meetings` (`calendar_get_events_with_attendees`); `week-plan` (`calendar_get_events_with_attendees`); `week-review` (`calendar_get_events_with_attendees`, `reminders_list_items`) |
 | `dex-career-mcp` | 0 | **under-surfaced** | — |
 | `dex-customization-migration-mcp` | 1 | normal | `dex-update` (`read_customization_capsule_blob`, `read_customization_capsule_section`) |
 | `dex-granola-mcp` | 4 | normal | `daily-plan` (`granola_get_recent_meetings`); `getting-started` (`granola_check_available`, `granola_get_recent_meetings`); `week-plan` (`granola_get_today_meetings`); `zoom-setup` (`granola_check_available`) |
 | `dex-improvements-mcp` | 7 | normal | `daily-plan` (`list_ideas`, `synthesize_changelog`, `synthesize_learnings`); `daily-review` (`list_ideas`); `dex-backlog` (`capture_idea`, `mark_implemented`); `dex-doctor` (`capture_idea`); `dex-level-up` (`capture_idea`); `dex-whats-new` (`synthesize_changelog`, `synthesize_learnings`); `week-review` (`list_ideas`) |
-| `dex-onboarding-mcp` | 3 | normal | `getting-started` (`check_onboarding_complete`); `reset` (`finalize_onboarding`, `start_onboarding_session`); `setup` (`start_onboarding_session`) |
+| `dex-onboarding-mcp` | 4 | normal | `change-job` (`finalize_onboarding`, `restore_transition_capsule`, `start_onboarding_session`); `getting-started` (`check_onboarding_complete`); `reset` (`finalize_onboarding`, `restore_transition_capsule`, `start_onboarding_session`, `verify_transition`); `setup` (`inspect_harnesses`, `save_harness_selection`, `start_onboarding_session`) |
 | `dex-pipedrive-mcp` | 2 | normal | `pipedrive-setup` (`pipedrive_list_stages`, `pipedrive_list_users`, `pipedrive_status`); `pipeline-sync` (`pipedrive_add_deal_activity`, `pipedrive_add_deal_note`, `pipedrive_create_deal`, `pipedrive_create_org`, `pipedrive_find_deal`, `pipedrive_find_org`, `pipedrive_get_deal`, `pipedrive_get_mapping`, `pipedrive_get_pipeline_snapshot`, `pipedrive_list_deals`, `pipedrive_save_mapping`, `pipedrive_status`, `pipedrive_update_deal`) |
 | `dex-resume-mcp` | 0 | **under-surfaced** | — |
 | `dex-session-memory` | 0 | **under-surfaced** | — |
-| `dex-work-mcp` | 12 | **over-surfaced** | `commitments` (`create_task`, `get_commitments_due`); `create-mcp` (`create_task`, `list_tasks`); `daily-plan` (`analyze_calendar_capacity`, `build_people_index`, `confirm_goal_link`, `confirm_relationship`, `create_task`, `dismiss_relationship`, `get_commitments_due`, `get_meeting_context`, `get_week_progress`, `get_work_summary`, `list_tasks`, `process_inbox_with_dedup`, `record_external_task_mapping`, `suggest_task_scheduling`, `update_task_status`); `daily-review` (`analyze_calendar_capacity`, `create_task`, `get_commitments_due`, `get_meeting_context`, `get_skill_ratings`, `get_week_priorities`, `get_week_progress`, `list_tasks`, `lookup_person`, `update_task_status`); `initiative-kickoff` (`confirm_goal_link`, `create_task`, `get_quarterly_goals`, `lookup_person`); `meeting-closeout` (`create_task`, `get_meeting_context`, `lookup_person`); `meeting-prep` (`get_meeting_context`, `lookup_person`, `query_meeting_cache`); `process-meetings` (`create_person`, `create_task`, `detect_soft_commitments`, `list_tasks`, `lookup_person`, `match_capture_to_calendar`); `relationship-radar` (`build_people_index`, `create_task`); `triage` (`create_task`); `week-plan` (`analyze_calendar_capacity`, `classify_task_effort`, `create_weekly_priority`, `get_commitments_due`, `get_goal_status`, `get_quarterly_goals`, `list_tasks`, `suggest_task_scheduling`); `week-review` (`get_goal_status`, `get_pillar_summary`, `get_quarterly_goals`, `get_skill_ratings`, `get_week_priorities`, `get_week_progress`, `list_tasks`) |
+| `dex-work-mcp` | 15 | **over-surfaced** | `change-job` (`reroute_people`); `commitments` (`create_task`, `get_commitments_due`); `create-mcp` (`create_task`, `list_tasks`); `daily-plan` (`analyze_calendar_capacity`, `build_people_index`, `confirm_goal_link`, `confirm_relationship`, `create_task`, `dismiss_relationship`, `get_commitments_due`, `get_meeting_context`, `get_week_progress`, `get_work_summary`, `list_tasks`, `lookup_person`, `process_inbox_with_dedup`, `refresh_project_related_tasks`, `set_project_related_tasks`, `suggest_task_scheduling`, `update_task_status`); `daily-review` (`analyze_calendar_capacity`, `create_task`, `get_commitments_due`, `get_meeting_context`, `get_skill_ratings`, `get_week_priorities`, `get_week_progress`, `list_tasks`, `lookup_person`, `update_task_status`); `goal-backlog` (`confirm_goal_link`, `get_goal_backlog`, `set_task_next_up`, `update_task_status`); `initiative-kickoff` (`confirm_goal_link`, `create_task`, `get_quarterly_goals`, `lookup_person`); `meeting-closeout` (`create_task`, `get_meeting_context`, `lookup_person`); `meeting-prep` (`get_meeting_context`, `lookup_person`, `query_meeting_cache`); `process-meetings` (`create_person`, `create_task`, `detect_soft_commitments`, `list_tasks`, `lookup_person`, `match_capture_to_calendar`); `project-health` (`refresh_project_related_tasks`, `set_project_related_tasks`); `relationship-radar` (`build_people_index`, `create_task`); `triage` (`create_task`, `get_goal_backlog`, `set_task_next_up`); `week-plan` (`analyze_calendar_capacity`, `classify_task_effort`, `create_weekly_priority`, `get_commitments_due`, `get_goal_backlog`, `get_goal_status`, `get_quarterly_goals`, `get_weekly_planning_context`, `list_tasks`, `suggest_task_scheduling`); `week-review` (`get_goal_status`, `get_pillar_summary`, `get_quarterly_goals`, `get_skill_ratings`, `get_week_priorities`, `get_week_progress`, `list_tasks`) |
 
 ### Under-surfaced servers
 
@@ -142,8 +144,8 @@ References are exact tool-name matches in skill bodies (frontmatter excluded). U
 
 ### Over-surfaced servers
 
-- `dex-analytics` — 28 skills reference its tools.
-- `dex-work-mcp` — 12 skills reference its tools.
+- `dex-analytics` — 30 skills reference its tools.
+- `dex-work-mcp` — 15 skills reference its tools.
 
 ## Portable ownership classes
 
@@ -151,13 +153,13 @@ Derived from `core/portable_contract.py` `RULES` and `MUTATION_POLICY`.
 
 | Class | Rule count | Update action |
 | --- | ---: | --- |
-| `brain` | 45 | `replace` |
-| `seed` | 38 | `write-if-absent` |
-| `generated` | 9 | `regenerate` |
-| `vault` | 17 | `never` |
+| `brain` | 47 | `replace` |
+| `seed` | 42 | `write-if-absent` |
+| `generated` | 10 | `regenerate` |
+| `vault` | 19 | `never` |
 | `runtime` | 15 | `never` |
 
-<details><summary><code>brain</code> declared paths (45)</summary>
+<details><summary><code>brain</code> declared paths (47)</summary>
 
 - `.agents` (dir; `brain-agents`)
 - `.ci` (dir; `brain-ci`)
@@ -193,7 +195,9 @@ Derived from `core/portable_contract.py` `RULES` and `MUTATION_POLICY`.
 - `System/README.md` (file; `brain-system-readme`)
 - `core` (dir; `brain-core`)
 - `core/data/sync-folder-markers.json` (file; `brain-sync-folder-markers`)
+- `core/harnesses/templates/product-AGENTS.md` (file; `brain-product-agents-template`)
 - `docs` (dir; `brain-docs`)
+- `install.ps1` (file; `brain-install-ps1`)
 - `install.sh` (file; `brain-install`)
 - `package-lock.json` (file; `brain-package-lock`)
 - `package.json` (file; `brain-package-json`)
@@ -207,7 +211,7 @@ Derived from `core/portable_contract.py` `RULES` and `MUTATION_POLICY`.
 
 </details>
 
-<details><summary><code>seed</code> declared paths (38)</summary>
+<details><summary><code>seed</code> declared paths (42)</summary>
 
 - `00-Inbox/Daily_Plans/README.md` (file; `seed-inbox-daily-plans-readme`)
 - `00-Inbox/Ideas/README.md` (file; `seed-inbox-ideas-readme`)
@@ -230,6 +234,8 @@ Derived from `core/portable_contract.py` `RULES` and `MUTATION_POLICY`.
 - `06-Resources/Learnings/Working_Preferences.md` (file; `seed-working-preferences`)
 - `06-Resources/Quarterly_Reviews/README.md` (file; `seed-quarterly-reviews-readme`)
 - `06-Resources/README.md` (file; `seed-resources-readme`)
+- `07-Archives/Meetings/README.md` (file; `seed-archives-meetings-readme`)
+- `07-Archives/Plans/Daily/README.md` (file; `seed-archives-daily-plans-readme`)
 - `07-Archives/Plans/README.md` (file; `seed-archives-plans-readme`)
 - `07-Archives/Projects/README.md` (file; `seed-archives-projects-readme`)
 - `07-Archives/README.md` (file; `seed-archives-readme`)
@@ -240,6 +246,8 @@ Derived from `core/portable_contract.py` `RULES` and `MUTATION_POLICY`.
 - `System/Session_Learnings/README.md` (file; `seed-session-learnings-readme`)
 - `System/Templates` (dir; `seed-templates`)
 - `System/integrations` (dir; `seed-integrations`)
+- `System/knowledge-half-life.example.yaml` (file; `seed-half-life-example`)
+- `System/knowledge-half-life.yaml` (file; `seed-half-life-live`)
 - `System/pillars.example.yaml` (file; `seed-pillars-example`)
 - `System/pillars.yaml` (file; `seed-pillars-live`)
 - `System/trusted-mcps.example.yaml` (file; `seed-trusted-mcps-example`)
@@ -250,7 +258,7 @@ Derived from `core/portable_contract.py` `RULES` and `MUTATION_POLICY`.
 
 </details>
 
-<details><summary><code>generated</code> declared paths (9)</summary>
+<details><summary><code>generated</code> declared paths (10)</summary>
 
 - `CLAUDE.md` (file; `generated-claude-md`)
 - `System/.dex/health` (dir; `generated-health-state`)
@@ -259,14 +267,17 @@ Derived from `core/portable_contract.py` `RULES` and `MUTATION_POLICY`.
 - `System/.local-only-preservation-transition.json` (file; `generated-local-only-transition`)
 - `System/.release-catalog.json` (file; `generated-release-catalog`)
 - `System/.release-evidence-profile.json` (file; `generated-evidence-profile`)
+- `core/paths.json` (file; `generated-core-paths`)
 - `docs/architecture/INVENTORY.md` (file; `generated-architecture-inventory`)
 - `packages/dex-contracts/dist` (dir; `generated-contracts-dist`)
 
 </details>
 
-<details><summary><code>vault</code> declared paths (17)</summary>
+<details><summary><code>vault</code> declared paths (19)</summary>
 
+- `.agents/skills/*-custom` (dir; `vault-agents-skills-custom`)
 - `.claude/skills-custom` (dir; `vault-skills-custom`)
+- `.claude/skills/*-custom` (dir; `vault-claude-skills-custom`)
 - `.env` (file; `vault-env`)
 - `.mcp.json` (file; `vault-mcp-json`)
 - `00-Inbox` (dir; `vault-inbox`)

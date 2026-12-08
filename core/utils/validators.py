@@ -13,6 +13,27 @@ import yaml
 PLACEHOLDER_PATTERN = re.compile(r"\{\{[^{}]+\}\}")
 
 
+class _FrontmatterLoader(yaml.SafeLoader):
+    """SafeLoader that keeps YAML 1.1 bare words (yes/no/on/off/null/...) as strings.
+
+    A skill legitimately named ``yes`` writes ``name: yes`` in its frontmatter;
+    plain YAML 1.1 would resolve that to boolean True and the validator would
+    wrongly reject the skill. Skill frontmatter scalars are text, so the
+    implicit bool/null resolvers are removed for plain (unquoted) scalars.
+    Explicitly tagged values (``!!bool``) still resolve normally.
+    """
+
+
+_FrontmatterLoader.yaml_implicit_resolvers = {
+    key: [
+        (tag, regexp)
+        for tag, regexp in resolvers
+        if tag not in {"tag:yaml.org,2002:bool", "tag:yaml.org,2002:null"}
+    ]
+    for key, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
 def validate_user_profile_config(config: object) -> list[str]:
     """Return minimal schema errors for ``System/user-profile.yaml``."""
     if not isinstance(config, Mapping):
@@ -72,9 +93,9 @@ def validate_user_profile_config(config: object) -> list[str]:
             errors.append("feedback.review_mode must be always-review or auto-send")
     capabilities = config.get("capabilities")
     if isinstance(capabilities, Mapping):
-        from core.capabilities import room_ids
+        from core.portable_contract import CAPABILITIES
 
-        declared = set(room_ids())
+        declared = set(CAPABILITIES)
         for room, state in capabilities.items():
             if room not in declared:
                 errors.append(f"capabilities contains unknown room {room!r}")
@@ -84,6 +105,63 @@ def validate_user_profile_config(config: object) -> list[str]:
             elif not isinstance(state.get("enabled"), bool):
                 errors.append(f"capabilities.{room}.enabled must be true or false")
     return errors
+
+
+def pillar_id_from_name(name: str) -> str:
+    """Stable id matching the first-time setup writer (spaces and underscores become hyphens)."""
+    return name.strip().lower().replace(" ", "-").replace("_", "-")
+
+
+def normalize_pillar(item: object) -> dict[str, Any] | None:
+    """Accept a name string or a partial object and return the goals-feature shape.
+
+    First-time setup used to save ``["Ship", "Learn"]`` or ``{name: ...}`` without
+    an id. Goals then required ``{id, name}`` and rejected those files. Keep the
+    older shapes readable so existing vaults keep working.
+    """
+    if isinstance(item, str):
+        name = item.strip()
+        if not name:
+            return None
+        return {
+            "id": pillar_id_from_name(name),
+            "name": name,
+            "description": "",
+            "keywords": [],
+        }
+    if not isinstance(item, Mapping):
+        return None
+    name = item.get("name")
+    if isinstance(name, str):
+        name = name.strip()
+    else:
+        name = ""
+    pillar_id = item.get("id")
+    if isinstance(pillar_id, str):
+        pillar_id = pillar_id.strip()
+    else:
+        pillar_id = ""
+    if not name and not pillar_id:
+        return None
+    if not name:
+        name = pillar_id
+    if not pillar_id:
+        pillar_id = pillar_id_from_name(name)
+    description = item.get("description", "")
+    if not isinstance(description, str):
+        description = "" if description is None else str(description)
+    raw_keywords = item.get("keywords") or []
+    keywords = (
+        [str(keyword) for keyword in raw_keywords]
+        if isinstance(raw_keywords, list)
+        else []
+    )
+    return {
+        "id": pillar_id,
+        "name": name,
+        "description": description,
+        "keywords": keywords,
+    }
 
 
 def validate_pillars_config(config: object) -> list[str]:
@@ -98,18 +176,19 @@ def validate_pillars_config(config: object) -> list[str]:
     errors = []
     for index, pillar in enumerate(pillars):
         label = f"pillars[{index}]"
-        if not isinstance(pillar, Mapping):
-            errors.append(f"{label} must be an object")
+        normalized = normalize_pillar(pillar)
+        if normalized is None:
+            errors.append(f"{label} must be a name or an object with a name")
             continue
-        for field in ("id", "name"):
-            value = pillar.get(field)
-            if not isinstance(value, str) or not value.strip():
-                errors.append(f"{label}.{field} must be a non-empty string")
-        if "description" in pillar and not isinstance(pillar["description"], str):
-            errors.append(f"{label}.description must be a string")
-        keywords = pillar.get("keywords", [])
-        if not isinstance(keywords, list) or not all(isinstance(keyword, str) for keyword in keywords):
-            errors.append(f"{label}.keywords must be a list of strings")
+        if isinstance(pillar, Mapping):
+            if "description" in pillar and not isinstance(pillar["description"], str):
+                errors.append(f"{label}.description must be a string")
+            keywords = pillar.get("keywords", [])
+            if keywords is not None and (
+                not isinstance(keywords, list)
+                or not all(isinstance(keyword, str) for keyword in keywords)
+            ):
+                errors.append(f"{label}.keywords must be a list of strings")
 
     limits = config.get("priority_limits")
     if limits is not None:
@@ -160,7 +239,7 @@ def validate_skill_frontmatter(path: str | Path) -> list[str]:
         return ["frontmatter is missing its closing ---"]
 
     try:
-        frontmatter = yaml.safe_load("\n".join(lines[1:closing_index]))
+        frontmatter = yaml.load("\n".join(lines[1:closing_index]), Loader=_FrontmatterLoader)
     except yaml.YAMLError as exc:
         return [f"frontmatter is not valid YAML: {exc}"]
     if not isinstance(frontmatter, Mapping):

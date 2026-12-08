@@ -11,6 +11,8 @@ Use this skill when someone wants the latest Dex capabilities or asks what an up
 
 Every lifecycle operation goes through `core.lifecycle.service` version 1.5.0. Treat its response as authoritative. Do not fall back to direct file operations, Git mutation, an update script, or a hand-built repair when the service refuses.
 
+Whenever this skill runs a Dex Python command, use the vault's own Python: `.venv/Scripts/python.exe` on Windows, `.venv/bin/python` on a Mac or Linux computer, and plain `python3` only when the vault has no `.venv`. A system `python3` can lack the packages Dex installed into `.venv`, and then the update check quietly reports nothing.
+
 Use the service operations in this order:
 
 1. Ask `build_and_preview_topology_migration` to check the installed layout as part of the normal update read.
@@ -35,18 +37,41 @@ Only when delivery returns its exact release identity, ask
 that identity. Show every returned write and ask: “Apply this exact update?”
 Only a fresh explicit yes to that unchanged preview permits
 `execute_approved_delivered_release` with the same preview and approval token.
-Render its lifecycle receipt. If delivery, preview, or execution refuses, stop;
-no vault-content change was made.
+Render its lifecycle receipt. Then ask `read_lifecycle_state` — the applied
+version now appears in the same rewind list `/dex-rollback` uses. If delivery,
+preview, or execution refuses, stop; no vault-content change was made.
+
+**After a successful apply, install or update Dex Helper** on a Mac. From the
+vault root, run `python -m core.utils.macos_privacy_helper install` with the
+vault Python when it exists. This downloads the signed helper pinned in this
+Dex, checks it, and replaces `~/Applications/Dex Helper.app` as a whole app.
+Report the result. If it skips or fails, give the next step calmly
+(`/calendar-setup` or `/dex-update` later) and continue — do not rewind the
+Dex code update that already applied. Off a Mac this step skips. Restoring
+the previous helper is `python -m core.utils.macos_privacy_helper rollback`;
+`/dex-rollback` does not undo the helper app.
 
 **Immediately after a successful apply, run the post-update canary** — one
 read-only walk through the same doors every later command will use. From the
-vault root, run `python3 core/health/post_update.py --vault .` (the direct
-file path matters: it keeps the canary runnable even when the installed
-packages are the thing that broke). Relay its one-line result verbatim. On
-failure, treat it as part of this update, not a separate errand: tell the user
-plainly that the update applied but something is wrong underneath, and run
-`/dex-doctor` now. Never report the update as complete while the canary is
-failing.
+vault root, run `core/health/post_update.py --vault .` with the vault Python
+when it exists. Prefer `.venv/Scripts/python.exe` on Windows, then
+`.venv/bin/python` on a Mac or Linux computer, otherwise `python3`. The
+direct file path matters: it keeps the canary runnable even when the installed
+packages are the thing that broke.
+
+Relay its complete result verbatim, including any extra line about a proof
+record that still names the previous version. That leftover is expected:
+nothing refreshes the record during an update. Say it needs refreshing and
+give the one command the check printed. Do not say the record can't be
+trusted or was rejected. On failure, treat it as part of this update, not a
+separate errand: tell the user plainly that the update applied but something
+is wrong underneath, and run `/dex-doctor` now. Never report the update as
+complete while the canary is failing.
+
+Newly written `.claude/skills/*/SKILL.md` files are live in this session.
+The host slash list may still omit them until the next session; that does not
+make them unavailable. If the user asks for a skill that now has a SKILL.md
+on disk, Read that file and follow it. Do not tell them to restart first.
 
 If the service reports UNKNOWN, conflict, changed evidence, an unsafe path, or a rejected transaction, stop. Explain the refusal in ordinary language and leave the vault untouched. A refusal is a safety result, not an invitation to work around the engine.
 
@@ -85,15 +110,40 @@ earlier update approval as approval for this connection change.
 
 ## Deeply customised setup
 
-Before applying an update, use the deep Doctor report to decide whether to offer this branch.
-Offer it when `customization_assessment.completeness` is `OK` and
+Before applying an update, collect the deep Doctor report with
+`python3 core/utils/doctor.py --deep`. JSON is stdout-only; progress is stderr.
+This returns JSON on stdout: every check with a verdict (`OK` / `OFF` / `BROKEN` / `UNKNOWN`), any
+Tier-1 heals already applied, and an `instruments` block saying whether the doctor itself
+ran completely. While it runs, stderr prints `Checking this Dex install (read-only)...`,
+then names each check as it starts (for example `Checking customizations.assessment...`).
+If a run sits still, the last named check is the one that is stuck.
+If the collector itself fails to run: that IS the
+finding. Report it first, with the error. Use that report to decide whether to offer this
+branch. Offer it when `customization_assessment.completeness` is `OK` and
 `customization_assessment.identity.customization_count` is at least 1, or when the user says
 they have customised Dex heavily. If the verified count is zero, follow the normal lightweight update
-path and do not mention this branch. If completeness is `UNKNOWN`, show Doctor's uncertainty
-and do not infer a zero count. When Doctor returns `partial: true`, show the observed
+path and do not mention this branch. If completeness is `UNKNOWN`, or the report has no
+`customization_assessment`, show Doctor's uncertainty
+and do not infer a zero count. If the uncertainty is that Dex could not
+verify which version is installed (`baseline-not-verified`, or Doctor's
+"couldn't verify which Dex version is installed" line), point at the
+starting-version repair — the person runs
+`python3 -m core.update.reanchor_cli --dry-run` in their own terminal —
+and do not continue this update until that repair has set a starting
+version. Do not run the repair yourself.
+FOUNDER COPY - DRAFT PENDING APPROVAL (DEX-277).
+If completeness is `UNKNOWN` only because of by-design exclusions
+(`dependency-tree-excluded`, Dex-known `restricted` config, `embedded-secret`)
+or `dev-only-leftover` files, offer
+`python3 -m core.customization_migration.cli tidy-dev-leftovers --dry-run`
+for the leftovers, reassess, and continue. If the Capsule path is still
+unavailable after that, explicitly offer the normal update path with its
+existing backup and snapshot. Never end with "don't update" and no next step.
+When Doctor returns `partial: true`, show the observed
 records and every exclusion path, reason, and guidance as a partial inventory. Do not
 run the Capsule preview or ask for Capsule approval until reassessment returns
-completeness `OK`.
+completeness `OK`. If that Capsule path stays closed, offer the normal update
+path rather than leaving the person with no way forward.
 
 ### Detect and explain
 
@@ -141,6 +191,10 @@ Run the deep customization assessment again and render it through the Step 3b au
 State plainly which customizations are in `update-replaceable-location` and which are in
 `update-untouched-location`. Do not rename those groups or claim that a location predicts an
 automatic rebuild.
+
+`CLAUDE.md` differences are file-level evidence, never an orphan-line list. Do not tell the
+user to move any differing line into `CLAUDE-custom.md`. Use Compare and the lifecycle
+conflict choices without raw file edits.
 
 ### Propose the rebuild
 
@@ -279,9 +333,10 @@ Ask one direct question: “Apply this exact update?” for an adoption preview,
 
 ## Receipt view
 
-After success, render the receipt returned by `execute_approved_adoption` or `execute_approved_conflict_resolution`:
+After success, render the receipt returned by `execute_approved_adoption`,
+`execute_approved_conflict_resolution`, or `execute_approved_delivered_release`:
 
-- adopted items;
+- adopted items (a version update appears as `dex-release` at the installed version);
 - transaction identifier;
 - every receipt-declared file;
 - snapshot reference;
@@ -293,6 +348,31 @@ Use language such as:
 > Update complete. Dex committed one protected transaction and recorded a receipt for every changed file. Your own content was not part of the write set.
 
 Never claim success from a command exit alone. Success means the service returned a committed receipt and the post-update lifecycle state verifies it.
+
+### When the receipt says CLAUDE.md was kept
+
+A result whose `kept_reasons` names lines edited directly into CLAUDE.md means
+the update completed and deliberately left that one file untouched. Explain
+that plainly (nothing failed, nothing was lost), show the named lines, and
+offer to carry them into CLAUDE-custom.md so the next update writes cleanly.
+
+If the user says yes, classify each named line before touching anything — a
+blind append causes real harm:
+
+1. **Supersedes a line already in CLAUDE-custom.md** (same instruction, older
+   wording there): replace the old wording in place. Never append a second,
+   contradictory copy.
+2. **An edit made inside Dex's own standard text** (a corrected path, a
+   changed default in release prose): there is nothing to move. Write a fresh
+   instruction in the protected block stating the correct value in the user's
+   own words, explicit enough to override the standard text it contradicts.
+3. **A genuinely new instruction living only in CLAUDE.md**: copy it into the
+   protected block as-is. This is the only plain copy.
+
+Show the user the classified plan (which lines get which treatment) before
+writing, make the whole edit in one pass, and afterwards confirm the
+recompose carries every instruction — nothing may remain that exists only in
+the live file.
 
 ## Boundaries
 

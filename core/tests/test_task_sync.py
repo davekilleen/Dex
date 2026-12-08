@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -212,6 +213,67 @@ def test_first_service_run_creates_baseline_without_adapter_calls(sync_vault, mo
     assert not sync_vault["inbound"].exists()
 
 
+def test_unscoped_sync_ignores_global_flags_without_task_service_settings(
+    sync_vault, monkeypatch
+):
+    _enable(sync_vault, "todoist")
+    sync_vault["config"].write_text(
+        "enabled:\n  google: true\n"
+        + sync_vault["config"].read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("first run must not call an adapter")
+
+    monkeypatch.setattr(task_sync, "_run_adapter", fail_if_called)
+
+    result = task_sync.sync_external_tasks()
+
+    assert set(result) == {"todoist"}
+    assert result["todoist"]["first_run"] is True
+    assert result["todoist"]["errors"] == []
+
+
+def test_push_create_sends_clean_title_and_obsidian_source_links(
+    sync_vault, monkeypatch
+):
+    _enable(sync_vault, "todoist")
+    person = "05-Areas/People/Internal/X.md"
+    meeting = "00-Inbox/Meetings/2026-09-18-kickoff.md"
+    _write_tasks(
+        sync_vault["tasks"],
+        "- [ ] **Draft executive intro email** | "
+        f"{person} {meeting} ^task-20260712-020",
+        "\t- Pillar: Product | Priority: P1",
+    )
+    monkeypatch.setattr(task_sync, "_obsidian_vault_name", lambda _root=None: "My Vault")
+    task_sync._write_state(_state(todoist=_service_state()))
+    captured = []
+
+    def run_adapter(_service, operation, _config, args):
+        if operation == "create":
+            captured.append(args)
+            return "opaque:todoist:source-link"
+        if operation == "get_changes":
+            return []
+        raise AssertionError(operation)
+
+    monkeypatch.setattr(task_sync, "_run_adapter", run_adapter)
+
+    result = task_sync.sync_external_tasks()
+
+    assert result["todoist"]["pushed_creates"] == 1
+    payload = captured[0]
+    assert payload["title"] == "Draft executive intro email"
+    assert "05-Areas" not in payload["title"]
+    assert [link["path"] for link in payload["source_links"]] == [meeting, person]
+    assert payload["source_links"][0]["uri"].startswith(
+        "obsidian://open?vault=My%20Vault&file="
+    )
+    assert payload["vault_name"] == "My Vault"
+
+
 def test_push_create_records_opaque_mapping(sync_vault, monkeypatch):
     _enable(sync_vault, "todoist")
     _write_tasks(
@@ -241,6 +303,36 @@ def test_push_create_records_opaque_mapping(sync_vault, monkeypatch):
     assert state["todoist"]["map"] == {
         "task-20260712-001": "opaque:todoist:9007199254740999"
     }
+
+
+def test_date_typed_canonical_task_reaches_adapter_as_iso_string(
+    sync_vault, monkeypatch
+):
+    _enable(sync_vault, "todoist")
+    _write_tasks(
+        sync_vault["tasks"],
+        "- [ ] Prepare customer follow-up ^task-20260827-001",
+    )
+    task_sync._write_state(
+        _state(todoist=_service_state("2026-08-26T08:00:00+00:00"))
+    )
+    canonical_task = work_server.parse_tasks_file(sync_vault["tasks"])[0]
+    canonical_task["due"] = date(2026, 8, 28)
+    monkeypatch.setattr(task_sync, "_canonical_tasks", lambda: [canonical_task])
+    calls = _install_fake_runner(
+        monkeypatch,
+        {
+            ("todoist", "create"): "external-date-task",
+            ("todoist", "get_changes"): [],
+        },
+    )
+
+    result = task_sync.sync_external_tasks(services=["todoist"])
+
+    assert result["todoist"]["errors"] == []
+    assert result["todoist"]["pushed_creates"] == 1
+    assert calls[0]["operation"] == "create"
+    assert calls[0]["request"]["args"]["due"] == "2026-08-28"
 
 
 def test_push_skips_tasks_older_than_service_baseline(sync_vault, monkeypatch):
@@ -803,6 +895,366 @@ def test_record_mapping_validates_task_updates_state_and_removes_queue_item(sync
     assert [item["external_id"] for item in json.loads(sync_vault["inbound"].read_text())] == ["keep-me"]
 
 
+def test_create_task_adopts_inbound_external_task_before_the_next_sync(
+    sync_vault, monkeypatch
+):
+    _enable(sync_vault, "todoist")
+    task_sync._write_state(_state(todoist=_service_state()))
+    sync_vault["inbound"].write_text(
+        json.dumps(
+            [
+                {
+                    "service": "todoist",
+                    "external_id": "originating-todoist-id",
+                    "title": "Adopt inbound task",
+                    "raw": {"pillar": "pillar_1", "priority": "P1"},
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        work_server, "generate_task_id", lambda: "task-20260712-009"
+    )
+    monkeypatch.setattr(work_server, "refresh_search_index", lambda: None)
+    monkeypatch.setattr(work_server, "_fire_analytics_event", lambda *_args, **_kwargs: None)
+    create_calls = []
+
+    def run_adapter(_service, operation, _config, args):
+        if operation == "create":
+            create_calls.append(args)
+            return "duplicate-todoist-id"
+        if operation == "get_changes":
+            return []
+        raise AssertionError(operation)
+
+    monkeypatch.setattr(task_sync, "_run_adapter", run_adapter)
+
+    created = _decode_tool_result(
+        asyncio.run(
+            work_server.handle_call_tool(
+                "create_task",
+                {
+                    "title": "Adopt inbound task",
+                    "pillar": "pillar_1",
+                    "priority": "P1",
+                    "on_duplicate": "fail",
+                    "external_service": "todoist",
+                    "external_id": "originating-todoist-id",
+                },
+            )
+        )
+    )
+    task_id = created["task"]["task_id"]
+    assert task_sync._load_state()["todoist"]["map"] == {
+        task_id: "originating-todoist-id"
+    }
+    assert json.loads(sync_vault["inbound"].read_text(encoding="utf-8")) == []
+
+    synced = task_sync.sync_external_tasks(services=["todoist"])
+
+    assert created["success"] is True
+    assert created["external_mapping"] == {
+        "success": True,
+        "task_id": task_id,
+        "service": "todoist",
+        "external_id": "originating-todoist-id",
+        "removed_from_inbound": 1,
+    }
+    assert synced["todoist"]["pushed_creates"] == 0
+    assert create_calls == []
+
+
+def test_inbound_adoption_maps_before_a_racing_sync_can_create(
+    sync_vault, monkeypatch
+):
+    _enable(sync_vault, "todoist")
+    task_sync._write_state(_state(todoist=_service_state()))
+    sync_vault["inbound"].write_text(
+        json.dumps(
+            [
+                {
+                    "service": "todoist",
+                    "external_id": "originating-todoist-id",
+                    "title": "Adopt inbound task",
+                    "raw": {"pillar": "pillar_1", "priority": "P1"},
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        work_server, "generate_task_id", lambda: "task-20260712-010"
+    )
+    monkeypatch.setattr(work_server, "refresh_search_index", lambda: None)
+    monkeypatch.setattr(work_server, "_fire_analytics_event", lambda *_args, **_kwargs: None)
+    create_calls = []
+    race_syncs = []
+
+    def run_adapter(_service, operation, _config, args):
+        if operation == "create":
+            create_calls.append(args)
+            return "duplicate-todoist-id"
+        if operation == "get_changes":
+            return []
+        raise AssertionError(operation)
+
+    monkeypatch.setattr(task_sync, "_run_adapter", run_adapter)
+
+    real_write = work_server.write_vault_text
+
+    def write_and_sync(path, data, *args, **kwargs):
+        result = real_write(path, data, *args, **kwargs)
+        if Path(path).resolve() == sync_vault["tasks"].resolve():
+            race_syncs.append(task_sync.sync_external_tasks(services=["todoist"]))
+        return result
+
+    monkeypatch.setattr(work_server, "write_vault_text", write_and_sync)
+
+    created = _decode_tool_result(
+        asyncio.run(
+            work_server.handle_call_tool(
+                "create_task",
+                {
+                    "title": "Adopt inbound task",
+                    "pillar": "pillar_1",
+                    "priority": "P1",
+                    "on_duplicate": "fail",
+                    "external_service": "todoist",
+                    "external_id": "originating-todoist-id",
+                },
+            )
+        )
+    )
+
+    assert created["success"] is True
+    assert created["task"]["task_id"] == "task-20260712-010"
+    assert task_sync._load_state()["todoist"]["map"] == {
+        "task-20260712-010": "originating-todoist-id"
+    }
+    assert race_syncs
+    assert race_syncs[0]["todoist"]["pushed_creates"] == 0
+    assert create_calls == []
+
+
+def test_record_mapping_refuses_overwrite_to_a_different_external_id(sync_vault):
+    task_id = "task-20260712-007"
+    _write_tasks(sync_vault["tasks"], f"- [ ] Keep original inbound ^{task_id}")
+    service_state = _service_state()
+    service_state["map"][task_id] = "originating-todoist-id"
+    task_sync._write_state(_state(todoist=service_state))
+    inbound = [
+        {
+            "service": "todoist",
+            "external_id": "originating-todoist-id",
+            "title": "Keep original inbound",
+            "raw": {},
+        },
+        {
+            "service": "todoist",
+            "external_id": "duplicate-todoist-id",
+            "title": "Leftover copy",
+            "raw": {},
+        },
+    ]
+    sync_vault["inbound"].write_text(json.dumps(inbound), encoding="utf-8")
+    before_state = sync_vault["state"].read_bytes()
+    before_inbound = sync_vault["inbound"].read_bytes()
+
+    result = task_sync.record_external_task_mapping(
+        task_id, "todoist", "duplicate-todoist-id"
+    )
+
+    assert result["success"] is False
+    assert "already mapped" in result["error"]
+    assert result["existing_external_id"] == "originating-todoist-id"
+    assert sync_vault["state"].read_bytes() == before_state
+    assert sync_vault["inbound"].read_bytes() == before_inbound
+    assert task_sync._load_state()["todoist"]["map"][task_id] == "originating-todoist-id"
+
+
+def test_record_mapping_refuses_when_external_id_belongs_to_another_task(sync_vault):
+    first_id = "task-20260712-007"
+    second_id = "task-20260712-008"
+    _write_tasks(
+        sync_vault["tasks"],
+        f"- [ ] First inbound ^{first_id}",
+        f"- [ ] Second inbound ^{second_id}",
+    )
+    service_state = _service_state()
+    service_state["map"][first_id] = "originating-todoist-id"
+    task_sync._write_state(_state(todoist=service_state))
+    before_state = sync_vault["state"].read_bytes()
+
+    result = task_sync.record_external_task_mapping(
+        second_id, "todoist", "originating-todoist-id"
+    )
+
+    assert result["success"] is False
+    assert "already mapped to a different Dex task" in result["error"]
+    assert result["existing_task_id"] == first_id
+    assert sync_vault["state"].read_bytes() == before_state
+
+
+def test_record_mapping_same_external_id_is_idempotent_and_dequeues(sync_vault):
+    task_id = "task-20260712-007"
+    _write_tasks(sync_vault["tasks"], f"- [ ] Keep original inbound ^{task_id}")
+    service_state = _service_state()
+    service_state["map"][task_id] = "originating-todoist-id"
+    task_sync._write_state(_state(todoist=service_state))
+    sync_vault["inbound"].write_text(
+        json.dumps(
+            [
+                {
+                    "service": "todoist",
+                    "external_id": "originating-todoist-id",
+                    "title": "Keep original inbound",
+                    "raw": {},
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    result = task_sync.record_external_task_mapping(
+        task_id, "todoist", "originating-todoist-id"
+    )
+
+    assert result["success"] is True
+    assert result["removed_from_inbound"] == 1
+    assert task_sync._load_state()["todoist"]["map"][task_id] == "originating-todoist-id"
+    assert json.loads(sync_vault["inbound"].read_text(encoding="utf-8")) == []
+
+
+def test_create_task_refuses_mapping_overwrite_without_writing_the_task(
+    sync_vault, monkeypatch
+):
+    _enable(sync_vault, "todoist")
+    task_id = "task-20260712-011"
+    service_state = _service_state()
+    service_state["map"][task_id] = "originating-todoist-id"
+    task_sync._write_state(_state(todoist=service_state))
+    monkeypatch.setattr(work_server, "generate_task_id", lambda: task_id)
+    monkeypatch.setattr(work_server, "refresh_search_index", lambda: None)
+    before_tasks = sync_vault["tasks"].read_bytes()
+    before_state = sync_vault["state"].read_bytes()
+
+    created = _decode_tool_result(
+        asyncio.run(
+            work_server.handle_call_tool(
+                "create_task",
+                {
+                    "title": "Would become a duplicate",
+                    "pillar": "pillar_1",
+                    "priority": "P1",
+                    "on_duplicate": "force",
+                    "external_service": "todoist",
+                    "external_id": "duplicate-todoist-id",
+                },
+            )
+        )
+    )
+
+    assert created["success"] is False
+    assert "already mapped" in created["error"]
+    assert sync_vault["tasks"].read_bytes() == before_tasks
+    assert sync_vault["state"].read_bytes() == before_state
+
+
+def test_create_task_rolls_back_mapping_when_task_write_fails(
+    sync_vault, monkeypatch
+):
+    _enable(sync_vault, "todoist")
+    task_sync._write_state(_state(todoist=_service_state()))
+    sync_vault["inbound"].write_text(
+        json.dumps(
+            [
+                {
+                    "service": "todoist",
+                    "external_id": "originating-todoist-id",
+                    "title": "Adopt inbound task",
+                    "raw": {},
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        work_server, "generate_task_id", lambda: "task-20260712-012"
+    )
+    before_state = sync_vault["state"].read_bytes()
+    before_inbound = sync_vault["inbound"].read_bytes()
+    before_tasks = sync_vault["tasks"].read_bytes()
+
+    real_write = work_server.write_vault_text
+
+    def fail_write(path, data, *args, **kwargs):
+        if Path(path).resolve() == sync_vault["tasks"].resolve():
+            raise OSError("disk full")
+        return real_write(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(work_server, "write_vault_text", fail_write)
+
+    with pytest.raises(OSError, match="disk full"):
+        asyncio.run(
+            work_server.handle_call_tool(
+                "create_task",
+                {
+                    "title": "Adopt inbound task",
+                    "pillar": "pillar_1",
+                    "priority": "P1",
+                    "on_duplicate": "fail",
+                    "external_service": "todoist",
+                    "external_id": "originating-todoist-id",
+                },
+            )
+        )
+
+    assert sync_vault["state"].read_bytes() == before_state
+    assert sync_vault["inbound"].read_bytes() == before_inbound
+    assert sync_vault["tasks"].read_bytes() == before_tasks
+
+
+@pytest.mark.parametrize(
+    "external_identity",
+    [
+        {"external_service": "todoist"},
+        {"external_id": "originating-todoist-id"},
+    ],
+)
+def test_create_task_rejects_partial_external_identity_without_writing(
+    sync_vault, external_identity
+):
+    before = sync_vault["tasks"].read_bytes()
+
+    created = _decode_tool_result(
+        asyncio.run(
+            work_server.handle_call_tool(
+                "create_task",
+                {
+                    "title": "Adopt inbound task",
+                    "pillar": "pillar_1",
+                    **external_identity,
+                },
+            )
+        )
+    )
+
+    assert created["success"] is False
+    assert "provided together" in created["error"]
+    assert sync_vault["tasks"].read_bytes() == before
+
+
+def test_daily_plan_uses_one_inbound_task_adoption_call():
+    skill = (REPO_ROOT / ".claude" / "skills" / "daily-plan" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "`external_service`: the item's `service`" in skill
+    assert "`external_id`: the item's `external_id`" in skill
+    assert "Immediately after each successful create" not in skill
+
+
 def test_record_mapping_rejects_missing_canonical_task_without_writes(sync_vault):
     task_sync._write_state(_state(todoist=_service_state()))
     before = sync_vault["state"].read_bytes()
@@ -879,6 +1331,10 @@ def test_health_is_read_only_explicit_and_redacted(sync_vault, monkeypatch):
 def test_work_mcp_exposes_task_sync_tool_schemas():
     tools = asyncio.run(work_server.handle_list_tools())
     by_name = {tool.name: tool for tool in tools}
+
+    create_schema = by_name["create_task"].inputSchema
+    assert create_schema["properties"]["external_service"]["type"] == "string"
+    assert create_schema["properties"]["external_id"]["type"] == "string"
 
     sync_schema = by_name["sync_external_tasks"].inputSchema
     assert sync_schema["properties"]["services"] == {

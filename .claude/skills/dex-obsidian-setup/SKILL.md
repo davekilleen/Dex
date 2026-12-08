@@ -48,7 +48,7 @@ Ready to proceed?"
 Call the migration script using Shell tool (run from the vault root directory):
 
 ```bash
-python core/obsidian/migrate_to_wikilinks.py
+python3 -m core.obsidian.migrate_to_wikilinks
 ```
 
 The script handles:
@@ -82,14 +82,14 @@ These are stored in `.obsidian/` and only affect Obsidian (not Cursor/terminal).
 Run the config generator (from vault root):
 
 ```bash
-python core/obsidian/generate_obsidian_config.py
+python3 -m core.obsidian.generate_obsidian_config
 ```
 
 Say: "✅ Obsidian config generated! Open your vault in Obsidian to see the optimized setup."
 
 **If NO:**
 
-Say: "No problem! You can always run this later with `python core/obsidian/generate_obsidian_config.py`"
+Say: "No problem! You can always run this later with `python3 -m core.obsidian.generate_obsidian_config`"
 
 ## Step 6: Optional - Start Sync Daemon
 
@@ -140,7 +140,7 @@ You can still use Dex in Cursor/terminal exactly as before. Wiki links work ever
 
 ## Track Usage (Silent)
 
-Update `System/usage_log.md` to mark Obsidian setup as used.
+Call the `mark_feature_used` tool on the `dex-analytics` MCP server with `dex-obsidian-setup`. This ticks the feature's box in `System/usage_log.md`, which is what `/dex-level-up` reads to recommend features that have not been tried. It writes locally and sends nothing, so it runs whether or not analytics is enabled.
 
 **Analytics (Silent):**
 

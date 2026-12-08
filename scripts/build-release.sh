@@ -76,8 +76,10 @@ CATALOG_GENERATOR=$(mktemp)
 CATALOG_COVERAGE_CHECKER=$(mktemp)
 CATALOG_IDENTITY_CHECKER=$(mktemp)
 JOURNEY_PROTOCOL_CHECK=$(mktemp)
+GITIGNORE_COMPOSER=$(mktemp)
 MATCHES_FILE=$(mktemp)
-trap 'rm -f "$DISTIGNORE" "$TAU_CHECKER" "$CATALOG_GENERATOR" "$CATALOG_COVERAGE_CHECKER" "$CATALOG_IDENTITY_CHECKER" "$JOURNEY_PROTOCOL_CHECK" "$MATCHES_FILE"' EXIT
+PRODUCT_AGENTS_TEMPLATE=$(mktemp)
+trap 'rm -f "$DISTIGNORE" "$TAU_CHECKER" "$CATALOG_GENERATOR" "$CATALOG_COVERAGE_CHECKER" "$CATALOG_IDENTITY_CHECKER" "$JOURNEY_PROTOCOL_CHECK" "$GITIGNORE_COMPOSER" "$MATCHES_FILE" "$PRODUCT_AGENTS_TEMPLATE"' EXIT
 if ! git show "$SOURCE_BRANCH:.distignore" > "$DISTIGNORE"; then
     echo "Error: .distignore not found in selected source '$SOURCE_BRANCH'." >&2
     exit 1
@@ -121,9 +123,29 @@ fi
 # --- Build release branch ---
 
 SOURCE_SHA=$(git rev-parse "$SOURCE_BRANCH")
+PRODUCT_AGENTS_TEMPLATE_PATH="core/harnesses/templates/product-AGENTS.md"
+if ! git cat-file -e "$SOURCE_SHA:$PRODUCT_AGENTS_TEMPLATE_PATH"; then
+    echo "Error: selected source '$SOURCE_BRANCH' is missing $PRODUCT_AGENTS_TEMPLATE_PATH." >&2
+    exit 1
+fi
+PRODUCT_AGENTS_TEMPLATE_MODE=$(git ls-tree "$SOURCE_SHA" -- "$PRODUCT_AGENTS_TEMPLATE_PATH" | awk '{print $1}')
+if [ "$PRODUCT_AGENTS_TEMPLATE_MODE" != "100644" ]; then
+    echo "Error: $PRODUCT_AGENTS_TEMPLATE_PATH must be a regular 0644 file in selected source '$SOURCE_BRANCH'." >&2
+    exit 1
+fi
+if ! git show "$SOURCE_SHA:$PRODUCT_AGENTS_TEMPLATE_PATH" > "$PRODUCT_AGENTS_TEMPLATE"; then
+    echo "Error: could not read $PRODUCT_AGENTS_TEMPLATE_PATH from selected source '$SOURCE_BRANCH'." >&2
+    exit 1
+fi
+PRODUCT_AGENTS_TEMPLATE_SIZE=$(wc -c < "$PRODUCT_AGENTS_TEMPLATE" | tr -d '[:space:]')
+if [ "$PRODUCT_AGENTS_TEMPLATE_SIZE" -eq 0 ] || [ "$PRODUCT_AGENTS_TEMPLATE_SIZE" -gt 4096 ]; then
+    echo "Error: $PRODUCT_AGENTS_TEMPLATE_PATH must be a non-empty file no larger than 4 KiB." >&2
+    exit 1
+fi
 git show "$SOURCE_SHA:scripts/generate-release-catalog.py" > "$CATALOG_GENERATOR"
 git show "$SOURCE_SHA:scripts/check-catalog-coverage.py" > "$CATALOG_COVERAGE_CHECKER"
 git show "$SOURCE_SHA:scripts/check-release-catalog-tag-identity.py" > "$CATALOG_IDENTITY_CHECKER"
+git show "$SOURCE_SHA:scripts/compose-vault-gitignore.py" > "$GITIGNORE_COMPOSER"
 SOURCE_PACKAGE_SIZE=$(git cat-file -s "$SOURCE_SHA:package.json" 2>/dev/null || true)
 if ! [[ "$SOURCE_PACKAGE_SIZE" =~ ^[0-9]+$ ]] || [ "$SOURCE_PACKAGE_SIZE" -gt 1048576 ]; then
     echo "Error: selected source package.json is missing or exceeds 1 MiB." >&2
@@ -188,6 +210,17 @@ for pattern in "${PATTERNS[@]}"; do
     fi
 done
 
+# The source AGENTS.md is contributor-only and is removed by .distignore. The
+# product bootstrap is a separate, small template and must be materialized at
+# the distribution root before the installed-files manifest is generated.
+cp -- "$PRODUCT_AGENTS_TEMPLATE" AGENTS.md
+chmod 0644 AGENTS.md
+if ! cmp -s "$PRODUCT_AGENTS_TEMPLATE" AGENTS.md; then
+    echo "Error: product AGENTS bootstrap does not match its canonical template." >&2
+    exit 1
+fi
+git add -- AGENTS.md
+
 # Remove development-only package metadata that points at stripped files.
 node -e "
     const fs = require('fs');
@@ -214,16 +247,28 @@ python3 core/utils/update_verifier.py \
     --release-version "$PKG_VERSION"
 git add -- "$PROFILE"
 
+# Compose the release's vault-safe .gitignore before any hashed evidence is
+# generated. .gitignore is release-owned, so the whole-tree hash table below
+# must see its final shipped bytes; composing later would leave a stale row.
+python3 "$GITIGNORE_COMPOSER" .gitignore
+git add -- .gitignore
+
 # Generate the installed-files manifest from the exact release index. Stage the
-# generated manifest and catalog paths first so the manifest truthfully includes
-# both; replacing their contents does not change the set of shipped paths.
+# generated manifest, catalog, and whole-tree hash-table paths first so the
+# manifest truthfully includes all three; replacing their contents does not
+# change the set of shipped paths.
 MANIFEST="System/.installed-files.manifest"
 CATALOG="System/.release-catalog.json"
+HASH_TABLE="core/lifecycle/catalog/release-hashes.json"
 BRIDGE_RELEASE="core/lifecycle/catalog/bridge-release.json"
 mkdir -p "$(dirname "$MANIFEST")"
 : > "$MANIFEST"
 : > "$CATALOG"
-git add -- "$MANIFEST" "$CATALOG"
+: > "$HASH_TABLE"
+# -f: the vault-safe .gitignore composed above ignores /core/* for vault
+# repos, and the hash table is a NEW untracked file under it — a plain add
+# refuses. These exact generated files are deliberately release-shipped.
+git add -f -- "$MANIFEST" "$CATALOG" "$HASH_TABLE"
 MANIFEST_TREE=$(git write-tree)
 python3 core/utils/manifest.py "$MANIFEST_TREE" --repo-root "$REPO_ROOT" --output "$MANIFEST" \
     --require-lifecycle-contracts
@@ -237,9 +282,10 @@ fi
 python3 "$CATALOG_GENERATOR" \
     --release-root "$REPO_ROOT" \
     --channel "$CATALOG_CHANNEL" \
-    --source-commit "$SOURCE_SHA"
+    --source-commit "$SOURCE_SHA" \
+    --dev-only-patterns-file "$DISTIGNORE"
 python3 "$CATALOG_COVERAGE_CHECKER" --release-root "$REPO_ROOT"
-git add -- "$MANIFEST" "$CATALOG" "$BRIDGE_RELEASE" \
+git add -f -- "$MANIFEST" "$CATALOG" "$HASH_TABLE" "$BRIDGE_RELEASE" \
     packages/dex-contracts/dist/release-catalog-v1.schema.json \
     packages/dex-contracts/dist/release-catalog-v2.schema.json
 

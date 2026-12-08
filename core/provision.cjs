@@ -5,18 +5,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 const childProcess = require('node:child_process');
 const crypto = require('node:crypto');
-const yaml = require('js-yaml');
 const contract = require('./provision-contract.json');
 const portableContract = require('../packages/dex-contracts/dist/portable-vault.contract.json');
 
 const PROFILE_KEYS = new Set([
-  'name', 'role', 'company', 'company_size', 'email_domain', 'work_email',
+  'name', 'role', 'role_group', 'company', 'company_size', 'email_domain', 'work_email',
   'obsidian_mode', 'pillars', 'working_week', 'communication', 'capabilities',
+  'harnesses', 'harness_detected', 'harness_source',
 ]);
 
 const CAPABILITY_CATALOG = path.join(
   __dirname, '..', '.claude', 'skills', '_available', 'capabilities',
 );
+
+function yamlLib() {
+  // Lifecycle-only callers (routeAdoptionThroughLifecycleService) never read
+  // YAML. Load js-yaml on first use so those paths work before npm ci.
+  return require('js-yaml');
+}
 
 function parseArgs(argv) {
   const options = { adopt: false, dryRun: false, json: false };
@@ -29,6 +35,7 @@ function parseArgs(argv) {
       index += 1;
     } else if (arg === '--adopt') options.adopt = true;
     else if (arg === '--onboard') options.onboard = true;
+    else if (arg === '--harness-only') options.harnessOnly = true;
     else if (arg === '--install-config-only') options.installConfigOnly = true;
     else if (arg === '--lifecycle-only') options.lifecycleOnly = true;
     else if (arg === '--enable-qmd') options.enableQmd = true;
@@ -43,6 +50,21 @@ function parseArgs(argv) {
 
 function contentBytes(content) {
   return Buffer.isBuffer(content) ? Buffer.from(content) : Buffer.from(content, 'utf8');
+}
+
+function jsonEscapeVaultPath(vaultRoot) {
+  // JSON.stringify wraps the string in quotes; drop them so the result
+  // can be spliced into an existing JSON string value. This turns
+  // Windows backslashes and quotes into legal JSON escapes — a raw
+  // replace of C:\Users\Joe\Dex "Vault" would produce invalid JSON.
+  return JSON.stringify(String(vaultRoot)).slice(1, -1);
+}
+
+function debugCause(context, error) {
+  const detail = error instanceof Error
+    ? (error.stack || error.message)
+    : String(error);
+  process.stderr.write(`provision debug: ${context}: ${detail}\n`);
 }
 
 function reportPath(vaultRoot, filePath) {
@@ -262,6 +284,7 @@ class ProvisionTransaction {
 }
 
 function rollbackProvision(transaction, reporter, cause) {
+  debugCause('provision transaction failed', cause);
   reporter.error(cause.message);
   try {
     transaction.rollback();
@@ -394,12 +417,45 @@ function loadProfileOverlay(profilePath) {
       }
     }
   }
+  for (const key of ['harnesses', 'harness_detected']) {
+    if (overlay[key] !== undefined && (
+      !Array.isArray(overlay[key])
+      || overlay[key].length === 0 && key === 'harnesses'
+      || overlay[key].some(value => typeof value !== 'string' || !value)
+      || new Set(overlay[key]).size !== overlay[key].length
+    )) throw new Error(`Profile JSON ${key} must be a unique array of harness ids`);
+  }
+  if (
+    overlay.harness_source !== undefined
+    && !['user-confirmed', 'detected', 'migrated'].includes(overlay.harness_source)
+  ) throw new Error('Profile JSON harness_source is invalid');
   return overlay;
 }
 
-function buildFreshProfile(template, overlay) {
-  const profile = structuredClone(template || {});
+function loadHarnessReceiptOverlay(profilePath) {
+  if (!profilePath) throw new Error('--harness-only requires --profile');
+  const raw = JSON.parse(fs.readFileSync(path.resolve(profilePath), 'utf8'));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Harness profile JSON must contain an object');
+  }
+  const allowed = new Set(['harnesses', 'harness_detected', 'harness_source']);
+  const unknown = Object.keys(raw).filter(key => !allowed.has(key));
+  if (unknown.length > 0) {
+    throw new Error(`Harness-only profile has unknown fields: ${unknown.join(', ')}`);
+  }
+  const overlay = loadProfileOverlay(profilePath);
+  if (!Array.isArray(overlay.harnesses) || overlay.harnesses.length === 0) {
+    throw new Error('Harness-only profile requires at least one confirmed harness');
+  }
+  if (!['user-confirmed', 'migrated'].includes(overlay.harness_source)) {
+    throw new Error('Harness-only profile source must be user-confirmed or migrated');
+  }
+  return overlay;
+}
+
+function applyProfileOverlay(profile, overlay) {
   for (const [key, value] of Object.entries(overlay)) {
+    if (['harnesses', 'harness_detected', 'harness_source'].includes(key)) continue;
     if (key === 'communication') {
       profile.communication = { ...(profile.communication || {}), ...value };
     } else if (key === 'capabilities') {
@@ -412,16 +468,36 @@ function buildFreshProfile(template, overlay) {
       }
     } else profile[key] = value;
   }
-  // Setup offers concrete, qualified pages before asking whether future
-  // creation should be automatic. Until that explicit answer, suggest is the
-  // safe fresh-vault default.
-  profile.entity_creation = { mode: 'suggest' };
   for (const [room, definition] of Object.entries(portableContract.capabilities || {})) {
     const explicit = overlay.capabilities?.[room]?.enabled;
     if (typeof explicit === 'boolean' && typeof definition.config === 'string') {
       profile[definition.config] = { ...(profile[definition.config] || {}), enabled: explicit };
     }
   }
+  return profile;
+}
+
+function buildFreshProfile(template, overlay) {
+  const profile = applyProfileOverlay(structuredClone(template || {}), overlay);
+  // Setup offers concrete, qualified pages before asking whether future
+  // creation should be automatic. Until that explicit answer, suggest is the
+  // safe fresh-vault default.
+  profile.entity_creation = { mode: 'suggest' };
+  return profile;
+}
+
+function carryForwardProfile(existing, template, overlay) {
+  // Re-answered keys win, every other key carries forward from the existing
+  // profile (including keys the template never mentions, like calendar and
+  // working_context), and the template fills only what neither has.
+  const profile = applyProfileOverlay(structuredClone(existing || {}), overlay);
+  const gapDefaults = structuredClone(template || {});
+  // A completed vault that never chose an entity_creation mode keeps the
+  // engine's suggest default rather than gaining the key, and its working
+  // week is never overwritten from the template (mirrors the adopt path).
+  delete gapDefaults.entity_creation;
+  delete gapDefaults.working_week;
+  deepFillMissing(profile, gapDefaults);
   return profile;
 }
 
@@ -610,7 +686,9 @@ function provisionMutationTargets(vaultRoot, options) {
   const targets = [];
   const add = (relativePath, kind) => targets.push({ path: relativePath, kind });
 
-  if (options.installConfigOnly) {
+  if (options.harnessOnly) {
+    add('System/.dex/harness-profile.json', 'file');
+  } else if (options.installConfigOnly) {
     add('.mcp.json', 'file');
     add('core/paths.json', 'file');
   } else if (options.lifecycleOnly) {
@@ -633,6 +711,7 @@ function provisionMutationTargets(vaultRoot, options) {
       ['System/pillars.yaml', 'file'],
       ['System/.onboarding-complete', 'file'],
       ['System/.dex', 'directory'],
+      ...(options.onboard ? [['System/.dex/harness-profile.json', 'file']] : []),
       ['CLAUDE.md', 'file'],
       ['.mcp.json', 'file'],
       ['core/paths.json', 'file'],
@@ -653,13 +732,59 @@ function provisionMutationTargets(vaultRoot, options) {
   ) === index);
 }
 
+const SYSTEM_PYTHON_FALLBACK = process.platform === 'win32' ? 'python' : 'python3';
+const PYTHON_MIN_VERSION_PROBE = 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 2)';
+
+function isExecutablePython(candidate) {
+  if (!candidate || !path.isAbsolute(candidate)) return false;
+  try {
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return fs.statSync(candidate).isFile();
+  } catch (_) {
+    return false;
+  }
+}
+
+function vaultPython(vaultRoot) {
+  const relative = process.platform === 'win32'
+    ? path.join('.venv', 'Scripts', 'python.exe')
+    : path.join('.venv', 'bin', 'python');
+  const candidate = path.join(path.resolve(vaultRoot), relative);
+  return isExecutablePython(candidate) ? candidate : null;
+}
+
+function systemPythonTooOld(python) {
+  const probe = childProcess.spawnSync(
+    python,
+    ['-c', PYTHON_MIN_VERSION_PROBE],
+    { encoding: 'utf8', timeout: 5000 },
+  );
+  return !probe.error && probe.status === 2;
+}
+
+function refuseSystemPython(python) {
+  throw new Error(
+    `Dex setup needs Python 3.11 or newer. ${python} is too old `
+    + '(macOS still ships 3.9). Use the Python Dex already created in this vault, '
+    + 'or install Python 3.11+ and run setup again.',
+  );
+}
+
+function resolveStagePython(vaultRoot, envName) {
+  const configured = String(process.env[envName] || process.env.DEX_PYTHON || '').trim();
+  if (configured) return configured;
+  const venv = vaultPython(vaultRoot);
+  if (venv) return venv;
+  const fallback = SYSTEM_PYTHON_FALLBACK;
+  if (systemPythonTooOld(fallback)) refuseSystemPython(fallback);
+  return fallback;
+}
+
 function routeCapabilityAuthority(
   vaultRoot,
   { preflightOnly = true, mutationTargets = [], targetsOnly = false } = {},
 ) {
-  const python = process.env.DEX_CAPABILITY_PYTHON
-    || process.env.DEX_PYTHON
-    || (process.platform === 'win32' ? 'python' : 'python3');
+  const python = resolveStagePython(vaultRoot, 'DEX_CAPABILITY_PYTHON');
   const repoRoot = path.resolve(__dirname, '..');
   const separator = process.platform === 'win32' ? ';' : ':';
   const contractPath = process.env.DEX_CAPABILITY_CONTRACT_PATH
@@ -695,7 +820,8 @@ function routeCapabilityAuthority(
   }
   try {
     return JSON.parse(result.stdout);
-  } catch (_) {
+  } catch (error) {
+    debugCause('capability source authority returned non-JSON stdout', error);
     throw new Error('Capability source authority returned an invalid response');
   }
 }
@@ -707,9 +833,7 @@ function routeProvisionTransaction(
   if (recoverOnly === (document !== null)) {
     throw new Error('Provision transaction route requires exactly one mode');
   }
-  const python = process.env.DEX_PROVISION_PYTHON
-    || process.env.DEX_PYTHON
-    || (process.platform === 'win32' ? 'python' : 'python3');
+  const python = resolveStagePython(vaultRoot, 'DEX_PROVISION_PYTHON');
   const repoRoot = path.resolve(__dirname, '..');
   const separator = process.platform === 'win32' ? ';' : ':';
   const args = [
@@ -740,15 +864,64 @@ function routeProvisionTransaction(
     const detail = (result.stderr || result.stdout || result.signal || 'unknown failure').trim();
     throw new Error(`Provision transaction service refused provisioning: ${detail}`);
   }
+  let parsed;
   try {
-    const parsed = JSON.parse(result.stdout);
-    if (!parsed || parsed.ok !== true) {
-      throw new Error('Provision transaction service returned a non-success receipt');
-    }
-    return parsed;
-  } catch (_) {
+    parsed = JSON.parse(result.stdout);
+  } catch (error) {
+    debugCause('provision transaction service returned non-JSON stdout', error);
     throw new Error('Provision transaction service returned an invalid response');
   }
+  if (!parsed || parsed.ok !== true) {
+    throw new Error('Provision transaction service returned a non-success receipt');
+  }
+  return parsed;
+}
+
+function buildHarnessReceipt(vaultRoot, overlay) {
+  if (!Array.isArray(overlay.harnesses) || overlay.harnesses.length === 0) return null;
+  const python = resolveStagePython(vaultRoot, 'DEX_HARNESS_PYTHON');
+  const repoRoot = path.resolve(__dirname, '..');
+  const separator = process.platform === 'win32' ? ';' : ':';
+  const result = childProcess.spawnSync(
+    python,
+    [
+      '-m',
+      'core.onboarding.harness_receipt',
+      '--selected-json',
+      JSON.stringify(overlay.harnesses),
+      '--detected-json',
+      JSON.stringify(overlay.harness_detected || []),
+      '--source',
+      overlay.harness_source || 'detected',
+    ],
+    {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PYTHONPATH: process.env.PYTHONPATH
+          ? `${repoRoot}${separator}${process.env.PYTHONPATH}`
+          : repoRoot,
+      },
+    },
+  );
+  if (result.error) {
+    throw new Error(`Harness receipt authority could not start: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    throw new Error(`Harness receipt authority refused provisioning: ${(result.stderr || result.stdout).trim()}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch (error) {
+    debugCause('harness receipt authority returned non-JSON stdout', error);
+    throw new Error('Harness receipt authority returned an invalid response');
+  }
+  if (!parsed || parsed.schema_version !== 1) {
+    throw new Error('Harness receipt authority returned an invalid response');
+  }
+  return `${JSON.stringify(parsed, null, 2)}\n`;
 }
 
 function pillarName(pillar) {
@@ -763,13 +936,56 @@ function pillarId(name) {
   return name.toLowerCase().replace(/ /g, '-').replace(/_/g, '-');
 }
 
+function canonicalPillar(pillar) {
+  const name = pillarName(pillar).trim();
+  if (!name) return null;
+  const fromObject = pillar && typeof pillar === 'object' ? pillar : {};
+  const existingId = typeof fromObject.id === 'string' ? fromObject.id.trim() : '';
+  const result = {
+    id: existingId || pillarId(name),
+    name,
+    description: pillarDescription(pillar),
+  };
+  if (fromObject.keywords !== undefined) {
+    result.keywords = structuredClone(fromObject.keywords);
+  }
+  return result;
+}
+
+function canonicalPillars(list) {
+  return (list || []).map(canonicalPillar).filter(Boolean);
+}
+
+function canonicalizeProfilePillars(profile) {
+  if (profile && Array.isArray(profile.pillars)) {
+    profile.pillars = canonicalPillars(profile.pillars);
+  }
+  return profile;
+}
+
 function tasksContent(pillars) {
-  let content = '# Tasks\n\n## Instructions\n- Tasks are organized by pillar and priority\n'
-    + '- Use task IDs (^task-YYYYMMDD-XXX) for cross-file sync\n'
-    + '- Priorities: P0 (urgent), P1 (important), P2 (normal), P3 (low)\n\n---\n\n';
-  for (const pillar of pillars || []) {
-    const name = pillarName(pillar);
-    if (name) content += `## ${name} #${name.toLowerCase().replace(/ /g, '-')}\n\n`;
+  // Mirrors the shipped seed 03-Tasks/Tasks.md: priority-sectioned so the
+  // Work MCP can derive priority from headings and file tasks by priority.
+  let content = '# Tasks\n\nYour task backlog organized by priority.\n\n'
+    + '## This Week\n\n<!-- Tasks promoted to this week\'s focus -->\n\n'
+    + '## P0 - Urgent (max 3)\n\n<!-- Critical items that must be done today/tomorrow -->\n\n'
+    + '## P1 - Important (max 5)\n\n<!-- Important items for this week -->\n\n'
+    + '## P2 - Normal (max 10)\n\n<!-- Standard priority items -->\n\n'
+    + '## P3 - Backlog\n\n<!-- Lower priority items, someday/maybe -->\n\n'
+    + '---\n\n## Task Format\n\n```\n'
+    + '- [ ] **Task title** ^task-YYYYMMDD-XXX\n'
+    + '\t- Context or notes\n'
+    + '\t- Pillar: Pillar Name | Priority: P2 | Due: 2026-01-31\n'
+    + '- [/] Started task\n'
+    + '- [b] Blocked task (note blocker)\n'
+    + '- [x] Completed task\n'
+    + '```\n\n## Pillars\n\n';
+  const names = (pillars || []).map(pillarName).filter(Boolean);
+  if (names.length) {
+    content += 'Tasks should align to your strategic pillars:\n\n';
+    for (const name of names) content += `- ${name}\n`;
+  } else {
+    content += 'Tasks should align to your strategic pillars (configured during `/setup`).\n';
   }
   return content;
 }
@@ -794,7 +1010,10 @@ function updateClaudeContent(content, profile) {
 
 function configuredMcp(vaultRoot) {
   const examplePath = path.join(vaultRoot, 'System', '.mcp.json.example');
-  let source = fs.readFileSync(examplePath, 'utf8').replaceAll('{{VAULT_PATH}}', vaultRoot);
+  let source = fs.readFileSync(examplePath, 'utf8').replaceAll(
+    '{{VAULT_PATH}}',
+    jsonEscapeVaultPath(vaultRoot),
+  );
   if (process.platform === 'win32') {
     source = source.replaceAll('.venv/bin/python', '.venv/Scripts/python.exe');
   }
@@ -897,9 +1116,7 @@ function routeAdoptionThroughLifecycleService(
   vaultRoot,
   { pinCompanies = true, previewOnly = false } = {},
 ) {
-  const python = process.env.DEX_LIFECYCLE_PYTHON
-    || process.env.DEX_PYTHON
-    || (process.platform === 'win32' ? 'python' : 'python3');
+  const python = resolveStagePython(vaultRoot, 'DEX_LIFECYCLE_PYTHON');
   const repoRoot = path.resolve(__dirname, '..');
   const separator = process.platform === 'win32' ? ';' : ':';
   const result = childProcess.spawnSync(
@@ -926,15 +1143,17 @@ function routeAdoptionThroughLifecycleService(
   if (result.status !== 0) {
     throw new Error(`Lifecycle service refused adoption: ${(result.stderr || result.stdout).trim()}`);
   }
+  let parsed;
   try {
-    const parsed = JSON.parse(result.stdout);
-    if (!parsed || parsed.ok !== true) {
-      throw new Error('Lifecycle service returned a non-success receipt');
-    }
-    return parsed;
-  } catch (_) {
+    parsed = JSON.parse(result.stdout);
+  } catch (error) {
+    debugCause('lifecycle service returned non-JSON stdout', error);
     throw new Error('Lifecycle service returned an invalid adoption receipt');
   }
+  if (!parsed || parsed.ok !== true) {
+    throw new Error('Lifecycle service returned a non-success receipt');
+  }
+  return parsed;
 }
 
 function mergeMcp(existing, generated) {
@@ -1031,9 +1250,11 @@ function buildMutationReceipt(reporter, options) {
     ...(provisionReceipt?.transaction_id ? [provisionReceipt.transaction_id] : []),
   ])];
   return {
-    executor: options.adopt || options.onboard
-      ? 'lifecycle-service+provision-contract'
-      : 'provision-contract-bootstrap',
+    executor: options.harnessOnly
+      ? 'harness-receipt-provision-contract'
+      : (options.adopt || options.onboard
+        ? 'lifecycle-service+provision-contract'
+        : 'provision-contract-bootstrap'),
     declared_paths: [...new Set([
       ...reporter.summary.created,
       ...reporter.summary.removed,
@@ -1073,6 +1294,29 @@ function provision(options) {
     return reporter.summary;
   }
 
+  if (options.harnessOnly) {
+    const incompatible = [
+      options.adopt && '--adopt',
+      options.onboard && '--onboard',
+      options.installConfigOnly && '--install-config-only',
+      options.lifecycleOnly && '--lifecycle-only',
+      options.sessionFile && '--session-file',
+    ].filter(Boolean);
+    if (incompatible.length > 0) {
+      reporter.error(`--harness-only cannot be combined with ${incompatible.join(', ')}`);
+      reporter.summary.mutation_receipt = buildMutationReceipt(reporter, options);
+      return reporter.summary;
+    }
+    try {
+      const marker = fs.lstatSync(path.join(vaultRoot, 'System', '.onboarding-complete'));
+      if (marker.isSymbolicLink() || !marker.isFile()) throw new Error('unsafe marker');
+    } catch (_) {
+      reporter.error('--harness-only requires a completed onboarding vault');
+      reporter.summary.mutation_receipt = buildMutationReceipt(reporter, options);
+      return reporter.summary;
+    }
+  }
+
   if (!options.dryRun) {
     try {
       reporter.summary.provision_recovery = routeProvisionTransaction(
@@ -1084,6 +1328,29 @@ function provision(options) {
       reporter.summary.mutation_receipt = buildMutationReceipt(reporter, options);
       return reporter.summary;
     }
+  }
+
+  if (options.harnessOnly) {
+    let transaction = null;
+    try {
+      const overlay = loadHarnessReceiptOverlay(options.profile);
+      const content = buildHarnessReceipt(vaultRoot, overlay);
+      if (content === null) throw new Error('Harness receipt authority returned no receipt');
+      transaction = options.dryRun ? null : new ProvisionTransaction(vaultRoot);
+      writeIfChanged(
+        path.join(vaultRoot, 'System', '.dex', 'harness-profile.json'),
+        content,
+        reporter,
+        options.dryRun,
+        transaction,
+      );
+      if (transaction) reporter.summary.provision_transaction = transaction.commit();
+    } catch (error) {
+      if (transaction) rollbackProvision(transaction, reporter, error);
+      else reporter.error(error.message);
+    }
+    reporter.summary.mutation_receipt = buildMutationReceipt(reporter, options);
+    return reporter.summary;
   }
 
   if (options.installConfigOnly) {
@@ -1177,14 +1444,17 @@ function provision(options) {
     }
     const overlay = loadProfileOverlay(options.profile);
     const templatePath = path.join(vaultRoot, 'System', 'user-profile-template.yaml');
-    const template = yaml.load(fs.readFileSync(templatePath, 'utf8')) || {};
+    const template = yamlLib().load(fs.readFileSync(templatePath, 'utf8')) || {};
     const freshProfile = buildFreshProfile(template, overlay);
     const profilePath = path.join(vaultRoot, 'System', 'user-profile.yaml');
+    const markerPath = path.join(vaultRoot, 'System', '.onboarding-complete');
+    const onboardingCompleted = fs.existsSync(markerPath);
     let profile = freshProfile;
+    let profileMode = 'create';
     provisionTransaction = options.dryRun ? null : new ProvisionTransaction(vaultRoot);
 
     if (fs.existsSync(profilePath)) {
-      profile = yaml.load(fs.readFileSync(profilePath, 'utf8')) || {};
+      profile = yamlLib().load(fs.readFileSync(profilePath, 'utf8')) || {};
       if (options.adopt) {
         profile.capabilities ||= {};
         for (const [room, enabled] of Object.entries(
@@ -1195,10 +1465,17 @@ function provision(options) {
         }
       }
       if (options.onboard) {
-        profile = freshProfile;
+        // Only a vault that completed onboarding gets the carry-forward merge;
+        // a crashed half-onboarding keeps the replace-from-answers behavior so
+        // a broken first run cannot fossilize junk into the profile.
+        profileMode = onboardingCompleted ? 'merge' : 'replace';
+        profile = onboardingCompleted
+          ? carryForwardProfile(profile, template, overlay)
+          : freshProfile;
+        canonicalizeProfilePillars(profile);
         writeIfChanged(
           profilePath,
-          yaml.dump(profile, { sortKeys: false, lineWidth: -1 }),
+          yamlLib().dump(profile, { sortKeys: false, lineWidth: -1 }),
           reporter,
           options.dryRun,
           provisionTransaction,
@@ -1223,7 +1500,7 @@ function provision(options) {
         if (deepFillMissing(profile, gapDefaults)) {
           writeIfChanged(
             profilePath,
-            yaml.dump(profile, { sortKeys: false, lineWidth: -1 }),
+            yamlLib().dump(profile, { sortKeys: false, lineWidth: -1 }),
             reporter,
             options.dryRun,
             provisionTransaction,
@@ -1231,13 +1508,23 @@ function provision(options) {
         } else reporter.skipped(profilePath);
       } else reporter.skipped(profilePath);
     } else {
+      canonicalizeProfilePillars(freshProfile);
       writeIfMissing(
         profilePath,
-        yaml.dump(freshProfile, { sortKeys: false, lineWidth: -1 }),
+        yamlLib().dump(freshProfile, { sortKeys: false, lineWidth: -1 }),
         reporter,
         options.dryRun,
         provisionTransaction,
       );
+    }
+    if (Array.isArray(profile.pillars)) {
+      profile.pillars = canonicalPillars(profile.pillars);
+    }
+    if (options.onboard) {
+      reporter.summary.profile_plan = {
+        mode: profileMode,
+        profile: structuredClone(profile),
+      };
     }
 
     reconcileCapabilities(
@@ -1267,12 +1554,41 @@ function provision(options) {
     );
 
     const pillarsPath = path.join(vaultRoot, 'System', 'pillars.yaml');
-    const pillars = (profile.pillars || []).map(pillar => {
-      const name = pillarName(pillar);
-      return { id: pillarId(name), name, description: pillarDescription(pillar) };
-    }).filter(pillar => pillar.name);
-    const pillarsContent = yaml.dump({ pillars }, { sortKeys: false, lineWidth: -1 });
+    const pillars = canonicalPillars(profile.pillars);
+    const pillarsDocument = { pillars };
+    if (options.onboard && onboardingCompleted && fs.existsSync(pillarsPath)) {
+      // A kept pillar keeps its curated metadata; a rewrite that dropped
+      // keywords would kill pillar inference until they were hand-restored.
+      let existingPillarsDocument = {};
+      try {
+        const parsed = yamlLib().load(fs.readFileSync(pillarsPath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          existingPillarsDocument = parsed;
+        }
+      } catch (_) { /* unreadable file contributes nothing */ }
+      const priorByName = new Map();
+      for (const prior of Array.isArray(existingPillarsDocument.pillars)
+        ? existingPillarsDocument.pillars
+        : []) {
+        if (prior && typeof prior === 'object' && prior.name) {
+          priorByName.set(String(prior.name).toLowerCase(), prior);
+        }
+      }
+      for (const pillar of pillars) {
+        const prior = priorByName.get(pillar.name.toLowerCase());
+        if (!prior) continue;
+        if (prior.keywords !== undefined) pillar.keywords = structuredClone(prior.keywords);
+        if (!pillar.description && typeof prior.description === 'string' && prior.description) {
+          pillar.description = prior.description;
+        }
+      }
+      if (existingPillarsDocument.priority_limits !== undefined) {
+        pillarsDocument.priority_limits = structuredClone(existingPillarsDocument.priority_limits);
+      }
+    }
+    const pillarsContent = yamlLib().dump(pillarsDocument, { sortKeys: false, lineWidth: -1 });
     if (options.onboard) {
+      reporter.summary.pillars_plan = structuredClone(pillarsDocument);
       writeIfChanged(
         pillarsPath,
         pillarsContent,
@@ -1325,31 +1641,79 @@ function provision(options) {
       provisionTransaction,
     );
 
-    const markerPath = path.join(vaultRoot, 'System', '.onboarding-complete');
+    const harnessReceiptContent = options.onboard ? buildHarnessReceipt(vaultRoot, overlay) : null;
+    if (harnessReceiptContent !== null) {
+      writeIfChanged(
+        path.join(vaultRoot, 'System', '.dex', 'harness-profile.json'),
+        harnessReceiptContent,
+        reporter,
+        options.dryRun,
+        provisionTransaction,
+      );
+    }
     const packagePath = path.join(vaultRoot, 'package.json');
     let version = null;
     try { version = JSON.parse(fs.readFileSync(packagePath, 'utf8')).version || null; } catch (_) { /* optional */ }
-    writeIfMissing(
-      markerPath,
-      `${JSON.stringify({
-        completed: true,
-        completed_at: new Date().toISOString(),
-        provisioned_by: 'core/provision.cjs',
-        adopted: options.adopt === true,
+    if (options.onboard && onboardingCompleted) {
+      // Re-finalizing over a completed vault refreshes the marker's identity
+      // fields while retaining the original completed_at, so vault age stays
+      // anchored to the first onboarding. Skipped when nothing changed, so
+      // repeated finalization converges.
+      let existingMarker = {};
+      try {
+        const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          existingMarker = parsed;
+        }
+      } catch (_) { /* rebuilt from current answers below */ }
+      const identity = {
+        user_name: profile.name || '',
+        role: profile.role || '',
+        email_domain: profile.email_domain || '',
+        has_pillars: pillars.length > 0,
         version,
-        ...(options.onboard ? {
-          user_name: profile.name || '',
-          role: profile.role || '',
-          email_domain: profile.email_domain || '',
-          has_pillars: pillars.length > 0,
-          phase2_completed: false,
-          pre_analysis_deferred: true,
-        } : {}),
-      }, null, 2)}\n`,
-      reporter,
-      options.dryRun,
-      provisionTransaction,
-    );
+      };
+      const identityChanged = Object.entries(identity)
+        .some(([key, value]) => existingMarker[key] !== value);
+      if (identityChanged) {
+        writeIfChanged(
+          markerPath,
+          `${JSON.stringify({
+            ...existingMarker,
+            completed: true,
+            completed_at: existingMarker.completed_at || new Date().toISOString(),
+            provisioned_by: 'core/provision.cjs',
+            ...identity,
+            last_reconfigured_at: new Date().toISOString(),
+          }, null, 2)}\n`,
+          reporter,
+          options.dryRun,
+          provisionTransaction,
+        );
+      } else reporter.skipped(markerPath);
+    } else {
+      writeIfMissing(
+        markerPath,
+        `${JSON.stringify({
+          completed: true,
+          completed_at: new Date().toISOString(),
+          provisioned_by: 'core/provision.cjs',
+          adopted: options.adopt === true,
+          version,
+          ...(options.onboard ? {
+            user_name: profile.name || '',
+            role: profile.role || '',
+            email_domain: profile.email_domain || '',
+            has_pillars: pillars.length > 0,
+            phase2_completed: false,
+            pre_analysis_deferred: true,
+          } : {}),
+        }, null, 2)}\n`,
+        reporter,
+        options.dryRun,
+        provisionTransaction,
+      );
+    }
 
     if (options.sessionFile) {
       const sessionPath = path.resolve(options.sessionFile);
@@ -1408,7 +1772,7 @@ function printSummary(summary, asJson) {
 }
 
 function usage() {
-  return 'Usage: node core/provision.cjs --path <vault> [--profile <file.json>] [--adopt|--onboard] [--session-file <path>] [--install-config-only] [--lifecycle-only] [--enable-qmd] [--dry-run] [--json]\n';
+  return 'Usage: node core/provision.cjs --path <vault> [--profile <file.json>] [--adopt|--onboard|--harness-only] [--session-file <path>] [--install-config-only] [--lifecycle-only] [--enable-qmd] [--dry-run] [--json]\n';
 }
 
 if (require.main === module) {
@@ -1429,11 +1793,15 @@ if (require.main === module) {
 
 module.exports = {
   contract,
+  configuredMcp,
   deepFillMissing,
+  jsonEscapeVaultPath,
   parseArgs,
   pathExports,
   provisionMutationTargets,
   provision,
+  resolveStagePython,
+  vaultPython,
   routeAdoptionThroughLifecycleService,
   routeCapabilityAuthority,
   reconcileCapabilities,

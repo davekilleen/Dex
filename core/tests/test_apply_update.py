@@ -18,6 +18,11 @@ from core import portable_contract
 from core.lifecycle import service
 from core.lifecycle.bridge import ACTIVATION_RELATIVE, activate_vault
 from core.lifecycle.catalog import canonical_catalog_bytes, load_catalog
+from core.lifecycle.engine import (
+    DELIVERED_RELEASE_ITEM_ID,
+    load_adoption_receipt,
+    rewind_acknowledgement_token,
+)
 from core.lifecycle.inventory import build_inventory
 from core.tests.lifecycle_test_helpers import (
     canonical_json_bytes,
@@ -48,6 +53,18 @@ def _write(root: Path, relative: str, content: bytes, mode: int = 0o644) -> None
     target.chmod(mode)
 
 
+def _is_release_tree_path(release: Path, candidate: Path) -> bool:
+    relative = candidate.relative_to(release)
+    if ".git" in relative.parts:
+        return False
+    # macOS runners can drop Finder sidecar files into a tmp release tree.
+    # Those must not enter the installed-files manifest: git often ignores
+    # them (global excludes), and the verifier requires an exact tree match.
+    if candidate.name == ".DS_Store" or candidate.name.startswith("._"):
+        return False
+    return candidate.is_file()
+
+
 def _refresh_manifest(release: Path) -> None:
     manifest = release / "System/.installed-files.manifest"
     manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -55,7 +72,7 @@ def _refresh_manifest(release: Path) -> None:
     paths = sorted(
         candidate.relative_to(release).as_posix()
         for candidate in release.rglob("*")
-        if candidate.is_file() and ".git" not in candidate.relative_to(release).parts
+        if _is_release_tree_path(release, candidate)
     )
     manifest.write_text("".join(f"{relative}\n" for relative in paths), encoding="utf-8")
 
@@ -63,7 +80,13 @@ def _refresh_manifest(release: Path) -> None:
 def _commit_release(release: Path, version: str) -> tuple[str, str, str, str]:
     package = release / "package.json"
     package.write_text(json.dumps({"name": "dex-test", "version": version}) + "\n")
-    _refresh_manifest(release)
+    _git(release, "add", "-A")
+    tracked = {path for path in _git(release, "ls-files").splitlines() if path}
+    manifest_relative = "System/.installed-files.manifest"
+    tracked.add(manifest_relative)
+    manifest = release / manifest_relative
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("".join(f"{path}\n" for path in sorted(tracked)), encoding="utf-8")
     _git(release, "add", "-A")
     _git(release, "commit", "--quiet", "-m", f"release {version}")
     commit = _git(release, "rev-parse", "HEAD")
@@ -364,6 +387,93 @@ def test_delivery_previews_and_applies_only_the_exact_pinned_release(
     assert executed["receipt"]["transaction_id"]
     assert _git(brain, "rev-parse", "refs/dex/installed") == target_commit
     assert (vault / "README.md").read_bytes() == b"new brain\n"
+
+
+def test_delivered_release_records_a_rewindable_receipt_and_rollback_restores_it(
+    split_release_fixture: dict[str, object],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A version update must leave a receipt /dex-rollback can actually rewind.
+
+    Issue #585: execute_approved_delivered_release used to return only a
+    transaction receipt, so read_lifecycle_state had nothing for the release
+    and rewind_adoption_by_receipt could not undo it.
+    """
+    vault = split_release_fixture["vault"]
+    brain = split_release_fixture["brain"]
+    old_tag, _old_tag_object, old_commit, _old_tree = split_release_fixture["old"]
+    del old_tag
+
+    _equip_with_lifecycle_state(vault, "1.63.0")
+    user_tasks = (vault / "03-Tasks/Tasks.md").read_bytes()
+    user_project = (vault / "04-Projects/private.md").read_bytes()
+    old_readme = (vault / "README.md").read_bytes()
+    old_obsolete = (vault / "core/obsolete.py").read_bytes()
+    assert old_obsolete
+
+    delivered, previewed = _deliver_and_preview_equipped_release(
+        split_release_fixture, tmp_path
+    )
+    _target_tag, _target_tag_object, target_commit, _target_tree = split_release_fixture[
+        "target"
+    ]
+
+    def direct_apply_must_not_run(*_args, **_kwargs):
+        raise AssertionError("delivery execution bypassed core.lifecycle.service")
+
+    monkeypatch.setattr(apply_update, "apply_verified_release", direct_apply_must_not_run)
+    executed = service.execute_approved_delivered_release(
+        vault,
+        previewed["preview"],
+        previewed["approval_token"],
+    )
+
+    assert executed["release"] == delivered["release"]
+    assert _git(brain, "rev-parse", "refs/dex/installed") == target_commit
+    assert (vault / "README.md").read_bytes() == b"new brain\n"
+    assert not (vault / "core/obsolete.py").exists()
+    assert (vault / "03-Tasks/Tasks.md").read_bytes() == user_tasks
+    assert (vault / "04-Projects/private.md").read_bytes() == user_project
+
+    state = service.read_lifecycle_state(vault)
+    adopted = state["ledger_state"]["adopted"]
+    assert isinstance(adopted, dict)
+    assert DELIVERED_RELEASE_ITEM_ID in adopted
+    entry = adopted[DELIVERED_RELEASE_ITEM_ID]
+    assert entry["tx_id"] == executed["receipt"]["transaction_id"]
+    assert entry["version"] == delivered["release"]["version"]
+    assert entry["receipt_path"] == (
+        f"System/.dex/adoptions/{entry['tx_id']}.receipt.json"
+    )
+
+    receipt = load_adoption_receipt(vault, str(entry["tx_id"]))
+    assert receipt.items_adopted == (DELIVERED_RELEASE_ITEM_ID,)
+    assert receipt.snapshot_ref == f"System/.dex/tx/{entry['tx_id']}/snapshot"
+    assert (vault / receipt.snapshot_ref).is_dir()
+
+    rewound = service.rewind_adoption_by_receipt(
+        vault,
+        receipt,
+        rewind_acknowledgement_token(receipt),
+    )
+    rewind_receipt = rewound["rewind_receipt"]
+    assert rewind_receipt["adoption_transaction_id"] == entry["tx_id"]
+
+    assert (vault / "README.md").read_bytes() == old_readme
+    assert (vault / "core/obsolete.py").read_bytes() == old_obsolete
+    assert (vault / "03-Tasks/Tasks.md").read_bytes() == user_tasks
+    assert (vault / "04-Projects/private.md").read_bytes() == user_project
+    assert _git(brain, "rev-parse", "refs/dex/installed") == old_commit
+    assert json.loads((vault / "System/.dex/topology.json").read_text())[
+        "installedRelease"
+    ] == old_commit
+    assert json.loads((vault / ".dex/brain.git/dex-brain-v2").read_text())[
+        "installed"
+    ] == old_commit
+
+    after = service.read_lifecycle_state(vault)
+    assert DELIVERED_RELEASE_ITEM_ID not in after["ledger_state"]["adopted"]
 
 
 def test_default_delivery_budget_remains_ten_seconds_and_evidence_failure_is_not_retried(
@@ -1219,6 +1329,39 @@ def test_update_plan_compares_current_claude_against_composed_bytes(
     assert "CLAUDE.md" in plan.untouched
 
 
+def test_obsidian_app_json_update_plans_a_timestamped_backup(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    live = b'{"spellcheck": false, "userFlag": true}\n'
+    shipped = b'{"spellcheck": true, "alwaysUpdateLinks": true}\n'
+    _write(vault, ".obsidian/app.json", live)
+    _retarget_release(split_release_fixture, ".obsidian/app.json", shipped)
+
+    plan = apply_update.build_update_plan(vault, _verified(split_release_fixture))
+    relatives = [entry.relative for entry in plan.entries]
+    backups = [
+        entry
+        for entry in plan.entries
+        if entry.relative.startswith(".obsidian/app.json.bak-")
+    ]
+
+    assert ".obsidian/app.json" in relatives
+    assert len(backups) == 1
+    assert backups[0].expected_absent is True
+    assert backups[0].content == live
+    merged = json.loads(
+        next(
+            entry.content
+            for entry in plan.entries
+            if entry.relative == ".obsidian/app.json"
+        )
+    )
+    assert merged["userFlag"] is True
+    assert merged["spellcheck"] is False
+    assert merged["alwaysUpdateLinks"] is True
+
+
 @pytest.mark.parametrize("empty_custom_file", [False, True])
 def test_absent_or_empty_custom_instructions_use_release_template_as_is(
     split_release_fixture: dict[str, object],
@@ -1329,6 +1472,275 @@ process.stdout.write(Buffer.from(migrator.regenerateClaude(template, custom), 'u
     ).stdout
 
     assert apply_update._regenerate_claude(template, custom) == expected
+
+
+_PROFILE_TEMPLATE = (
+    b"# Dex\n\n"
+    b"## User Profile\n\n"
+    b"<!-- Updated during onboarding -->\n"
+    b"**Name:** Not yet configured\n"
+    b"**Role:** Not yet configured\n"
+    b"**Company Size:** Not yet configured\n"
+    b"**Working Style:** Not yet configured\n"
+    b"**Pillars:**\n"
+    b"- Not yet configured\n\n"
+    b"---\n\n"
+    b"## USER_EXTENSIONS_START\n"
+    b"## USER_EXTENSIONS_END\n\n"
+    b"After.\n"
+)
+_POPULATED_PROFILE = (
+    "name: Maya Chen\n"
+    "role: Head of Product\n"
+    "company_size: scaling (100-1000)\n"
+    "working_style: Plain words. Skip the pep talk.\n"
+    "communication:\n"
+    "  formality: professional_casual\n"
+    "pillars:\n"
+    "  - name: Revenue\n"
+    "  - name: Product\n"
+)
+_TEMPLATE_DEFAULT_PROFILE = (
+    "name: \"\"\n"
+    "role: \"\"\n"
+    "company_size: \"\"\n"
+    "working_style: \"\"\n"
+    "communication:\n"
+    "  formality: professional_casual\n"
+    "pillars: []\n"
+)
+
+
+def _write_profile(vault: Path, content: str) -> None:
+    _write(vault, "System/user-profile.yaml", content.encode("utf-8"))
+
+
+def test_compose_claude_rewrites_user_profile_on_the_shipped_template(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _write_profile(vault, _POPULATED_PROFILE)
+
+    composed = apply_update._compose_claude(
+        (REPO_ROOT / "CLAUDE.md").read_bytes(),
+        vault,
+    ).decode("utf-8")
+
+    assert "**Name:** Maya Chen" in composed
+    assert "**Name:** Not yet configured" not in composed
+    assert "## USER_EXTENSIONS_START" in composed
+
+
+def test_compose_claude_rewrites_user_profile_from_populated_yaml(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _write_profile(vault, _POPULATED_PROFILE)
+
+    composed = apply_update._compose_claude(_PROFILE_TEMPLATE, vault).decode("utf-8")
+
+    assert "**Name:** Maya Chen" in composed
+    assert "**Role:** Head of Product" in composed
+    assert "**Company Size:** scaling (100-1000)" in composed
+    assert "**Working Style:** Plain words. Skip the pep talk." in composed
+    assert "- Revenue\n- Product\n" in composed
+    assert "Not yet configured" not in composed
+    assert "## USER_EXTENSIONS_START" in composed
+    assert "After." in composed
+
+
+@pytest.mark.parametrize(
+    "profile_bytes",
+    [
+        None,
+        b"",
+        _TEMPLATE_DEFAULT_PROFILE.encode("utf-8"),
+        b"updates:\n  channel: stable\n",
+    ],
+    ids=["missing", "empty-file", "template-defaults", "channel-only"],
+)
+def test_compose_claude_keeps_placeholders_when_profile_is_unconfigured(
+    tmp_path: Path,
+    profile_bytes: bytes | None,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    if profile_bytes is not None:
+        _write(vault, "System/user-profile.yaml", profile_bytes)
+
+    composed = apply_update._compose_claude(_PROFILE_TEMPLATE, vault)
+
+    assert composed == _PROFILE_TEMPLATE
+
+
+def test_compose_claude_splices_custom_block_and_populated_profile(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _write_profile(vault, _POPULATED_PROFILE)
+    _write(vault, "CLAUDE-custom.md", b"Always explain decisions plainly.\n")
+
+    composed = apply_update._compose_claude(_PROFILE_TEMPLATE, vault).decode("utf-8")
+
+    assert "**Name:** Maya Chen" in composed
+    assert "Always explain decisions plainly." in composed
+    assert "USER_EXTENSIONS_START" not in composed
+    assert composed.endswith("After.\n")
+
+
+def test_compose_claude_does_not_rewrite_user_profile_heading_inside_custom_block(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _write_profile(vault, _POPULATED_PROFILE)
+    _write(
+        vault,
+        "CLAUDE-custom.md",
+        b"## User Profile\n\nThis is mine. Leave it.\n",
+    )
+
+    composed = apply_update._compose_claude(_PROFILE_TEMPLATE, vault).decode("utf-8")
+
+    assert composed.count("## User Profile") == 2
+    assert "**Name:** Maya Chen" in composed
+    assert "This is mine. Leave it." in composed
+
+
+@pytest.mark.parametrize(
+    ("setup", "message"),
+    [
+        ("directory", "System/user-profile.yaml is not a regular file"),
+        ("symlink", "System/user-profile.yaml is not a regular file"),
+        ("invalid-yaml", "System/user-profile.yaml is not valid YAML"),
+    ],
+)
+def test_compose_claude_refuses_an_unreadable_user_profile(
+    tmp_path: Path,
+    setup: str,
+    message: str,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    profile = vault / "System/user-profile.yaml"
+    profile.parent.mkdir()
+    if setup == "directory":
+        profile.mkdir()
+    elif setup == "symlink":
+        target = vault / "System/profile-target.yaml"
+        target.write_bytes(b"name: must-not-follow\n")
+        profile.symlink_to(target)
+    else:
+        profile.write_bytes(b"name: [unterminated\n")
+
+    with pytest.raises(apply_update.CompositionError, match=message):
+        apply_update._compose_claude(_PROFILE_TEMPLATE, vault)
+
+
+def test_compose_claude_uses_formality_when_working_style_is_blank(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _write_profile(
+        vault,
+        "name: Maya Chen\n"
+        "working_style: \"\"\n"
+        "communication:\n"
+        "  formality: casual\n",
+    )
+
+    composed = apply_update._compose_claude(_PROFILE_TEMPLATE, vault).decode("utf-8")
+
+    assert "**Name:** Maya Chen" in composed
+    assert "**Working Style:** casual" in composed
+
+
+def test_apply_update_keeps_populated_user_profile_when_release_template_resets_it(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    _write_profile(vault, _POPULATED_PROFILE)
+    _write(vault, "CLAUDE-custom.md", b"<!-- Add your personal customizations here. -->\n")
+    _retarget_release(split_release_fixture, "CLAUDE.md", _PROFILE_TEMPLATE)
+    current = (
+        b"# Old instructions\n\n"
+        b"## User Profile\n\n"
+        b"**Name:** Maya Chen\n"
+        b"**Role:** Head of Product\n\n"
+        b"---\n"
+    )
+    _write(vault, "CLAUDE.md", current)
+
+    result = apply_update.apply_verified_release(vault, _verified(split_release_fixture))
+
+    composed = (vault / "CLAUDE.md").read_text(encoding="utf-8")
+    assert result["committed"] is True
+    assert "**Name:** Maya Chen" in composed
+    assert "**Role:** Head of Product" in composed
+    assert "Not yet configured" not in composed
+    assert "<!-- Add your personal customizations here. -->" in composed
+    assert "CLAUDE.md" in result["regenerated"]
+
+
+def test_apply_update_keeps_placeholders_for_unconfigured_profile(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    _write_profile(vault, _TEMPLATE_DEFAULT_PROFILE)
+    _retarget_release(split_release_fixture, "CLAUDE.md", _PROFILE_TEMPLATE)
+
+    result = apply_update.apply_verified_release(vault, _verified(split_release_fixture))
+
+    assert result["committed"] is True
+    assert (vault / "CLAUDE.md").read_bytes() == apply_update._compose_claude(
+        _PROFILE_TEMPLATE, vault
+    )
+    assert b"**Name:** Not yet configured" in (vault / "CLAUDE.md").read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("unsafe_profile", "reason"),
+    [
+        ("directory", "System/user-profile.yaml is not a regular file"),
+        ("symlink", "System/user-profile.yaml is not a regular file"),
+        ("invalid-yaml", "System/user-profile.yaml is not valid YAML"),
+    ],
+)
+def test_unsafe_user_profile_keeps_current_claude_file(
+    split_release_fixture: dict[str, object],
+    unsafe_profile: str,
+    reason: str,
+) -> None:
+    vault = split_release_fixture["vault"]
+    current = (
+        b"# Current instructions\n\n"
+        b"## User Profile\n\n"
+        b"**Name:** Maya Chen\n\n"
+        b"---\n"
+    )
+    _write(vault, "CLAUDE.md", current)
+    _retarget_release(split_release_fixture, "CLAUDE.md", _PROFILE_TEMPLATE)
+    # Channel proof reads the same settings file, so verify while it is still
+    # a regular YAML object, then break it before composition runs.
+    release = _verified(split_release_fixture)
+    profile = vault / "System/user-profile.yaml"
+    profile.unlink(missing_ok=True)
+    if unsafe_profile == "directory":
+        profile.mkdir()
+    elif unsafe_profile == "symlink":
+        _write(vault, "System/profile-target.yaml", b"name: must-not-follow\n")
+        profile.symlink_to(vault / "System/profile-target.yaml")
+    else:
+        _write(vault, "System/user-profile.yaml", b"name: [unterminated\n")
+
+    result = apply_update.apply_verified_release(vault, release)
+
+    assert (vault / "CLAUDE.md").read_bytes() == current
+    assert result["kept_reasons"]["CLAUDE.md"] == reason
 
 
 def test_apply_update_verification_failure_restores_every_release_file(
@@ -1646,6 +2058,12 @@ def test_composed_gitignore_appends_contract_derived_vault_section() -> None:
     assert "\n!/core/mcp-premium/\n" in section
     assert "\n/.claude/*\n" in section
     assert "\n!/.claude/skills-custom/\n" in section
+    assert "\n!/.claude/skills/\n" in section
+    assert "\n/.claude/skills/*\n" in section
+    assert "\n!/.claude/skills/*-custom/\n" in section
+    assert "\n!/.agents/skills/\n" in section
+    assert "\n/.agents/skills/*\n" in section
+    assert "\n!/.agents/skills/*-custom/\n" in section
     # a plain dir ignore for core/.claude would make the negations dead rules
     assert "\n/core/\n" not in section
     assert "\n/.claude/\n" not in section
@@ -1693,20 +2111,25 @@ def test_applied_shipped_gitignore_saves_user_files_and_excludes_product_files(
     product_files = set(portable_contract.brain_paths_inside_vault_regions())
     assert product_files
     product_files.add("README.md")
-    customization = ".claude/skills-custom/mine/SKILL.md"
+    customizations = {
+        ".claude/skills-custom/mine/SKILL.md",
+        ".claude/skills/mine-custom/SKILL.md",
+        ".agents/skills/mine-custom/SKILL.md",
+    }
     secret = ".env"
     for relative in product_files:
         _write(vault, relative, b"release-owned\n")
-    _write(vault, customization, b"user customization\n")
+    for customization in customizations:
+        _write(vault, customization, b"user customization\n")
     _write(vault, secret, b"API_KEY=never-stage\n")
 
     _git(vault, "add", "-A", "--", *portable_contract.VAULT_REGIONS)
-    _git(vault, "add", "-A", "--", customization)
+    _git(vault, "add", "-A", "--", *sorted(customizations))
     _git(vault, "commit", "--quiet", "-m", "save user work")
     committed = set(_git(vault, "show", "--format=", "--name-only", "HEAD").splitlines())
 
     assert user_files <= committed
-    assert customization in committed
+    assert customizations <= committed
     assert product_files.isdisjoint(committed)
     assert secret not in committed
 
@@ -1804,23 +2227,207 @@ def test_composed_gitignore_refuses_non_utf8_release_bytes() -> None:
         apply_update._compose_gitignore(b"\xff\xfe", Path("/unused"))
 
 
-def test_vault_section_assumes_direct_child_exceptions_only() -> None:
-    """Guard the contract shape the generator relies on.
+_NO_PYYAML_COMPOSE_GITIGNORE_PROGRAM = r"""
+import sys
+from pathlib import Path
 
-    Every vault-owned path nested under a top-level brain directory must be a
-    direct child: gitignore cannot re-include a file whose parent directory is
-    excluded, so a deeper nesting would need recursive /*-negation chains the
-    generator deliberately does not emit. If this fails, extend
-    _vault_mode_gitignore_section before changing the contract.
+class _BlockYaml:
+    def find_spec(self, name, path=None, target=None):
+        if name == "yaml" or name.startswith("yaml."):
+            raise ImportError("No module named 'yaml' (blocked to reproduce bare python3)")
+        return None
+
+sys.meta_path.insert(0, _BlockYaml())
+
+try:
+    import yaml  # noqa: F401
+except ImportError:
+    pass
+else:
+    raise SystemExit("yaml was importable; the no-pyyaml precondition is not met")
+
+from core.update.apply_update import _compose_gitignore
+
+composed = _compose_gitignore(b"# rules\n", Path("/unused"))
+if not composed.startswith(b"# rules\n"):
+    raise SystemExit("compose-gitignore returned unexpected bytes")
+print("ok")
+"""
+
+
+def test_compose_gitignore_import_does_not_require_pyyaml() -> None:
+    """Mac release builds compose .gitignore with a python3 that has no PyYAML.
+
+    User Profile composition needs yaml. Gitignore composition does not, and
+    scripts/compose-vault-gitignore.py imports _compose_gitignore from this
+    module. A top-level yaml import breaks that job.
     """
-    tops = {
-        rule.path
-        for rule in portable_contract.RULES
-        if rule.ownership == "brain" and "/" not in rule.path
-    }
-    for rule in portable_contract.RULES:
-        if rule.ownership != "vault" or "/" not in rule.path:
-            continue
-        root = rule.path.split("/", 1)[0]
-        if root in tops:
-            assert rule.path.count("/") == 1, rule.path
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(REPO_ROOT), env.get("PYTHONPATH", "")])
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", _NO_PYYAML_COMPOSE_GITIGNORE_PROGRAM],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_vault_section_supports_nested_custom_skill_namespaces() -> None:
+    """Each nested exception re-includes its parent before its own pattern."""
+
+    section = apply_update._vault_mode_gitignore_section()
+
+    for harness in (".claude", ".agents"):
+        parent = f"!/{harness}/skills/"
+        child_ignore = f"/{harness}/skills/*"
+        custom = f"!/{harness}/skills/*-custom/"
+        assert parent in section
+        assert child_ignore in section
+        assert custom in section
+        assert section.index(parent) < section.index(child_ignore) < section.index(custom)
+
+
+def test_update_keeps_claude_when_the_live_file_carries_direct_edits(
+    split_release_fixture: dict[str, object],
+) -> None:
+    """Lines typed straight into CLAUDE.md are never composed away.
+
+    The reporter's shape: no custom file worth speaking of, a live CLAUDE.md
+    edited by hand. The update must complete, keep the file exactly as it
+    was, and say which lines are at stake and how to rescue them.
+    """
+    vault = split_release_fixture["vault"]
+    current = (vault / "CLAUDE.md").read_bytes() + (
+        b"\nAlways loop in the platform team before schema work.\n"
+    )
+    _write(vault, "CLAUDE.md", current)
+
+    result = apply_update.apply_verified_release(vault, _verified(split_release_fixture))
+
+    assert result["committed"] is True
+    assert (vault / "CLAUDE.md").read_bytes() == current
+    assert "CLAUDE.md" in result["kept"]
+    reason = result["kept_reasons"]["CLAUDE.md"]
+    assert "1 line" in reason
+    assert "Always loop in the platform team before schema work." in reason
+    assert "carry each line into CLAUDE-custom.md (your protected block)" in reason
+    assert "replace any older version of the same instruction" in reason
+    assert "restate an edit made inside Dex's own standard wording" in reason
+    assert "Dex can do this for you" in reason
+
+
+def test_update_still_recomposes_a_stale_claude_the_baseline_explains(
+    split_release_fixture: dict[str, object],
+) -> None:
+    """The guard must not jam ordinary updates: the fixture's live CLAUDE.md is
+    the previous release's composition (explained via refs/dex/installed, the
+    activation record being absent here), so the rewrite proceeds."""
+    vault = split_release_fixture["vault"]
+    _write(vault, "CLAUDE-custom.md", b"Keep this personal line.\n")
+
+    result = apply_update.apply_verified_release(vault, _verified(split_release_fixture))
+
+    assert result["committed"] is True
+    assert "CLAUDE.md" not in result["kept"]
+    composed = (vault / "CLAUDE.md").read_bytes()
+    assert b"# New instructions" in composed
+    assert b"Keep this personal line." in composed
+
+
+def test_compose_claude_passes_when_live_file_matches_composition(
+    split_release_fixture: dict[str, object],
+) -> None:
+    """Byte-identical live file: no refusal and no baseline lookup needed."""
+    vault = split_release_fixture["vault"]
+    release = _verified(split_release_fixture)
+    release_entry = next(entry for entry in release.entries if entry.path == "CLAUDE.md")
+    release_blob = apply_update._blob(vault, release.brain_git, release_entry.object_id)
+    expected = apply_update._compose_claude(release_blob, vault, check_live=False)
+    _write(vault, "CLAUDE.md", expected)
+
+    assert apply_update._compose_claude(release_blob, vault) == expected
+
+
+def test_compose_claude_fills_pillars_from_pillars_yaml(tmp_path: Path) -> None:
+    """Configured pillars live in System/pillars.yaml; the overlay must read them."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _write(
+        vault,
+        "System/user-profile.yaml",
+        b"name: Maya Chen\nrole: Head of Product\n",
+    )
+    _write(
+        vault,
+        "System/pillars.yaml",
+        b"pillars:\n"
+        b"  - id: revenue\n    name: Revenue\n    description: ''\n"
+        b"  - id: product\n    name: Product Craft\n    description: ''\n",
+    )
+
+    composed = apply_update._compose_claude(_PROFILE_TEMPLATE, vault).decode("utf-8")
+
+    assert "**Name:** Maya Chen" in composed
+    assert "- Revenue\n- Product Craft\n" in composed
+    assert "- Not yet configured" not in composed
+
+
+def test_compose_claude_prefers_user_profile_pillars_over_pillars_yaml(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _write_profile(vault, _POPULATED_PROFILE)
+    _write(
+        vault,
+        "System/pillars.yaml",
+        b"pillars:\n  - id: stale\n    name: Stale Pillar\n    description: ''\n",
+    )
+
+    composed = apply_update._compose_claude(_PROFILE_TEMPLATE, vault).decode("utf-8")
+
+    assert "- Revenue\n- Product\n" in composed
+    assert "Stale Pillar" not in composed
+
+
+def test_compose_claude_fills_pillars_when_user_profile_is_absent(
+    tmp_path: Path,
+) -> None:
+    """pillars.yaml alone still fills the Pillars list; identity stays placeholder."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _write(
+        vault,
+        "System/pillars.yaml",
+        b"pillars:\n  - id: revenue\n    name: Revenue\n    description: ''\n",
+    )
+
+    composed = apply_update._compose_claude(_PROFILE_TEMPLATE, vault).decode("utf-8")
+
+    assert "**Name:** Not yet configured" in composed
+    assert "- Revenue\n" in composed
+
+
+def test_compose_claude_keeps_placeholders_when_pillars_yaml_is_empty(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _write(vault, "System/pillars.yaml", b"pillars: []\n")
+
+    assert apply_update._compose_claude(_PROFILE_TEMPLATE, vault) == _PROFILE_TEMPLATE
+
+
+def test_compose_claude_refuses_a_malformed_pillars_yaml(tmp_path: Path) -> None:
+    """A present but unprovable pillars.yaml fails closed like user-profile.yaml."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _write(vault, "System/pillars.yaml", b"pillars: [broken\n")
+
+    with pytest.raises(apply_update.CompositionError):
+        apply_update._compose_claude(_PROFILE_TEMPLATE, vault)

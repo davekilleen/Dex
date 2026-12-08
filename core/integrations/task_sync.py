@@ -12,6 +12,7 @@ import tempfile
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from core.mcp import work_server
 from core.paths import (
@@ -26,10 +27,20 @@ from core.utils.strict_yaml import load_yaml_path
 ADAPTERS_DIR = VAULT_ROOT / ".claude" / "hooks" / "adapters"
 _SERVICE_PATTERN = re.compile(r"^[a-z][a-z0-9_-]*$")
 _TASK_ID_PATTERN = re.compile(r"^task-(\d{8})-\d{3,}$")
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:/")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _json_default(value: object) -> str:
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    raise TypeError(
+        f"Object of type {value.__class__.__name__} is not JSON serializable"
+    )
 
 
 def _new_service_state(last_sync: str | None = None) -> dict[str, Any]:
@@ -90,6 +101,63 @@ def _write_state(state: dict[str, Any]) -> None:
     _write_json_atomic(TASK_SYNC_STATE_FILE, state)
 
 
+def _merge_recorded_mappings(service: str, service_state: dict[str, Any]) -> list[str]:
+    """Adopt mappings already written by another operation; never replace a different ID."""
+    errors: list[str] = []
+    disk_state = _load_state().get(service)
+    if not isinstance(disk_state, dict):
+        return errors
+    disk_map = disk_state.get("map")
+    if not isinstance(disk_map, dict):
+        return errors
+    mapping = service_state["map"]
+    for task_id, external_id in disk_map.items():
+        key = str(task_id)
+        incoming = str(external_id)
+        current = mapping.get(key)
+        if current is None:
+            mapping[key] = incoming
+            continue
+        if str(current) != incoming:
+            mapping[key] = incoming
+            errors.append(
+                f"refusing to replace the existing {service} ID for {key}"
+            )
+    return errors
+
+
+def snapshot_sync_files() -> dict[str, bytes | None]:
+    """Capture mapping files so a failed Dex task write can roll them back."""
+    return {
+        "state": (
+            TASK_SYNC_STATE_FILE.read_bytes()
+            if TASK_SYNC_STATE_FILE.exists()
+            else None
+        ),
+        "inbound": (
+            INBOUND_TASKS_FILE.read_bytes()
+            if INBOUND_TASKS_FILE.exists()
+            else None
+        ),
+    }
+
+
+def restore_sync_files(snapshot: dict[str, bytes | None]) -> None:
+    """Restore mapping files captured by snapshot_sync_files()."""
+    pairs = (
+        ("state", TASK_SYNC_STATE_FILE),
+        ("inbound", INBOUND_TASKS_FILE),
+    )
+    for key, path in pairs:
+        data = snapshot.get(key)
+        if data is None:
+            if path.exists():
+                path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
 def _normalize_service_state(value: object) -> dict[str, Any]:
     if not isinstance(value, dict):
         return _new_service_state()
@@ -129,9 +197,9 @@ def _enabled_services(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     legacy = config.get("enabled")
     if isinstance(legacy, dict):
         for name, value in legacy.items():
-            if value is True:
-                settings = config.get(name)
-                enabled[str(name)] = settings if isinstance(settings, dict) else {}
+            settings = config.get(name)
+            if value is True and isinstance(settings, dict):
+                enabled[str(name)] = settings
 
     for name, settings in config.items():
         if name == "enabled" or not isinstance(settings, dict):
@@ -208,7 +276,7 @@ def _run_adapter(
     runner = ADAPTERS_DIR / "run.cjs"
     result = subprocess.run(
         [_find_node(), str(runner), service, operation],
-        input=json.dumps({"config": config, "args": args}),
+        input=json.dumps({"config": config, "args": args}, default=_json_default),
         capture_output=True,
         text=True,
         timeout=30,
@@ -265,6 +333,111 @@ def check_service_health(service: str) -> dict[str, object]:
 
 def _canonical_tasks() -> list[dict[str, Any]]:
     return work_server.parse_tasks_file(work_server.get_tasks_file())
+
+
+def _obsidian_vault_name(vault_root: Path | None = None) -> str | None:
+    """Return the Obsidian vault name, or None when it cannot be trusted."""
+    root = Path(vault_root) if vault_root is not None else Path(VAULT_ROOT)
+    try:
+        name = root.resolve().name
+    except (OSError, RuntimeError):
+        return None
+    name = str(name).strip()
+    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+        return None
+    if _CONTROL_CHAR_RE.search(name) or "://" in name:
+        return None
+    return name
+
+
+def _normalize_source_path(raw: object) -> str | None:
+    """Return a vault-relative path, or None when the value is unsafe."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().replace("\\", "/")
+    if not text or "://" in text or _CONTROL_CHAR_RE.search(text):
+        return None
+    if text.startswith("/") or _WINDOWS_DRIVE_RE.match(text):
+        return None
+    parts = [part for part in text.split("/") if part not in {"", "."}]
+    if not parts or any(part == ".." for part in parts):
+        return None
+    return "/".join(parts)
+
+
+def build_obsidian_open_uri(
+    file_path: str, vault_name: str | None = None
+) -> str | None:
+    """Build an obsidian://open URI, omitting vault= when the name is unknown."""
+    normalized = _normalize_source_path(file_path)
+    if not normalized:
+        return None
+    params: list[str] = []
+    candidate = str(vault_name).strip() if vault_name else ""
+    if (
+        candidate
+        and candidate not in {".", ".."}
+        and "/" not in candidate
+        and "\\" not in candidate
+        and "://" not in candidate
+        and not _CONTROL_CHAR_RE.search(candidate)
+    ):
+        params.append(f"vault={quote(candidate, safe='')}")
+    params.append(f"file={quote(normalized, safe='')}")
+    return "obsidian://open?" + "&".join(params)
+
+
+def _source_path_rank(path: str) -> int:
+    """Prefer meeting, project, and company pages over person pages."""
+    lowered = f"/{path.lower()}"
+    if "/meetings/" in lowered or lowered.startswith("/00-inbox/"):
+        return 0
+    if "/04-projects/" in lowered or "/projects/" in lowered:
+        return 1
+    if "/companies/" in lowered:
+        return 2
+    if "/people/" in lowered:
+        return 4
+    return 3
+
+
+def source_links_for_paths(
+    paths: list[str] | tuple[str, ...] | None,
+    vault_name: str | None = None,
+) -> list[dict[str, str]]:
+    """Turn source paths into vault-aware Obsidian links, primary first."""
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in paths or ():
+        path = _normalize_source_path(raw)
+        if path is None or path in seen:
+            continue
+        seen.add(path)
+        normalized.append(path)
+    normalized.sort(key=_source_path_rank)
+    links: list[dict[str, str]] = []
+    for path in normalized:
+        uri = build_obsidian_open_uri(path, vault_name)
+        if uri is None:
+            continue
+        label = Path(path).stem.replace("_", " ").strip() or path
+        links.append({"path": path, "uri": uri, "label": label})
+    return links
+
+
+def _task_for_external_create(task: dict[str, Any]) -> dict[str, Any]:
+    """Attach source links for adapters without changing the stored title."""
+    payload = dict(task)
+    paths = [str(path) for path in payload.get("source_paths") or [] if path]
+    if not paths and payload.get("raw_title"):
+        paths = work_server.extract_file_refs_from_task(str(payload["raw_title"]))
+    vault_name = _obsidian_vault_name()
+    links = source_links_for_paths(paths, vault_name)
+    payload["source_paths"] = [link["path"] for link in links]
+    payload["source_links"] = links
+    if vault_name:
+        payload["vault_name"] = vault_name
+    return payload
 
 
 def _task_id_date(task_id: object) -> date | None:
@@ -395,25 +568,41 @@ def sync_external_tasks(
             baseline_date = _sync_cursor_date(previous_cursor)
             mapping = service_state["map"]
             completed_pushed = set(str(value) for value in service_state["completed_pushed"])
+            report["errors"].extend(_merge_recorded_mappings(service, service_state))
 
             for task in tasks:
                 task_id = task.get("task_id")
                 task_date = _task_id_date(task_id)
+                mapped_id = str(task_id) if task_id is not None else ""
                 if (
                     task.get("completed")
                     or task_id is None
                     or task_date is None
                     or task_date < baseline_date
+                    or mapped_id in mapping
                     or task_id in mapping
                 ):
                     continue
                 if dry_run:
                     report["pushed_creates"] += 1
                     continue
-                external_id = _run_adapter(service, "create", runtime_settings, task)
+                report["errors"].extend(_merge_recorded_mappings(service, service_state))
+                if mapped_id in mapping or task_id in mapping:
+                    continue
+                external_id = _run_adapter(
+                    service, "create", runtime_settings, _task_for_external_create(task)
+                )
                 if external_id is None:
                     raise RuntimeError(f"{service} create returned no external ID")
-                mapping[str(task_id)] = str(external_id)
+                report["errors"].extend(_merge_recorded_mappings(service, service_state))
+                existing_external_id = mapping.get(mapped_id, mapping.get(task_id))
+                if existing_external_id is not None:
+                    if str(existing_external_id) != str(external_id):
+                        report["errors"].append(
+                            f"refusing to replace the existing {service} ID for {mapped_id}"
+                        )
+                    continue
+                mapping[mapped_id] = str(external_id)
                 _write_state(state)
                 report["pushed_creates"] += 1
 
@@ -513,6 +702,7 @@ def sync_external_tasks(
                     _write_state(state)
 
             if not dry_run:
+                report["errors"].extend(_merge_recorded_mappings(service, service_state))
                 service_state["last_sync"] = cycle_cursor
                 _write_state(state)
         except Exception as error:
@@ -525,18 +715,27 @@ def record_external_task_mapping(
     task_id: str,
     service: str,
     external_id: str,
+    *,
+    require_canonical: bool = True,
 ) -> dict[str, object]:
-    """Record an adopted inbound task's external mapping and dequeue it."""
-    canonical = {
-        str(task.get("task_id"))
-        for task in _canonical_tasks()
-        if task.get("task_id")
-    }
-    if task_id not in canonical:
-        return {
-            "success": False,
-            "error": f"Canonical task not found: {task_id}",
+    """Record an adopted inbound task's external mapping and dequeue it.
+
+    Refuses to replace an existing mapping with a different external ID.
+    When ``require_canonical`` is false, the Dex task may not be on disk yet
+    so inbound adoption can record the originating ID before any outbound
+    create can see the new task.
+    """
+    if require_canonical:
+        canonical = {
+            str(task.get("task_id"))
+            for task in _canonical_tasks()
+            if task.get("task_id")
         }
+        if task_id not in canonical:
+            return {
+                "success": False,
+                "error": f"Canonical task not found: {task_id}",
+            }
     if not _SERVICE_PATTERN.fullmatch(service):
         return {"success": False, "error": f"Invalid service name: {service}"}
     if not external_id:
@@ -547,7 +746,30 @@ def record_external_task_mapping(
         state.get(service, _new_service_state())
     )
     state[service] = service_state
-    service_state["map"][task_id] = str(external_id)
+    mapping = service_state["map"]
+    existing = mapping.get(task_id, mapping.get(str(task_id)))
+    if existing is not None and str(existing) != str(external_id):
+        return {
+            "success": False,
+            "error": (
+                f"Task {task_id} is already mapped to a different {service} ID"
+            ),
+            "existing_external_id": str(existing),
+        }
+    for mapped_task_id, mapped_external_id in mapping.items():
+        if (
+            str(mapped_external_id) == str(external_id)
+            and str(mapped_task_id) != str(task_id)
+        ):
+            return {
+                "success": False,
+                "error": (
+                    f"{service} ID is already mapped to a different Dex task"
+                ),
+                "existing_task_id": str(mapped_task_id),
+            }
+
+    mapping[str(task_id)] = str(external_id)
     _write_state(state)
 
     inbound = _load_inbound()

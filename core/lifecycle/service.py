@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import shutil
@@ -31,12 +32,16 @@ from core.lifecycle.conflict import (
     build_conflict_resolution_preview,
 )
 from core.lifecycle.engine import (
+    DELIVERED_RELEASE_ITEM_ID,
     AdoptionReceipt,
+    AdoptionReceiptPersistenceError,
     TopologyMigrationError,
+    build_delivered_release_receipt,
     build_topology_migration_preview,
     execute_adoption,
     execute_conflict_resolution,
     execute_topology_migration,
+    publish_delivered_release_adoption,
     recover_committed_adoption_evidence,
     rewind_acknowledgement_token,
     rewind_adoption,
@@ -50,7 +55,10 @@ from core.lifecycle.preview import AdoptionPreview, build_adoption_preview
 from core.lifecycle.retention import compute_retention_report
 from core.path_safety import unsafe_existing_parent
 from core.transaction.engine import PlanEntry, PlanRejected, Transaction
+from core.transaction.fsync import fsync_directory
 from core.utils import automation_ownership
+
+_LOG = logging.getLogger(__name__)
 
 api_version = "1.5.0"
 
@@ -84,6 +92,8 @@ _MAX_RETAINED_ANALYTICS_RECEIPT_BYTES = (
     portable_contract.ANALYTICS_ATTEMPT_RECEIPT_MAX_EXISTING_BYTES
 )
 _ANALYTICS_RECEIPT_APPEND_ATTEMPTS = 2
+_USAGE_LOG_RELATIVE = portable_contract.USAGE_LOG_RELATIVE
+_USAGE_LOG_REWRITE_ATTEMPTS = 3
 _ANALYTICS_RECEIPT_TIMESTAMP = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\+00:00$"
 )
@@ -138,6 +148,8 @@ def _internal_transaction_read_limits(operation: str) -> dict[str, int]:
                 portable_contract.ANALYTICS_ATTEMPT_RECEIPT_TRANSACTION_MAX_BYTES
             )
         }
+    if operation == "usage-log":
+        return {_USAGE_LOG_RELATIVE: portable_contract.USAGE_LOG_TRANSACTION_MAX_BYTES}
     if operation == "automation-ownership":
         return {
             automation_ownership.SIDECAR_RELATIVE: automation_ownership.SIDECAR_MAX_BYTES,
@@ -271,6 +283,7 @@ def _execute_approved_transaction(
     approved_token: str,
     operation: str = "update",
     before_commit: Callable[[], None] | None = None,
+    bind_intent: Callable[[str], Mapping[str, object]] | None = None,
 ) -> dict[str, object]:
     """Execute an exact private preview through the one Transaction engine."""
     root = Path(vault_root)
@@ -299,6 +312,7 @@ def _execute_approved_transaction(
         plan,
         operation=operation,
         before_commit=before_commit,
+        bind_intent=bind_intent,
     )
     tx_paths_after = _tree_paths(root, tx_root_relative)
     declared_paths = (
@@ -332,14 +346,22 @@ def _run_internal_transaction(
     *,
     operation: str,
     before_commit: Callable[[], None] | None,
+    bind_intent: Callable[[str], Mapping[str, object]] | None = None,
 ) -> dict[str, object]:
     """Run one private transaction while keeping bounded reads off legacy seams."""
-    return Transaction.begin(
+    transaction = Transaction.begin(
         vault_root,
         list(plan),
         operation=operation,
         max_read_bytes_by_relative=_internal_transaction_read_limits(operation),
-    ).run(before_commit=before_commit)
+    )
+    if bind_intent is not None:
+        try:
+            transaction.journal.append("ADOPTION-INTENT", dict(bind_intent(transaction.tx_id)))
+        except BaseException:
+            transaction.rollback()
+            raise
+    return transaction.run(before_commit=before_commit)
 
 
 def _validate_analytics_receipt_record(record: object) -> None:
@@ -427,12 +449,12 @@ def _retain_newest_analytics_receipt_records(
     return retained
 
 
-def _is_stale_analytics_receipt_plan(error: PlanRejected) -> bool:
-    """Recognize only a stale precondition for this one local receipt file."""
+def _is_stale_runtime_file_plan(error: PlanRejected, relative: str) -> bool:
+    """Recognize only a stale precondition for one named runtime file."""
     message = str(error)
     if message == "transaction approval token does not match the current preview":
         return True
-    if _ANALYTICS_ATTEMPT_RECEIPT_RELATIVE not in message:
+    if relative not in message:
         return False
     return any(
         marker in message
@@ -444,6 +466,93 @@ def _is_stale_analytics_receipt_plan(error: PlanRejected) -> bool:
             "appeared in the vault after authorization",
         )
     )
+
+
+def _is_stale_analytics_receipt_plan(error: PlanRejected) -> bool:
+    """Back-compat shim for the receipt caller."""
+    return _is_stale_runtime_file_plan(error, _ANALYTICS_ATTEMPT_RECEIPT_RELATIVE)
+
+
+def rewrite_usage_log(
+    vault_root: str | Path,
+    transform: Callable[[str], str | None],
+) -> dict[str, object]:
+    """Rewrite ``System/usage_log.md`` through the transaction core.
+
+    The adoption log has two mutators, feature ticks and consent decisions, and
+    both must come through here. Writing it directly is unsafe in three ways
+    this operation closes:
+
+    * a vault whose ``System`` directory is a symlink could put the write
+      outside the vault, so the whole route is validated before the file is
+      even read;
+    * a plain write plus rename takes the umask, silently loosening a log a
+      user has tightened, so the existing mode is read and re-planned;
+    * a fixed temporary sibling lets a feature tick and a consent update race
+      and lose one whole-file change, so the write is guarded by the current
+      digest and retried when it goes stale.
+
+    ``transform`` receives the current text and returns replacement text, or
+    ``None`` to make no change. It must be pure and cheap: it can be called
+    again on a retry.
+    """
+    root = Path(vault_root)
+    for attempt in range(_USAGE_LOG_REWRITE_ATTEMPTS):
+        unsafe_parent = unsafe_existing_parent(root, _USAGE_LOG_RELATIVE)
+        if unsafe_parent is not None:
+            raise PlanRejected(f"usage log: {unsafe_parent}")
+        target = root / _USAGE_LOG_RELATIVE
+        if target.is_symlink():
+            raise PlanRejected("usage log target must be a regular file")
+        if not target.exists():
+            raise PlanRejected("usage log does not exist")
+        if not target.is_file():
+            raise PlanRejected("usage log target must be a regular file")
+
+        existing = bounded_read(
+            root,
+            _USAGE_LOG_RELATIVE,
+            max_bytes=portable_contract.USAGE_LOG_TRANSACTION_MAX_BYTES,
+        )
+        try:
+            current = existing.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise PlanRejected(f"usage log is not valid UTF-8: {error}") from error
+
+        updated = transform(current)
+        if updated is None or updated == current:
+            return _envelope(status="unchanged", relative=_USAGE_LOG_RELATIVE)
+
+        # Preserve whatever the user has set. A write must never loosen it.
+        mode = target.stat().st_mode & 0o777
+
+        plan = [
+            PlanEntry(
+                _USAGE_LOG_RELATIVE,
+                updated.encode("utf-8"),
+                mode=mode,
+                expected_current_sha256=hashlib.sha256(existing).hexdigest(),
+            )
+        ]
+        preview = _preview_transaction(
+            root, plan, purpose="usage-log", operation="usage-log"
+        )
+        try:
+            result = _execute_approved_transaction(
+                root,
+                plan,
+                purpose="usage-log",
+                operation="usage-log",
+                approved_token=str(preview["approval_token"]),
+            )
+        except PlanRejected as error:
+            if attempt + 1 < _USAGE_LOG_REWRITE_ATTEMPTS and _is_stale_runtime_file_plan(
+                error, _USAGE_LOG_RELATIVE
+            ):
+                continue
+            raise
+        return _envelope(status="written", relative=_USAGE_LOG_RELATIVE, receipt=result)
+    raise PlanRejected("usage log changed repeatedly while being rewritten")
 
 
 def _append_analytics_attempt_receipt(
@@ -901,11 +1010,18 @@ def _inventory_and_plan_models(vault_root: str | Path):
     held_back = ledger["held_back"]
     assert isinstance(adopted, dict)
     assert isinstance(held_back, list)
+    catalog_ids = {item.id for item in catalog.items}
     plan = build_adoption_plan(
         catalog,
         inventory,
-        adoption_states={item_id: AdoptionState.ADOPTED for item_id in adopted},
-        held_back=frozenset(held_back),
+        adoption_states={
+            item_id: AdoptionState.ADOPTED
+            for item_id in adopted
+            if item_id in catalog_ids
+        },
+        held_back=frozenset(
+            item_id for item_id in held_back if item_id in catalog_ids
+        ),
     )
     return catalog, inventory, plan
 
@@ -923,15 +1039,22 @@ def _release_payload_loader(release_root: str | Path):
 
 def _prepare(vault_root: str | Path, release_root: str | Path | None = None) -> None:
     from core.lifecycle.bridge import BridgeActivationError, prepare_vault
+    from core.lifecycle.byte_mode import ByteModeBlocked
+    from core.lifecycle.byte_mode import ensure as ensure_byte_mode
 
+    try:
+        ensure_byte_mode(Path(vault_root))
+    except ByteModeBlocked as error:
+        raise PlanRejected(str(error)) from None
     recover_committed_adoption_evidence(Path(vault_root))
     try:
         prepare_vault(vault_root, release_root=release_root)
-    except BridgeActivationError:
+    except BridgeActivationError as error:
+        _LOG.debug("lifecycle prepare_vault failed", exc_info=True)
         raise PlanRejected(
             "this Dex copy's update engine doesn't match its release information "
             "— run /dex-doctor"
-        ) from None
+        ) from error
 
 
 def _archive_inventory(root: Path) -> dict[str, object]:
@@ -981,11 +1104,7 @@ def _write_archive_receipt(path: Path, receipt: dict[str, object]) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temporary, path)
-    descriptor = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    fsync_directory(path.parent)
 
 
 def execute_approved_archive_removal(
@@ -1237,14 +1356,37 @@ def execute_approved_delivered_release(
         plan,
         purpose="delivered-release",
     )["approval_token"]
+    identity = expected_preview["release"]
+    assert isinstance(identity, Mapping)
+    published: list[AdoptionReceipt] = []
+
+    def bind_intent(tx_id: str) -> dict[str, object]:
+        receipt = build_delivered_release_receipt(
+            transaction_id=tx_id,
+            plan=plan,
+            catalog_sha256=hashlib.sha256(_canonical(dict(identity))).hexdigest(),
+            inventory_sha256=hashlib.sha256(str(previous_commit).encode("ascii")).hexdigest(),
+            preview_sha256=expected_token,
+        )
+        published.append(receipt)
+        return {
+            "receipt": receipt.to_dict(),
+            "item_versions": {DELIVERED_RELEASE_ITEM_ID: str(identity["version"])},
+            "previous_commit": previous_commit,
+        }
+
     executed = _execute_approved_transaction(
         vault_root,
         plan,
         purpose="delivered-release",
         approved_token=str(transaction_token),
         before_commit=lambda: apply_update._finalize_release_metadata(
-            Path(vault_root).resolve(), release, previous_commit
+            Path(vault_root).resolve(),
+            brain_git=release.brain_git,
+            commit=release.commit,
+            previous_commit=previous_commit,
         ),
+        bind_intent=bind_intent,
     )
     # Post-commit tidy-up (issue #433): the runtime activation record still
     # names the release that just executed this update, which would refuse
@@ -1259,13 +1401,32 @@ def execute_approved_delivered_release(
     from core.lifecycle.bridge import ACTIVATION_RELATIVE, discard_superseded_activation
 
     receipt = executed["receipt"]
-    identity = expected_preview["release"]
-    assert isinstance(identity, Mapping)
+    if not published:
+        raise AdoptionReceiptPersistenceError(
+            "delivered-release committed, but no adoption receipt was bound; "
+            "the transaction journal is authoritative"
+        )
+    publish_delivered_release_adoption(
+        Path(vault_root).resolve(),
+        published[0],
+        str(identity["version"]),
+    )
     if discard_superseded_activation(Path(vault_root).resolve(), str(identity["version"])):
         declared = receipt.get("declared_paths")
         if isinstance(declared, list):
             receipt["declared_paths"] = sorted({*declared, ACTIVATION_RELATIVE.as_posix()})
     return _envelope(receipt=receipt, release=expected_preview["release"])
+
+
+def _substitute_vault_path(value: object, vault_path: str) -> object:
+    """Replace ``{{VAULT_PATH}}`` inside a JSON object without breaking escapes.
+
+    A raw string replace of a Windows path such as ``C:\\Users\\Joe\\Dex "Vault"``
+    produces illegal JSON. Escape first, then splice into the serialized form.
+    """
+    return json.loads(
+        json.dumps(value).replace("{{VAULT_PATH}}", json.dumps(vault_path)[1:-1])
+    )
 
 
 def _mcp_registration_preview(
@@ -1293,7 +1454,7 @@ def _mcp_registration_preview(
     if _MCP_REGISTRATION_NAME in servers:
         return None, []
 
-    rendered = json.loads(json.dumps(registration).replace("{{VAULT_PATH}}", str(root)))
+    rendered = _substitute_vault_path(registration, str(root))
     if os.name == "nt":
         rendered = json.loads(
             json.dumps(rendered).replace(".venv/bin/python", ".venv/Scripts/python.exe")

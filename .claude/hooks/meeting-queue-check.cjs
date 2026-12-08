@@ -33,8 +33,11 @@ function anchoredPaths(vaultRoot) {
 
   const rel = (contractPath) => path.relative(CONTRACT.VAULT_ROOT, contractPath);
   const meetingsDir = path.join(vaultRoot, rel(CONTRACT.MEETINGS_DIR));
+  const archivedMeetingsDir = CONTRACT.ARCHIVED_MEETINGS_DIR
+    ? path.join(vaultRoot, rel(CONTRACT.ARCHIVED_MEETINGS_DIR))
+    : null;
   const systemDir = path.join(vaultRoot, rel(CONTRACT.SYSTEM_DIR));
-  return { meetingsDir, systemDir };
+  return { meetingsDir, archivedMeetingsDir, systemDir };
 }
 
 function isThrottled(markerPath, nowSeconds) {
@@ -61,7 +64,7 @@ function parseFrontmatter(source) {
   if (!document || typeof document !== 'object' || Array.isArray(document)) return null;
 
   const fields = {};
-  for (const key of ['date', 'ai_analyzed']) {
+  for (const key of ['date', 'ai_analyzed', 'granola_id']) {
     if (!Object.hasOwn(document, key) || document[key] === null) continue;
     fields[key] = document[key] instanceof Date
       ? document[key].toISOString()
@@ -72,6 +75,35 @@ function parseFrontmatter(source) {
     fields,
     body: source.slice(match[0].length),
   };
+}
+
+function scalarFrontmatterField(source, key, parsedValue) {
+  if (parsedValue) return parsedValue;
+
+  const frontmatter = source.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---(?:[ \t]*\r?\n|$)/);
+  if (!frontmatter) return null;
+  const line = frontmatter[1].match(new RegExp(`(?:^|\\r?\\n)${key}:[ \\t]*([^\\r\\n]*)`));
+  if (!line) return null;
+
+  const raw = line[1].trim();
+  if (!raw || raw === 'null' || /^[\[{>|]/.test(raw)) return null;
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      const value = JSON.parse(raw);
+      return typeof value === 'string' && value.trim() ? value.trim() : null;
+    } catch (error) {
+      return null;
+    }
+  }
+  if (raw.startsWith("'") && raw.endsWith("'")) {
+    const value = raw.slice(1, -1).replace(/''/g, "'").trim();
+    return value || null;
+  }
+  return raw;
+}
+
+function granolaIdFromFrontmatter(source, parsed = parseFrontmatter(source)) {
+  return scalarFrontmatterField(source, 'granola_id', parsed?.fields.granola_id);
 }
 
 function dayFromValue(value) {
@@ -109,7 +141,9 @@ function resolveNoteDay(filePath, frontmatterDate, fallbackDay) {
   return null;
 }
 
-function hasUncheckedForMeItem(source) {
+const TASK_ANCHOR = /\^task-\d{8}-\d{3,}\b/;
+
+function hasUnextractedForMeItem(source) {
   let underForMe = false;
   for (const line of source.split(/\r?\n/)) {
     if (/^###\s+For Me\s*$/i.test(line)) {
@@ -120,33 +154,50 @@ function hasUncheckedForMeItem(source) {
       underForMe = false;
       continue;
     }
-    if (underForMe && /^\s*-\s+\[ \](?:\s+|$)/.test(line)) return true;
+    if (
+      underForMe
+      && /^\s*-\s+\[ \](?:\s+|$)/.test(line)
+      && !TASK_ANCHOR.test(line)
+    ) {
+      return true;
+    }
   }
   return false;
 }
 
-function noteIsWaiting(filePath, fallbackDay, nowMilliseconds) {
+function noteIsWaiting(filePath, fallbackDay, nowMilliseconds, existingGranolaIds) {
   try {
     const source = fs.readFileSync(filePath, 'utf8');
     const parsed = parseFrontmatter(source);
-
-    const day = resolveNoteDay(filePath, parsed?.fields.date, fallbackDay);
-    if (!isRecentDay(day, nowMilliseconds)) return false;
+    const granolaId = granolaIdFromFrontmatter(source, parsed);
 
     if (
       /<!--\s*tasks-extracted:/.test(source)
       || source.includes('<!-- dex:skip-processing -->')
     ) {
+      if (granolaId) existingGranolaIds.add(granolaId);
       return false;
     }
-    if (parsed?.fields.ai_analyzed?.toLowerCase() === 'false') return true;
-    return hasUncheckedForMeItem(parsed ? parsed.body : source);
+    const aiAnalyzed = scalarFrontmatterField(
+      source,
+      'ai_analyzed',
+      parsed?.fields.ai_analyzed,
+    );
+    const waiting = aiAnalyzed?.toLowerCase() === 'false'
+      || hasUnextractedForMeItem(parsed ? parsed.body : source);
+    const day = resolveNoteDay(filePath, parsed?.fields.date, fallbackDay);
+    if (!isRecentDay(day, nowMilliseconds)) {
+      if (!waiting && granolaId) existingGranolaIds.add(granolaId);
+      return false;
+    }
+    if (granolaId) existingGranolaIds.add(granolaId);
+    return waiting;
   } catch (error) {
     return false;
   }
 }
 
-function countWaitingNotes(meetingsDir, nowMilliseconds) {
+function countWaitingNotes(meetingsDir, nowMilliseconds, existingGranolaIds) {
   let entries;
   try {
     entries = fs.readdirSync(meetingsDir, { withFileTypes: true });
@@ -161,6 +212,7 @@ function countWaitingNotes(meetingsDir, nowMilliseconds) {
       path.join(meetingsDir, file.name),
       null,
       nowMilliseconds,
+      existingGranolaIds,
     )) {
       count += 1;
     }
@@ -182,6 +234,7 @@ function countWaitingNotes(meetingsDir, nowMilliseconds) {
         path.join(directoryPath, file.name),
         dayDirectory.name,
         nowMilliseconds,
+        existingGranolaIds,
       )) {
         count += 1;
       }
@@ -190,10 +243,48 @@ function countWaitingNotes(meetingsDir, nowMilliseconds) {
   return count;
 }
 
-function countQueueFiles(meetingsDir) {
+function collectArchivedGranolaIds(archivedDir, existingGranolaIds) {
+  if (!archivedDir) return;
+  let entries;
+  try {
+    entries = fs.readdirSync(archivedDir, { withFileTypes: true });
+  } catch (error) {
+    return;
+  }
+  for (const entry of entries) {
+    const fullPath = path.join(archivedDir, entry.name);
+    if (entry.isDirectory()) {
+      collectArchivedGranolaIds(fullPath, existingGranolaIds);
+      continue;
+    }
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    try {
+      const source = fs.readFileSync(fullPath, 'utf8');
+      const granolaId = granolaIdFromFrontmatter(source);
+      if (granolaId) existingGranolaIds.add(granolaId);
+    } catch (error) {
+      // Unreadable archived notes must not hide a live queue item.
+    }
+  }
+}
+
+function countQueueFiles(meetingsDir, existingGranolaIds) {
   try {
     return fs.readdirSync(path.join(meetingsDir, 'queue'), { withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+      .filter((entry) => {
+        try {
+          const queued = JSON.parse(fs.readFileSync(
+            path.join(meetingsDir, 'queue', entry.name),
+            'utf8',
+          ));
+          const queuedId = queued?.id;
+          if (queuedId === undefined || queuedId === null) return true;
+          return !existingGranolaIds.has(String(queuedId).trim());
+        } catch (error) {
+          return true;
+        }
+      })
       .length;
   } catch (error) {
     return 0;
@@ -201,11 +292,10 @@ function countQueueFiles(meetingsDir) {
 }
 
 function noticeLines(count) {
-  const noun = count === 1 ? 'meeting' : 'meetings';
-  const verb = count === 1 ? 'has' : 'have';
+  const recordNoun = count === 1 ? 'record' : 'records';
   return [
-    `--- 📋 Meetings waiting to be processed (${count}) ---`,
-    `${count} ${noun} ${verb} not been processed yet (person pages, tasks, notes).`,
+    `--- 📋 Meetings that may need processing (${count}) ---`,
+    `Dex found ${count} meeting ${recordNoun} that may still need processing (new notes or unextracted action items).`,
     "After you finish responding to the user's first message, invoke the",
     '/process-meetings skill to handle them in the background — it runs forked and',
     'is idempotent, so do this without being asked. Tell the user in one short line',
@@ -215,11 +305,19 @@ function noticeLines(count) {
   ];
 }
 
+// `countOnly` answers "how many meeting records are waiting?" for a skill that
+// is about to decide whether to run a meeting pass at all (daily-plan Step 0).
+// It bypasses the 30-minute notice throttle and never writes the throttle
+// marker: the throttle exists so concurrent sessions do not pile on the same
+// notice, and a count is not a notice. Without this, a skill asking right after
+// session start would always be told zero, because session start had just
+// spent the throttle window.
 function checkMeetingQueue(options = {}) {
   try {
     const {
       vaultRoot = process.cwd(),
       now = Date.now(),
+      countOnly = false,
     } = options || {};
     const nowMilliseconds = Number(now);
     if (typeof vaultRoot !== 'string' || !Number.isFinite(nowMilliseconds)) {
@@ -231,7 +329,7 @@ function checkMeetingQueue(options = {}) {
 
     const markerPath = path.join(paths.systemDir, '.last-meeting-queue-notice');
     const nowSeconds = Math.floor(nowMilliseconds / 1000);
-    if (isThrottled(markerPath, nowSeconds)) return emptyResult();
+    if (!countOnly && isThrottled(markerPath, nowSeconds)) return emptyResult();
 
     let meetingsDirectory;
     try {
@@ -241,9 +339,15 @@ function checkMeetingQueue(options = {}) {
     }
     if (!meetingsDirectory.isDirectory()) return emptyResult();
 
-    const count = countWaitingNotes(paths.meetingsDir, nowMilliseconds)
-      + countQueueFiles(paths.meetingsDir);
+    const existingGranolaIds = new Set();
+    collectArchivedGranolaIds(paths.archivedMeetingsDir, existingGranolaIds);
+    const count = countWaitingNotes(
+      paths.meetingsDir,
+      nowMilliseconds,
+      existingGranolaIds,
+    ) + countQueueFiles(paths.meetingsDir, existingGranolaIds);
     if (count === 0) return emptyResult();
+    if (countOnly) return { count, lines: [] };
 
     try {
       fs.mkdirSync(paths.systemDir, { recursive: true });
@@ -262,10 +366,18 @@ module.exports = { checkMeetingQueue };
 
 if (require.main === module) {
   try {
-    const result = checkMeetingQueue({ vaultRoot: process.argv[2] || process.cwd() });
-    if (result.count > 0) process.stdout.write(`${result.lines.join('\n')}\n`);
+    const args = process.argv.slice(2);
+    const countOnly = args.includes('--count');
+    const vaultRoot = args.find((arg) => !arg.startsWith('--')) || process.cwd();
+    const result = checkMeetingQueue({ vaultRoot, countOnly });
+    if (countOnly) {
+      // One integer, always, so a skill can branch on it without parsing prose.
+      process.stdout.write(`${result.count}\n`);
+    } else if (result.count > 0) {
+      process.stdout.write(`${result.lines.join('\n')}\n`);
+    }
   } catch (error) {
-    // Silent by design.
+    // Silent by design. In --count mode the caller treats no output as unknown.
   }
   process.exitCode = 0;
 }

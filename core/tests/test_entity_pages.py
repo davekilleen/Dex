@@ -24,6 +24,117 @@ FIXTURES = Path(__file__).parent / "fixtures" / "entity_pages"
 ROOT = Path(__file__).parents[2]
 
 
+def test_unmarked_markdown_under_people_is_not_a_person(tmp_path: Path) -> None:
+    note = tmp_path / "05-Areas" / "People" / "External" / "Team_Process.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(
+        "# Alex Smith\n\nStandup reminder, not a person record.\n",
+        encoding="utf-8",
+    )
+    parsed = parse_entity_page(note)
+    assert parsed["type"] is None
+    assert parsed["name"] is None
+    assert parsed["declared_non_entity"] is False
+
+
+def test_pre_frontmatter_template_is_a_person(tmp_path: Path) -> None:
+    page = tmp_path / "Alice_Smith.md"
+    page.write_text(
+        "# Alice Smith\n\n"
+        "## Overview\n\n"
+        "| Field | Value |\n"
+        "|-------|-------|\n"
+        "| **Phone** | 555-0100 |\n\n"
+        "## Relationship Context\n\n"
+        "**Last interaction:** 2026-01-15 — intro call\n\n"
+        "## Meeting History\n\n"
+        "Earlier notes stay here.\n",
+        encoding="utf-8",
+    )
+    parsed = parse_entity_page(page)
+    assert parsed["type"] == "person"
+    assert parsed["name"] == "Alice Smith"
+    assert parsed["last_interaction"] == "2026-01-15"
+    assert "legacy_sections" in parsed["source_formats"] or parsed["last_interaction"]
+
+
+def test_unreadable_person_page_warning_names_the_page() -> None:
+    from core.entity_engine import unreadable_person_page_warning
+
+    warning = unreadable_person_page_warning(
+        "Alice Smith",
+        "05-Areas/People/External/Alice_Smith.md",
+    )
+    assert "Alice Smith" in warning
+    assert "05-Areas/People/External/Alice_Smith.md" in warning
+    assert "unreadable" in warning
+
+
+def test_skipped_person_page_warning_names_the_page() -> None:
+    from core.entity_engine import skipped_person_page_warning
+
+    warning = skipped_person_page_warning(
+        "Alice Smith",
+        "05-Areas/People/External/Alice_Smith.md",
+    )
+    assert "Alice Smith" in warning
+    assert "05-Areas/People/External/Alice_Smith.md" in warning
+    assert "skipped" in warning
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected_location"),
+    [
+        ("internal", "internal"),
+        ("external", "external"),
+        ("cpo_network", None),
+        ("Internal", "internal"),
+    ],
+)
+def test_location_type_label_is_a_person(
+    tmp_path: Path,
+    declared: str,
+    expected_location: str | None,
+) -> None:
+    page = tmp_path / "Alice_Smith.md"
+    page.write_text(
+        f"---\ntype: {declared}\nname: Alice Smith\n---\n"
+        "# Alice Smith\n\n## Notes\n\nKept as written.\n",
+        encoding="utf-8",
+    )
+    parsed = parse_entity_page(page)
+    assert parsed["type"] == "person"
+    assert parsed["name"] == "Alice Smith"
+    assert parsed["declared_non_entity"] is False
+    assert parsed["location"] == expected_location
+
+
+def test_note_type_label_is_still_not_a_person(tmp_path: Path) -> None:
+    page = tmp_path / "Playbook.md"
+    page.write_text(
+        "---\ntype: note\nname: Weekly Standup\n---\n# Playbook\n",
+        encoding="utf-8",
+    )
+    parsed = parse_entity_page(page)
+    assert parsed["type"] is None
+    assert parsed["declared_non_entity"] is True
+
+
+def test_rewrite_relative_meeting_links_uses_vault_paths() -> None:
+    from core.entity_engine import rewrite_relative_meeting_links
+
+    text = (
+        "- [Roadmap](../../00-Inbox/Meetings/roadmap.md) — 2026-07-10\n"
+        "- [Archive](../../../07-Archives/Meetings/old.md) — 2026-06-01\n"
+        "- [Current](00-Inbox/Meetings/today.md) — 2026-07-11\n"
+    )
+    rewritten = rewrite_relative_meeting_links(text)
+    assert "(00-Inbox/Meetings/roadmap.md)" in rewritten
+    assert "(07-Archives/Meetings/old.md)" in rewritten
+    assert "(00-Inbox/Meetings/today.md)" in rewritten
+    assert "../" not in rewritten
+
+
 def test_parse_golden_fixtures() -> None:
     pages = sorted(FIXTURES.glob("[0-9][0-9]-*.md"))
     assert len(pages) >= 10
@@ -155,7 +266,7 @@ def test_render_relationships_has_stable_golden_bytes() -> None:
     expected = (
         "### works_at\n"
         "- [[Acme]] (suggested)\n"
-        "- [[Beta Co]]\n"
+        "- [[Beta_Co]]\n"
         "\n"
         "### related_to\n"
         "- [[Zoe]] (suggested)"
@@ -275,7 +386,7 @@ def test_hand_deleted_relationship_becomes_a_tombstone(tmp_path: Path) -> None:
 def test_engine_retarget_does_not_tombstone_old_key(tmp_path: Path) -> None:
     page = tmp_path / "Retargeted.md"
     old = _relationship("[[Acme]]")
-    new = _relationship("[[Acme Holdings]]", source_id="acme-holdings.test")
+    new = _relationship("[[Acme_Holdings]]", source_id="acme-holdings.test")
     _write_relationship_page(page, current=[old], last_written=[old])
 
     updated = entity_contract.merge_frontmatter_text(
@@ -583,6 +694,9 @@ def test_existing_python_consumers_delegate_to_shared_contract(tmp_path: Path) -
         "role": "Lead",
         "email": "lead@example.com",
         "last_interaction": "2026-07-03",
+        "i_owe_date": None,
+        "waiting_on_date": None,
+        "next_action_date": None,
     }
     assert generate_person_page(
         "Legacy_Person", role="Lead", company="Acme", email="LEAD@EXAMPLE.COM", notes="Known."
@@ -737,6 +851,10 @@ def test_normalize_walks_tmp_vault_and_reports_counts(tmp_path: Path, monkeypatc
     people.mkdir()
     companies.mkdir()
     (people / "README.md").write_text("# Docs\n", encoding="utf-8")
+    (people / "Team_Process.md").write_text(
+        "# Team Process\n\nStandup reminder, not a person record.\n",
+        encoding="utf-8",
+    )
     (people / "Legacy_Person.md").write_text(
         "# Legacy Person\n\n**Email:** PERSON@EXAMPLE.COM\n", encoding="utf-8"
     )
@@ -748,13 +866,16 @@ def test_normalize_walks_tmp_vault_and_reports_counts(tmp_path: Path, monkeypatc
     monkeypatch.setattr(entity_maintenance, "COMPANIES_DIR", companies)
 
     dry_run = entity_maintenance.normalize(dry_run=True)
-    assert dry_run == {"scanned": 3, "updated": 2, "unchanged": 0, "quarantined": 1, "skipped": 1}
+    assert dry_run == {"scanned": 3, "updated": 2, "unchanged": 0, "quarantined": 1, "skipped": 2}
     assert not (people / "Legacy_Person.md").read_text(encoding="utf-8").startswith("---")
+    assert not (people / "Team_Process.md").read_text(encoding="utf-8").startswith("---")
 
     result = entity_maintenance.normalize()
-    assert result == {"scanned": 3, "updated": 2, "unchanged": 0, "quarantined": 1, "skipped": 1}
+    assert result == {"scanned": 3, "updated": 2, "unchanged": 0, "quarantined": 1, "skipped": 2}
     assert parse_entity_page(people / "Legacy_Person.md")["emails"] == ["person@example.com"]
     assert parse_entity_page(companies / "Legacy_Co.md")["type"] == "company"
+    assert not (people / "Team_Process.md").read_text(encoding="utf-8").startswith("---")
     second = entity_maintenance.normalize()
     assert second["updated"] == 0
     assert second["unchanged"] == 2
+    assert second["skipped"] == 2

@@ -31,7 +31,9 @@ if str(RUNNER_ROOT) in sys.path:
     sys.path.remove(str(RUNNER_ROOT))
 sys.path.insert(0, str(RUNNER_ROOT))
 
+from core.transaction.fsync import fchmod
 from core.utils import dex_logger, release_channel
+from core.utils.os_flags import binary_write_flags
 
 SCHEMA_VERSION = 1
 HISTORY_LIMIT = 120
@@ -85,21 +87,76 @@ def _missing_module_detail(error: ModuleNotFoundError) -> str:
     return MISSING_PACKAGES_DETAIL
 
 
+def _is_capability_error(exc: BaseException) -> bool:
+    """True when *exc* is ``core.capabilities.CapabilityError`` or wraps one.
+
+    Matched by class name so the isolated configs runner does not have to
+    import ``core.capabilities`` (that module pulls optional catalog files
+    the fallback snapshot does not ship).
+    """
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if type(current).__name__ == "CapabilityError":
+            return True
+        current = current.__cause__
+    return False
+
+
+def _capability_error_detail(exc: BaseException) -> str:
+    """Map a capability-registry failure onto the missing-packages path when that is why it failed."""
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ModuleNotFoundError):
+            return _missing_module_detail(current)
+        current = current.__cause__
+    return _one_line(exc)
+
+
+def _internal_failure_result(exc: BaseException) -> dict[str, str] | None:
+    """Structured verdict for an isolated prepare/journey exception, or None to refuse."""
+    if isinstance(exc, JourneyNotSetUp):
+        return {"verdict": "OFF", "detail": _one_line(exc)}
+    if isinstance(exc, JourneyPreparationError):
+        return {"verdict": "BROKEN", "detail": _one_line(exc)}
+    if isinstance(exc, JourneySafetySkip):
+        return {"verdict": "UNKNOWN", "detail": _one_line(exc)}
+    if isinstance(exc, ModuleNotFoundError):
+        return {"verdict": "UNKNOWN", "detail": _missing_module_detail(exc)}
+    if _is_capability_error(exc):
+        return {"verdict": "UNKNOWN", "detail": _capability_error_detail(exc)}
+    return None
+
+
 SNAPSHOT_CHANGED_DETAIL = "snapshot changed before launch"
 MCP_ONCE_CONSENT_DETAIL = "valid fresh single-use consent token is required"
 MCP_ONCE_TOKEN_PREFIX = "dex-mcp-once-consent-"
 MCP_ONCE_TOKEN_MAX_AGE_SECONDS = 120.0
 TRUSTED_GIT_CANDIDATES = (Path("/usr/bin/git"), Path("/bin/git"))
+RUNNER_EXTERNAL_RELATIVES = frozenset(
+    {Path("packages/dex-contracts/dist/portable-vault.contract.json")}
+)
 RUNNER_FALLBACK_RELATIVES = (
     Path("core/__init__.py"),
+    Path("core/path_safety.py"),
     Path("core/paths.py"),
+    Path("core/portable_contract.py"),
+    Path("core/transaction/__init__.py"),
+    Path("core/transaction/fsync.py"),
+    Path("core/transaction/lock.py"),
     Path("core/utils/__init__.py"),
     Path("core/utils/dex_logger.py"),
+    Path("core/utils/file_lock.py"),
+    Path("core/utils/os_flags.py"),
     Path("core/utils/release_channel.py"),
     Path("core/utils/smoke.py"),
     Path("core/utils/trust_registry.py"),
     Path("core/utils/update_verifier.py"),
     Path("core/utils/validators.py"),
+    *RUNNER_EXTERNAL_RELATIVES,
 )
 CONTENT_VERIFIED_SENSITIVE_DEPENDENCIES = frozenset(
     {
@@ -926,7 +983,9 @@ def _copy_runner_file(
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination_fd = os.open(
             destination,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | no_follow | close_on_exec,
+            binary_write_flags(
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | no_follow | close_on_exec
+            ),
             0o600,
         )
         with (
@@ -934,9 +993,11 @@ def _copy_runner_file(
             os.fdopen(os.dup(destination_fd), "wb") as destination_handle,
         ):
             shutil.copyfileobj(source_handle, destination_handle)
-        os.fchmod(destination_fd, stat.S_IMODE(source_stat.st_mode))
+        fchmod(destination_fd, stat.S_IMODE(source_stat.st_mode), path=destination)
     except OSError as exc:
-        raise JourneySafetySkip(f"tracked runner file could not be copied: {relative}") from exc
+        raise JourneySafetySkip(
+            f"tracked runner file could not be copied: {relative}: {exc}"
+        ) from exc
     finally:
         for descriptor in (destination_fd, source_fd):
             if descriptor is not None:
@@ -977,7 +1038,10 @@ def _materialize_runner(destination: Path) -> Path:
         if (
             relative.is_absolute()
             or not relative.parts
-            or relative.parts[0] != "core"
+            or (
+                relative.parts[0] != "core"
+                and relative not in RUNNER_EXTERNAL_RELATIVES
+            )
             or any(part in {"", ".", ".."} for part in relative.parts)
         ):
             raise JourneySafetySkip(f"tracked runner path is unsafe: {relative}")
@@ -1089,7 +1153,7 @@ def _set_runtime_path_writable(path: Path, *, writable: bool) -> None:
             or stat.S_IFMT(opened_stat.st_mode) != stat.S_IFMT(path_stat.st_mode)
         ):
             raise JourneySafetySkip(f"runtime tree path changed during chmod: {path}")
-        os.fchmod(descriptor, mode)
+        fchmod(descriptor, mode, path=path)
     finally:
         os.close(descriptor)
 
@@ -1144,6 +1208,34 @@ def _internal_release_root(marker: Path, supplied: Path | None) -> Path:
     return candidate
 
 
+def _vault_site_package_dirs(source_root: Path | None) -> tuple[Path, ...]:
+    """Site-packages dirs inside the vault ``.venv``, if that tree is present.
+
+    Isolated journeys run ``python -S`` and only see packages listed on
+    PYTHONPATH. ``sysconfig.get_paths()`` is the interpreter that launched
+    smoke, which is not always the vault ``.venv``. When that interpreter's
+    purelib/platlib is missing, configs still has to find PyYAML where
+    ``/dex-update`` actually installed it.
+    """
+    if source_root is None:
+        return ()
+    venv = source_root / ".venv"
+    if venv.is_symlink() or not venv.is_dir():
+        return ()
+    candidates = [venv / "Lib" / "site-packages"]
+    lib = venv / "lib"
+    if not lib.is_symlink() and lib.is_dir():
+        for child in sorted(lib.iterdir()):
+            if child.is_symlink() or not child.is_dir():
+                continue
+            candidates.append(child / "site-packages")
+    return tuple(
+        path
+        for path in candidates
+        if not path.is_symlink() and path.is_dir()
+    )
+
+
 def _clean_environment(
     vault: Path,
     home: Path,
@@ -1159,6 +1251,10 @@ def _clean_environment(
         site_packages = Path(sysconfig.get_paths()[key]).resolve()
         if site_packages.is_dir() and str(site_packages) not in python_paths:
             python_paths.append(str(site_packages))
+    for site_packages in _vault_site_package_dirs(source_root):
+        resolved = str(site_packages.resolve())
+        if resolved not in python_paths:
+            python_paths.append(resolved)
     safe_path, tools = release_channel.sanitized_path_with_tools(
         source_root or vault,
         ("node", "python3"),
@@ -1387,7 +1483,16 @@ def _harness_failure_run(
 
 
 def _safe_temporary_parent(source: Path) -> Path:
-    candidates = (Path("/private/tmp"), Path("/tmp"), Path("/var/tmp"), Path(tempfile.gettempdir()))
+    # Honour an explicit host temp directory first when it is outside the
+    # live vault. CI and managed runners commonly put /tmp on a small tmpfs;
+    # ignoring TMPDIR can exhaust that filesystem even when normal disk was
+    # deliberately supplied for the smoke proof.
+    candidates = (
+        Path(tempfile.gettempdir()),
+        Path("/private/tmp"),
+        Path("/var/tmp"),
+        Path("/tmp"),
+    )
     for candidate in candidates:
         try:
             resolved = candidate.resolve(strict=True)
@@ -1475,7 +1580,7 @@ def issue_mcp_once_consent_token(name: str, *, directory: Path | None = None) ->
         separators=(",", ":"),
     ).encode("utf-8")
     try:
-        os.fchmod(descriptor, 0o600)
+        fchmod(descriptor, 0o600, path=token_path)
         view = memoryview(payload)
         while view:
             written = os.write(descriptor, view)
@@ -2037,7 +2142,17 @@ def _missing_release_ref_reason(channel: str, *, server: bool = False) -> str:
 
 
 def _git_tree_paths(repo_root: Path, treeish: str) -> set[str] | None:
-    command = _git_command(repo_root, "ls-tree", "-r", "-z", "--name-only", treeish, "--", "core")
+    command = _git_command(
+        repo_root,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        treeish,
+        "--",
+        "core",
+        *(relative.as_posix() for relative in RUNNER_EXTERNAL_RELATIVES),
+    )
     if command is None:
         return None
     result = subprocess.run(
@@ -2310,13 +2425,95 @@ def _journey_mcp_startup(vault: Path, _release_root: Path) -> dict[str, str]:
             statuses.append("BROKEN")
             details.append(f"{label}: BROKEN — {_one_line(result.error or result.stderr)}")
 
+    _overlay_never_spawned_work_mcp(statuses, details, plan.get("entries") or [])
+
     if not statuses:
         return {"verdict": "OK", "detail": "MCP config has no server entries"}
     return {"verdict": _roll_up(statuses), "detail": "; ".join(details)}
 
 
+def _overlay_never_spawned_work_mcp(
+    statuses: list[str],
+    details: list[str],
+    plan_entries: object,
+) -> None:
+    """If Task Manager handshake succeeded but no live process exists, fail loudly."""
+    try:
+        index = details.index("work-mcp: OK")
+    except ValueError:
+        return
+    expected_preflight = RUNNER_ROOT / "core" / "utils" / "preflight.py"
+    if (
+        RUNNER_ROOT.is_symlink()
+        or expected_preflight.is_symlink()
+        or not expected_preflight.is_file()
+    ):
+        return
+    from core.utils import preflight as preflight_mod
+
+    if Path(preflight_mod.__file__).resolve() != expected_preflight.resolve():
+        return
+    overlay_entries = _plan_entries_for_never_spawned(
+        plan_entries, preflight_mod.SERVER_MODULES
+    )
+    if preflight_mod.WORK_MCP_NAME not in overlay_entries:
+        return
+    overlaid = preflight_mod.apply_never_spawned_overlay(
+        {"servers": {preflight_mod.WORK_MCP_NAME: {"status": "ok"}}},
+        entries=overlay_entries,
+    )
+    work = (overlaid.get("servers") or {}).get(preflight_mod.WORK_MCP_NAME) or {}
+    if work.get("status") != "error":
+        return
+    statuses[index] = "BROKEN"
+    details[index] = f"work-mcp: BROKEN — {preflight_mod.NEVER_SPAWNED_HUMAN_ERROR}"
+
+
+def _plan_entries_for_never_spawned(
+    plan_entries: object,
+    server_modules: Mapping[str, str],
+) -> dict[str, dict[str, list[str]]]:
+    """Map isolated smoke-plan scripts onto the preflight live-process check."""
+    if not isinstance(plan_entries, list):
+        return {}
+    overlay_entries: dict[str, dict[str, list[str]]] = {}
+    for entry in plan_entries:
+        if not isinstance(entry, Mapping):
+            continue
+        name = entry.get("name")
+        relative_script = entry.get("script")
+        if (
+            not isinstance(name, str)
+            or name not in server_modules
+            or not isinstance(relative_script, str)
+            or entry.get("kind") == "trusted-custom"
+            or entry.get("verdict") != "EXECUTE"
+        ):
+            continue
+        parts = Path(relative_script).parts
+        if parts[:2] != ("core", "mcp") or len(parts) != 3:
+            continue
+        overlay_entries[name] = {"args": [str(RUNNER_ROOT / relative_script)]}
+    return overlay_entries
+
+
+def _installed_skill_files(vault: Path) -> list[Path]:
+    skills: list[Path] = []
+    for relative in (Path(".claude") / "skills", Path(".claude") / "skills-custom"):
+        root = vault / relative
+        if root.is_dir():
+            skills.extend(root.glob("*/SKILL.md"))
+    return sorted(skills)
+
+
+def _skill_owner(skill: Path) -> str:
+    if skill.parent.parent.name == "skills-custom" or skill.parent.name.endswith("-custom"):
+        return "user"
+    return "shipped"
+
+
 def _journey_skills(vault: Path, _release_root: Path) -> dict[str, str]:
-    skills = sorted((vault / ".claude" / "skills").glob("*/SKILL.md"))
+    skills = _installed_skill_files(vault)
     if not skills:
         return {"verdict": "OFF", "detail": "no skills are installed"}
     expected_validator = _validator_path()
@@ -2335,14 +2532,14 @@ def _journey_skills(vault: Path, _release_root: Path) -> dict[str, str]:
     errors = []
     for skill in skills:
         label = skill.relative_to(vault).as_posix()
-        owner = "user" if skill.parent.name.endswith("-custom") else "shipped"
+        owner = _skill_owner(skill)
         errors.extend(
             f"{label} ({owner}): {error}"
             for error in validators.validate_skill_frontmatter(skill)
         )
     if errors:
         return {"verdict": "BROKEN", "detail": "; ".join(errors)}
-    user_count = sum(skill.parent.name.endswith("-custom") for skill in skills)
+    user_count = sum(_skill_owner(skill) == "user" for skill in skills)
     return {
         "verdict": "OK",
         "detail": f"validated {len(skills)} skills ({user_count} user, {len(skills) - user_count} shipped)",
@@ -2725,17 +2922,15 @@ def main(
                 release_root if release_root.is_dir() else None,
                 args.release_ref,
             )
-        except JourneyNotSetUp as exc:
-            result = {"verdict": "OFF", "detail": _one_line(exc)}
-        except JourneyPreparationError as exc:
-            result = {"verdict": "BROKEN", "detail": _one_line(exc)}
-        except JourneySafetySkip as exc:
-            result = {"verdict": "UNKNOWN", "detail": _one_line(exc)}
-        except ModuleNotFoundError as error:
-            result = {"verdict": "UNKNOWN", "detail": _missing_module_detail(error)}
-        except (OSError, PermissionError) as exc:
-            print(f"smoke preparation refused: {_one_line(exc)}", file=sys.stderr)
-            return 2
+        except Exception as exc:
+            mapped = _internal_failure_result(exc)
+            if mapped is not None:
+                result = mapped
+            elif isinstance(exc, (OSError, PermissionError)):
+                print(f"smoke preparation refused: {_one_line(exc)}", file=sys.stderr)
+                return 2
+            else:
+                raise
         else:
             result = {"verdict": "OK", "detail": "journey vault prepared safely"}
         print(json.dumps(result, separators=(",", ":")))
@@ -2748,11 +2943,15 @@ def main(
             _block_python_network()
             release_root = _internal_release_root(args.run_marker, args.release_root)
             result = INTERNAL_JOURNEYS[args._journey](vault, release_root)
-        except ModuleNotFoundError as error:
-            result = {"verdict": "UNKNOWN", "detail": _missing_module_detail(error)}
-        except (KeyError, OSError, PermissionError) as exc:
-            print(f"internal smoke journey refused: {_one_line(exc)}", file=sys.stderr)
-            return 2
+        except Exception as exc:
+            mapped = _internal_failure_result(exc)
+            if mapped is not None:
+                result = mapped
+            elif isinstance(exc, (KeyError, OSError, PermissionError)):
+                print(f"internal smoke journey refused: {_one_line(exc)}", file=sys.stderr)
+                return 2
+            else:
+                raise
         print(json.dumps(result, separators=(",", ":")))
         return 0
 

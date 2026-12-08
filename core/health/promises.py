@@ -68,7 +68,7 @@ PROMISES: tuple[HealthPromise, ...] = (
         label="Meeting sync",
         cadence=timedelta(hours=48),
         receipt_kind="json-timestamp",
-        receipt_path=".scripts/meeting-intel/processed-meetings.json",
+        receipt_path="System/.dex/processed-meetings.json",
         receipt_key="lastSync",
     ),
     HealthPromise(
@@ -106,6 +106,17 @@ PROMISES: tuple[HealthPromise, ...] = (
         receipt_path="System/obsidian-sync.log",
         activity_only=True,
     ),
+    HealthPromise(
+        id="com.dex.vault-backup",
+        label="Vault backup",
+        cadence=timedelta(days=2),
+        # backup-last-run.json is rewritten on failure as well as success, so
+        # its ``timestamp`` cannot be the receipt. last_success is copied
+        # forward on a failed run and is only advanced when a run stores a set.
+        receipt_kind="json-timestamp",
+        receipt_path="System/.dex/backup-last-run.json",
+        receipt_key="last_success",
+    ),
 )
 
 
@@ -142,9 +153,24 @@ def promise_by_id(promise_id: str) -> HealthPromise | None:
     return None
 
 
+# Meeting sync used to write its receipt under a shipped folder that an update
+# replaces. Prefer the runtime path; still honour the older file so a vault
+# that has not synced since the move does not look like it never ran.
+LEGACY_MEETING_INTEL_RECEIPT = ".scripts/meeting-intel/processed-meetings.json"
+
+
+def _receipt_path(vault_root: str | Path, promise: HealthPromise) -> Path:
+    root = Path(vault_root)
+    primary = root / promise.receipt_path
+    if primary.is_file() or promise.id != "com.dex.meeting-intel":
+        return primary
+    legacy = root / LEGACY_MEETING_INTEL_RECEIPT
+    return legacy if legacy.is_file() else primary
+
+
 def read_receipt_timestamp(vault_root: str | Path, promise: HealthPromise) -> datetime | None:
     """Read the promise's receipt without trusting anything malformed."""
-    path = Path(vault_root) / promise.receipt_path
+    path = _receipt_path(vault_root, promise)
     if not path.is_file():
         return None
     if promise.receipt_kind != "json-timestamp":
@@ -157,6 +183,15 @@ def read_receipt_timestamp(vault_root: str | Path, promise: HealthPromise) -> da
     except (OSError, json.JSONDecodeError):
         return None
     value = document.get(promise.receipt_key) if isinstance(document, dict) else None
+    if (
+        value is None
+        and promise.receipt_key == "last_success"
+        and isinstance(document, dict)
+        and document.get("ok") is True
+    ):
+        # Records written before last_success existed still prove a success
+        # when ok is true; treating them as "never" would false-alarm on update.
+        value = document.get("timestamp")
     parsed = parse_timestamp(value)
     return parsed.astimezone(timezone.utc) if parsed is not None else None
 
@@ -186,6 +221,7 @@ __all__ = [
     "PROMISES",
     "HealthPromise",
     "PromiseAudit",
+    "LEGACY_MEETING_INTEL_RECEIPT",
     "audit_promise",
     "promise_by_id",
     "read_receipt_timestamp",

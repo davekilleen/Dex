@@ -296,6 +296,76 @@ def test_symlink_and_oversized_sources_are_refused_and_excluded_honestly(
     assert b"SENTINEL_FROM_OUTSIDE" not in assessment.canonical_assessment_bytes()
 
 
+def test_stock_file_over_source_read_bound_is_proved_when_catalog_has_hash(
+    tmp_path: Path,
+) -> None:
+    """DEX-248: checkup must hash a vouched shipped asset larger than 1 MiB."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    large_path = "docs/assets/dex-hero.gif"
+    large_bytes = b"GIF89a" + b"\x00" * (1024 * 1024)
+    write_file(vault, SHIPPED_SKILL, SHIPPED_BYTES)
+    write_file(vault, large_path, large_bytes)
+    manifest = write_manifest(vault, [SHIPPED_SKILL, large_path])
+    document = with_catalog_identity(
+        {
+            "catalog_version": 2,
+            "release": {
+                "version": "1.73.0",
+                "channel": "release",
+                "immutable_distribution_tag_pattern": "dist/release/v1.73.0-<release-commit-prefix>",
+                "source_commit": SOURCE_COMMIT,
+                "manifest": {
+                    "path": "System/.installed-files.manifest",
+                    "sha256": hashlib.sha256(manifest).hexdigest(),
+                },
+            },
+            "items": [
+                {
+                    "id": "daily-plan",
+                    "kind": "skill",
+                    "version": "1.0.0",
+                    "files": [
+                        {
+                            "path": SHIPPED_SKILL,
+                            "sha256": hashlib.sha256(SHIPPED_BYTES).hexdigest(),
+                            "ownership_class": "brain",
+                        },
+                        {
+                            "path": large_path,
+                            "sha256": hashlib.sha256(large_bytes).hexdigest(),
+                            "ownership_class": "brain",
+                        },
+                    ],
+                    "dependencies": [],
+                    "capabilities": [],
+                    "rewind": {
+                        "acknowledgement_required": True,
+                        "token": "rewind:daily-plan@1.0.0",
+                    },
+                }
+            ],
+            "integrity": {"catalog_sha256": "0" * 64, "signatures": []},
+        }
+    )
+    write_file(
+        vault,
+        "System/.release-catalog.json",
+        canonical_catalog_bytes(document),
+    )
+
+    assessment = assess(vault)
+    unproved = {
+        exclusion.path
+        for exclusion in assessment.exclusions
+        if exclusion.reason == "release-identity-unproved"
+    }
+
+    assert large_path not in unproved
+    assert assessment.completeness == "OK"
+    assert assessment.verdict == "OK"
+
+
 def test_canonical_assessment_is_byte_identical_across_runs(tmp_path: Path) -> None:
     vault = _linked_customized_vault(tmp_path)
 
@@ -723,6 +793,42 @@ def test_model_and_planning_import_without_third_party_packages() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_the_vaults_own_git_directory_never_blocks_completeness(
+    tmp_path: Path,
+) -> None:
+    """Every real vault is a git repository. Its own top-level .git is denied
+    by the contract (never read, never descended), so it must not create the
+    dependency-tree exclusion that made completeness UNKNOWN — and the Capsule
+    route unreachable — on every production vault."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _install_verified_catalog(vault)
+    (vault / ".git").mkdir()
+
+    assessment = assess(vault)
+
+    assert (".git", "dependency-tree-excluded") not in {
+        (item.path, item.reason) for item in assessment.exclusions
+    }
+    assert assessment.completeness == "OK"
+
+
+def test_an_embedded_repositorys_git_directory_is_still_excluded(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _install_verified_catalog(vault)
+    (vault / "04-Projects" / "clone" / ".git").mkdir(parents=True)
+    write_file(vault, "04-Projects/clone/.git/config", b"[core]\n")
+
+    assessment = assess(vault)
+
+    reasons = {(item.path, item.reason) for item in assessment.exclusions}
+    assert ("04-Projects/clone", "embedded-repository") in reasons
+    assert assessment.completeness == "UNKNOWN"
+
+
 def test_dependency_tree_is_excluded_instead_of_becoming_customizations(
     tmp_path: Path,
 ) -> None:
@@ -734,18 +840,27 @@ def test_dependency_tree_is_excluded_instead_of_becoming_customizations(
     assessment = assess(vault)
 
     assert "node_modules/example/index.js" not in _records_by_path(assessment)
-    assert (
-        "node_modules",
-        "dependency-tree-excluded",
-    ) in {(item.path, item.reason) for item in assessment.exclusions}
-    assert assessment.completeness == "UNKNOWN"
+    exclusion = next(
+        item.to_dict()
+        for item in assessment.exclusions
+        if item.path == "node_modules"
+    )
+    assert exclusion == {
+        "path": "node_modules",
+        "reason": "dependency-tree-excluded",
+        "guidance": (
+            "This path is intentionally excluded from customization capture. "
+            "Leave it where it is; do not move it into a notes folder."
+        ),
+    }
+    assert assessment.completeness == "OK"
     assert assessment.records == ()
     assert assessment.edges == ()
     assert assessment.groups == ()
     assert assessment.identity.inventory_path_count > 0
     assert assessment.identity.customization_count == 0
     assert assessment.identity.edge_count == 0
-    assert assessment.to_dict()["partial"] is True
+    assert "partial" not in assessment.to_dict()
 
 
 def test_remapped_edge_target_uses_same_canonical_path_as_its_record(

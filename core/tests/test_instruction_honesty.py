@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from core import paths
 from core.integrations import post_update_check
 from core.integrations.google import setup as google_setup
 from core.integrations.notion import setup as notion_setup
@@ -424,6 +425,32 @@ def test_reset_uses_the_canonical_onboarding_route_without_moving_user_content()
     assert "A reset does not rename, merge\n  or move your content." in reset
     assert "Never create folders, move files, or edit `CLAUDE.md` or `System/user-profile.yaml`\nby hand" in reset
 
+    # The carry-forward guarantee: a completed vault keeps every setting the
+    # user does not re-answer, and the skill must both promise it and teach
+    # the honest preview that proves it.
+    assert "**Carried forward:**" in reset
+    assert "profile_changes" in reset
+    assert "Rooms the user disabled stay disabled" in reset
+    assert "`priority_limits` survives" in reset
+    assert "original setup date" in reset
+
+    # force_new re-arms the calendar and harness gates; the skill must warn
+    # that finalize refuses until both are replayed.
+    assert "clears the calendar answer and\n   the harness confirmation" in reset
+    assert "refuses to run" in reset
+
+    # The pre-change snapshot and its verification: finalize captures the two
+    # settings files and the room states before rewriting, and the skill must
+    # relay the verification honestly instead of declaring success itself —
+    # including the restore path when the check fails.
+    assert "**Snapshotted and checked:**" in reset
+    assert "transition_verification" in reset
+    assert "Lost: none." in reset
+    assert "say so plainly instead of declaring\n   success" in reset
+    assert "restore_transition_capsule" in reset
+    assert "`dry_run=false`" in reset
+    assert "it is not a backup of anything else" in reset
+
     for retired_promise in (
         "Create new folder structure",
         "Move existing content",
@@ -458,6 +485,14 @@ def test_week_skills_read_the_users_working_week_for_timing() -> None:
     assert "`working_week.days`" in week_review
     assert "last working day" in week_review
     assert "Friday/end of week" not in week_review
+
+
+def test_week_plan_writes_machine_readable_quarterly_goal_links() -> None:
+    week_plan = _read(".claude/skills/week-plan/SKILL.md")
+
+    assert "Use the exact `goal_id` returned by the planning tools" in week_plan
+    assert week_plan.count("- Quarterly goal: [Qx-YYYY-goal-N]") == 3
+    assert "[Q1 Goal #X]" not in week_plan
 
 
 def test_onboarding_runs_the_first_week_reveal_before_tool_discovery() -> None:
@@ -588,7 +623,12 @@ def test_email_aware_plans_do_not_silently_skip_a_broken_mail_index() -> None:
         instructions = _read(relative)
         assert "mail.apple-search" in instructions, relative
         assert "do not silently skip" in instructions.lower(), relative
-        assert "python3 core/utils/doctor.py --deep" in instructions, relative
+        assert "python3 core/utils/doctor.py --only mail.apple-search" in instructions, relative
+        assert "not `--deep`" in instructions, relative
+        assert "a registered server or OS permission is not consent" in instructions, relative
+        assert "skip Apple Mail silently" in instructions, relative
+        assert "do not query Apple Mail" in instructions, relative
+        assert "Never fall back to Apple Mail" in instructions, relative
 
 
 def test_apple_mail_setup_installs_only_the_runtime_mac_ci_proves() -> None:
@@ -610,3 +650,251 @@ def test_apple_mail_setup_names_serving_process_full_disk_access() -> None:
     assert "~/Library/Mail" in setup
     assert "Do **not** grant it to Dex, Claude, or the ordinary MCP server process." not in setup
     assert "fresh-looking index can still be frozen" in setup or "write a fresh" in setup
+
+
+def test_apple_mail_setup_closes_live_sessions_before_index_refresh() -> None:
+    setup = _read(".claude/skills/apple-mail-setup/SKILL.md")
+
+    assert "Quit every Dex, Claude, or Cursor session that is using Mail search" in setup or (
+        "quit every Dex, Claude, or Cursor session that is using Mail search" in setup
+    )
+    assert "holds the search-index lock" in setup
+
+
+def test_apple_mail_setup_registers_the_server_with_watch() -> None:
+    setup = _read(".claude/skills/apple-mail-setup/SKILL.md")
+
+    assert "claude mcp add --scope user apple-mail -- apple-mail-mcp serve --watch" in setup
+    assert "claude mcp add --scope user apple-mail -- apple-mail-mcp serve\n" not in setup
+    assert "safe with several" in setup
+    assert "only one of them writes the index" in setup
+
+
+def test_calendar_setup_treats_editor_as_first_class_surface() -> None:
+    paths = (
+        ".claude/skills/calendar-setup/SKILL.md",
+        "docs/Dex_System/Calendar_Setup.md",
+        "06-Resources/Dex_System/Calendar_Setup.md",
+    )
+    for relative in paths:
+        text = _read(relative)
+        lower = text.lower().replace("**", "")
+        assert "System Settings" in text, relative
+        assert "Privacy & Security" in text, relative
+        assert "Calendars" in text, relative
+        assert "VS Code" in text, relative
+        assert "Cursor" in text, relative
+        assert "does not transfer" in lower or "does not carry over" in lower, relative
+        assert "reinstall" in lower, relative
+        assert "Claude Code" not in text, relative
+        assert "The script will show a macOS permission dialog" not in text, relative
+        assert "Click 'OK' when the dialog appears" not in text, relative
+        assert "Run Dex from a standalone terminal window" not in text, relative
+        assert 'Find "Python" or "python3" in the list' not in text, relative
+
+    skill = _read(".claude/skills/calendar-setup/SKILL.md")
+    assert "Dex will open a small helper so macOS can ask" in skill
+    assert "first-class Calendar surfaces" in skill
+    assert "Do not promise that a Mac permission dialog will appear" in skill
+    assert "Do not send them to a standalone terminal as the only path" in skill
+    assert "codesign -s -" in skill
+    assert "rebuilding" in skill.lower() and "grant" in skill.lower()
+    assert "DEX_HELPER_DEV=1" in skill
+    assert "macos_privacy_helper install" in skill
+    assert "pip3 install" not in skill
+    assert "pyobjc-framework-EventKit" not in skill
+    assert "granting Terminal, Python, or python3 is enough" in skill
+
+
+def test_reminders_docs_and_skills_say_vscode_cannot_switch_reminders_on() -> None:
+    for relative in (
+        "docs/Dex_System/Calendar_Setup.md",
+        "06-Resources/Dex_System/Calendar_Setup.md",
+    ):
+        text = _read(relative)
+        assert "Dex will open a small helper so macOS can ask" in text, relative
+        assert "Reminders cannot be switched on from that app" in text, relative
+        assert "Install Dex Helper" in text or "install Dex Helper" in text, relative
+        assert "Dex Helper" in text, relative
+        assert "pip3 install" not in text, relative
+        assert "pyobjc-framework-EventKit" not in text, relative
+        assert "Grant it for the same editor app if you use those features" not in text, relative
+        assert "Claude Code" not in text, relative
+
+    for relative in (
+        ".claude/skills/daily-plan/SKILL.md",
+        ".claude/skills/daily-plan/AGENT_INSTRUCTIONS.md",
+        ".claude/skills/daily-review/SKILL.md",
+        ".claude/skills/daily-review/AGENT_INSTRUCTIONS.md",
+        ".claude/skills/week-review/SKILL.md",
+    ):
+        text = _read(relative)
+        assert "can't be switched on from inside VS Code" in text, relative
+        assert "Claude app or Terminal" in text, relative
+        assert "Do not skip that case silently" in text or "do not raise it again" in text, relative
+        assert "macOS never shows the permission dialog to that process" not in text, relative
+
+
+def test_helper_signing_is_documented_as_a_later_approved_step() -> None:
+    guide = _read("docs/macos-privacy-helper.md")
+    build = _read("core/macos/dex-helper/build.sh")
+    sign = _read("core/macos/dex-helper/sign-and-notarize.sh")
+    assert "ad-hoc" in guide.lower()
+    assert "codesign -s -" in guide or "codesign --sign -" in guide
+    assert "rebuilding resets" in guide.lower()
+    assert "later" in guide.lower()
+    assert "explicit" in guide.lower() and "approval" in guide.lower()
+    assert "Do not add signing secrets" in guide
+    assert "sign-and-notarize.sh" in guide
+    assert "dex-notary" in guide
+    assert "notarytool" not in build
+    assert "stapler" not in build
+    assert "codesign --force --sign -" in build or "codesign --force -s -" in build
+    assert "Developer ID Application: DAVID EDWARD KILLEEN (6WVLPMNTL5)" in sign
+    assert "--keychain-profile" in sign and "dex-notary" in sign
+    for line in build.splitlines():
+        command = line.split("#", 1)[0].strip()
+        if command:
+            assert "notarytool" not in command
+            assert "stapler" not in command
+            if command.split()[:1] == ["codesign"]:
+                assert "--sign -" in command or "-s -" in command
+
+
+def test_goal_backlog_grooming_never_deletes_silently_and_offers_once() -> None:
+    """The grooming skill's two ratified promises: no silent removals, no nagging."""
+    grooming = _read(".claude/skills/goal-backlog/SKILL.md")
+
+    # Never delete or move a task without showing exactly what changes.
+    assert "**Never delete or move a task silently.**" in grooming
+    assert "you show the exact lines that will change" in grooming
+    assert "Show the exact lines that will be removed and get an explicit yes" in grooming
+    assert "Never batch-delete on one blanket approval" in grooming
+
+    # Completion is not the only exit, and Someday parks without destroying.
+    assert "completion is not the only exit" in grooming.lower()
+    assert "Nothing is deleted; moving the lines back revives the task." in grooming
+    assert "Marking a task done to tidy it away" in grooming
+
+    # Provisional goals: offer to structure them once, then drop it.
+    assert "Offer **once**" in grooming
+    assert "don't raise it again this session" in grooming
+    assert "don't repeat the offer per goal" in grooming
+
+    # Degradation is honest: an off room or failed read never becomes fake grooming.
+    assert "one calm line" in grooming
+    assert "say the backlog could not be checked" in grooming.lower()
+    assert "Do not improvise a grooming pass from grep" in grooming
+
+
+def test_planning_skills_pull_from_the_groomed_backlog_not_prose() -> None:
+    """/week-plan reads the groomed order; /triage only offers a queue jump when one exists."""
+    week_plan = _read(".claude/skills/week-plan/SKILL.md")
+    triage = _read(".claude/skills/triage/SKILL.md")
+
+    # The prose-only instruction is gone; a concrete call path replaces it.
+    assert "Find tasks that could advance stalled goals" not in week_plan
+    assert "get_weekly_planning_context()" in week_plan
+    assert "`next_up_tasks`" in week_plan
+    assert "`get_goal_backlog(goal_id)`" in week_plan
+    assert "Say it once for the whole plan, not per goal" in week_plan
+
+    # Triage asks the queue-jump question only for goals with a groomed order.
+    assert "get_goal_backlog(goal_id)" in triage
+    assert "set_task_next_up" in triage
+    assert "If the goal has no next-up order, say nothing" in triage
+
+
+def test_change_job_relays_verification_stops_on_failure_and_never_deletes() -> None:
+    """The guided transition's ratified promises, pinned against drift."""
+    transition = _read(".claude/skills/change-job/SKILL.md")
+
+    # Carry-forward is promised up front and the verification is relayed, not
+    # invented: the skill delegates to reset's canonical route and repeats the
+    # honest preview and after-check summary word for word.
+    assert "Every setting you don't re-answer carries forward unchanged" in transition
+    assert "follow its steps 2–5 exactly" in transition
+    assert "`profile_changes`" in transition
+    assert "`transition_verification` summary word for word" in transition
+    assert "Carried forward: N settings. Lost: none." in transition
+
+    # A failed after-check stops everything; later passes never run on top of
+    # a suspect profile, and the snapshot restore is offered, preview first.
+    assert "**If verification fails, stop the whole transition.**" in transition
+    assert "Do not run any later pass." in transition
+    assert "restore_transition_capsule" in transition
+    assert "preview first (it defaults to a dry run)" in transition
+    assert "`dry_run=false` only if they confirm" in transition
+
+    # Archive, never delete — and the archive pass previews every move.
+    assert "**Nothing is deleted, and nothing moves without a yes.**" in transition
+    assert "Nothing was deleted at any step." in transition
+    assert "show the exact source → destination for each file first" in transition
+    assert "stop on that conflict and keep both versions — never overwrite" in transition
+    assert "**Deleting anything, ever.**" in transition
+
+    # Projects are walked one at a time, each with its own confirmation.
+    assert "one at a time" in transition
+    assert "never as a batch" in transition
+    assert "Every project gets its own answer" in transition
+    assert "never apply one blanket yes" in transition
+
+    # Old-employer connections are listed for review, never auto-removed.
+    assert "I never remove a connection myself" in transition
+    assert "**Removing an integration or connection automatically.**" in transition
+    assert "only ever removed by the user" in transition
+
+    # The question script stays single-sourced; profile files stay tool-owned.
+    assert ".claude/flows/onboarding.md" in transition
+    assert "this skill never restates it" in transition
+    assert "written only by the onboarding tools, never by hand from here" in transition
+
+    # Degradation is honest when the people re-sort tool is unavailable.
+    assert "say the people re-sort could not be run" in transition
+    assert "never move person pages by hand" in transition
+
+    # And the reset skill routes the big transition here instead of absorbing it.
+    reset = _read(".claude/skills/reset/SKILL.md")
+    assert "use `change-job` instead" in reset
+
+
+# --- briefing skills must refresh the meeting record before they read it ---
+
+_MEETINGS_FOLDER = str(paths.MEETINGS_DIR.relative_to(paths.VAULT_ROOT))
+
+# Skills whose whole job is to brief someone on something imminent. For these,
+# a stale read is indistinguishable from an empty one in the output, so the
+# refresh has to happen before the read rather than being left to chance.
+_BRIEFING_SKILLS = ("daily-plan", "daily-review", "meeting-prep")
+
+
+@pytest.mark.parametrize("skill", _BRIEFING_SKILLS)
+def test_briefing_skills_refresh_the_meeting_record_before_reading_it(skill: str) -> None:
+    body = (REPO_ROOT / ".claude" / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+
+    read_at = body.find(_MEETINGS_FOLDER)
+    assert read_at != -1, f"{skill} no longer reads the meeting record; retire this case"
+
+    refresh_at = body.find("/process-meetings")
+    assert refresh_at != -1, (
+        f"{skill} reads the meeting record but never processes it first. Anything captured "
+        "locally since the last processing run is invisible, and the brief looks complete "
+        "rather than stale."
+    )
+    assert refresh_at < read_at, (
+        f"{skill} refreshes the meeting record only after reading it, which is too late to "
+        "affect the brief."
+    )
+
+
+def test_apple_mail_setup_discloses_and_records_consent_before_local_access() -> None:
+    setup = _read(".claude/skills/apple-mail-setup/SKILL.md")
+    decision = setup.index("After an explicit yes")
+    assert setup.index("local — not connector-based") < decision
+    assert setup.index("Full Disk Access is broad") < decision
+    assert setup.index("refreshes that private index in the background") < decision
+    assert decision < setup.index("dex-local-consent") < setup.index("which apple-mail-mcp")
+    assert "If the user declines, stop without probing or accessing Mail" in setup
+    assert 'rm -f "$HOME/.apple-mail-mcp/dex-local-consent"' in setup
+    assert "claude mcp remove --scope user apple-mail" in setup
+    assert "Do not delete their Mail data" in setup

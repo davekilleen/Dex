@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 from datetime import date, datetime
 from pathlib import Path
@@ -33,6 +34,29 @@ def _call_tool(name: str, arguments: dict | None = None) -> dict:
     return _decode_tool_result(
         asyncio.run(work_server.handle_call_tool(name, arguments or {}))
     )
+
+
+def _force_windows_cp1252(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make locale-default text opens behave like Windows cp1252."""
+    original_open = io.open
+
+    def windows_default_open(
+        file,
+        mode="r",
+        buffering=-1,
+        encoding=None,
+        errors=None,
+        newline=None,
+        closefd=True,
+        opener=None,
+    ):
+        if "b" not in mode and encoding in (None, "locale"):
+            encoding = "cp1252"
+        return original_open(
+            file, mode, buffering, encoding, errors, newline, closefd, opener
+        )
+
+    monkeypatch.setattr(io, "open", windows_default_open)
 
 
 @pytest.fixture
@@ -207,6 +231,147 @@ def test_valid_weekly_priority_link_round_trips_into_week_progress(task_vault):
     linked = next(item for item in progress["priorities"] if item["priority_id"] == priority_id)
     assert linked["tasks_total"] == 1
     assert linked["tasks_done"] == 0
+
+
+def test_week_progress_reads_utf8_priority_with_windows_default(
+    task_vault, monkeypatch
+):
+    task_vault["priorities"].write_text(
+        "# Week Priorities\n\n"
+        "1. Ship customer launch — **Test Pillar** ^week-2026-W36-p1\n\n"
+        "## 📝 Notes\n",
+        encoding="utf-8",
+    )
+    _force_windows_cp1252(monkeypatch)
+
+    progress = _call_tool("get_week_progress")
+
+    assert [priority["title"] for priority in progress["priorities"]] == [
+        "Ship customer launch"
+    ]
+
+
+def test_create_task_reads_utf8_vault_files_with_windows_default(
+    task_vault, monkeypatch
+):
+    task_vault["tasks"].write_text(
+        "# Tasks\n\n## 📝 Notes\n\n## Next Week\n",
+        encoding="utf-8",
+    )
+    task_vault["goals"].write_text(
+        "# Quarter Goals\n\n## 📊 Pillar Alignment\n",
+        encoding="utf-8",
+    )
+    _force_windows_cp1252(monkeypatch)
+
+    created = _call_tool(
+        "create_task",
+        {
+            "title": "Draft customer launch briefing document",
+            "pillar": "pillar_1",
+        },
+    )
+
+    assert created["success"] is True
+    written = task_vault["tasks"].read_text(encoding="utf-8")
+    assert "Draft customer launch briefing document" in written
+    assert "📝" in written
+    assert "📊" in task_vault["goals"].read_text(encoding="utf-8")
+
+
+def test_write_vault_text_failed_encode_does_not_truncate(task_vault):
+    original = "# Tasks\n\n## 📝 Notes\nKeep this.\n"
+    task_vault["tasks"].write_text(original, encoding="utf-8")
+
+    with pytest.raises(UnicodeEncodeError):
+        work_server.write_vault_text(
+            task_vault["tasks"],
+            "# Tasks\n\n## 📝 Notes\n",
+            encoding="ascii",
+        )
+
+    assert task_vault["tasks"].read_text(encoding="utf-8") == original
+
+
+def test_work_server_vault_text_io_never_uses_locale_codec():
+    source = Path(work_server.__file__).read_text(encoding="utf-8")
+    leftover = []
+    in_helper = False
+    for lineno, line in enumerate(source.splitlines(), 1):
+        if line.startswith("def read_vault_text(") or line.startswith(
+            "def write_vault_text("
+        ) or line.startswith("def open_vault_text("):
+            in_helper = True
+            continue
+        if in_helper:
+            if line and not line[0].isspace():
+                in_helper = False
+            else:
+                continue
+        if (
+            ".read_text(" in line
+            or ".write_text(" in line
+            or ".open(" in line
+            or ("open(" in line and "open_vault_text(" not in line)
+        ):
+            leftover.append(f"{lineno}:{line.strip()}")
+    assert leftover == []
+
+
+def test_public_week_progress_counts_completed_task_named_in_success_criteria(
+    task_vault,
+):
+    priority_id = "week-2026-W28-p3"
+    task_id = "task-20260711-062"
+    task_vault["priorities"].write_text(
+        "# Week Priorities\n\n"
+        f"3. Restore customer confidence — **Test Pillar** ^{priority_id}\n"
+        f"   - Success criteria: Complete {task_id} and share the result\n",
+        encoding="utf-8",
+    )
+    task_vault["tasks"].write_text(
+        "# Tasks\n\n## Done\n"
+        f"- [x] Share customer recovery result ^{task_id} ✅ 2026-07-11 16:30\n"
+        "   - Pillar: Test Pillar | Priority: P1\n",
+        encoding="utf-8",
+    )
+
+    progress = _call_tool("get_week_progress")
+    priority = next(
+        item for item in progress["priorities"]
+        if item["priority_id"] == priority_id
+    )
+
+    assert priority == {
+        "priority_id": priority_id,
+        "title": "Restore customer confidence",
+        "pillar": "Test Pillar",
+        "linked_goal_id": None,
+        "status": "complete",
+        "tasks_done": 1,
+        "tasks_total": 1,
+        "warning": None,
+    }
+
+
+def test_comma_form_priority_is_visible_in_week_tools(task_vault):
+    priority_id = "week-2026-W36-p1"
+    task_vault["priorities"].write_text(
+        "# Week Priorities\n\n"
+        f"1. **Finish customer evidence**, **Test Pillar** ^{priority_id}\n",
+        encoding="utf-8",
+    )
+
+    priorities = _call_tool(
+        "get_week_priorities",
+        {"week_date": "2026-08-31"},
+    )
+    progress = _call_tool("get_week_progress")
+
+    assert priorities["count"] == 1
+    assert [item["priority_id"] for item in priorities["priorities"]] == [priority_id]
+    assert progress["summary"]["total"] == 1
+    assert [item["priority_id"] for item in progress["priorities"]] == [priority_id]
 
 
 def test_invalid_weekly_priority_lists_available_ids_without_writing(task_vault):
@@ -642,6 +807,90 @@ def test_completion_normalizes_old_and_new_layouts_with_anchor_last(
     assert parsed["title"] == "Finish launch report"
 
 
+def test_status_tool_completes_blocked_canonical_task_and_open_copy(
+    task_vault, monkeypatch
+):
+    task_id = "task-20260711-049"
+    task_vault["tasks"].write_text(
+        f"# Tasks\n\n## Blocked\n- [b] Ship launch brief ^{task_id}\n",
+        encoding="utf-8",
+    )
+    archive_file = task_vault["root"] / "05-Areas" / "Projects" / "Launch.md"
+    archive_file.parent.mkdir(parents=True)
+    archive_file.write_text(
+        f"# Launch\n\n- [ ] Ship launch brief ^{task_id}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(work_server, "_tz_now", lambda: datetime(2026, 7, 11, 21, 15))
+
+    result = _call_tool(
+        "update_task_status",
+        {"task_id": task_id, "status": "d"},
+    )
+
+    assert result["success"] is True
+    assert result["instances_found"] == 2
+    expected_line = (
+        "- [x] Ship launch brief ✅ 2026-07-11 21:15 "
+        f"^{task_id}"
+    )
+    assert task_vault["tasks"].read_text(encoding="utf-8").splitlines()[-1] == (
+        expected_line
+    )
+    assert archive_file.read_text(encoding="utf-8").splitlines()[-1] == expected_line
+
+
+def test_status_tool_marks_every_task_copy_blocked(task_vault):
+    task_id = "task-20260711-050"
+    task_vault["tasks"].write_text(
+        f"# Tasks\n\n## Next\n- [ ] Wait for customer evidence ^{task_id}\n",
+        encoding="utf-8",
+    )
+    project_file = task_vault["root"] / "04-Projects" / "Launch.md"
+    project_file.parent.mkdir(parents=True)
+    project_file.write_text(
+        f"# Launch\n\n- [ ] Wait for customer evidence ^{task_id}\n",
+        encoding="utf-8",
+    )
+
+    result = _call_tool(
+        "update_task_status",
+        {"task_id": task_id, "status": "b"},
+    )
+
+    assert result["success"] is True
+    assert result["status"] == "blocked"
+    assert result["instances_found"] == 2
+    expected_line = f"- [b] Wait for customer evidence ^{task_id}"
+    assert task_vault["tasks"].read_text(encoding="utf-8").splitlines()[-1] == (
+        expected_line
+    )
+    assert project_file.read_text(encoding="utf-8").splitlines()[-1] == expected_line
+
+
+def test_status_tool_finds_and_completes_blocked_task_by_title(
+    task_vault, monkeypatch
+):
+    task_id = "task-20260711-051"
+    task_vault["tasks"].write_text(
+        f"# Tasks\n\n## Blocked\n- [b] Publish launch brief ^{task_id}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(work_server, "_tz_now", lambda: datetime(2026, 7, 11, 21, 15))
+
+    result = _call_tool(
+        "update_task_status",
+        {"task_title": "Publish launch brief", "status": "d"},
+    )
+
+    assert result["success"] is True
+    assert result["status"] == "completed"
+    assert task_vault["tasks"].read_text(encoding="utf-8").splitlines()[-1] == (
+        "- [x] Publish launch brief ✅ 2026-07-11 21:15 "
+        f"^{task_id}"
+    )
+
+
 @pytest.mark.parametrize(
     "task_line",
     [
@@ -740,6 +989,11 @@ def test_python_meeting_cache_recurses_dated_folders_and_skips_queue(
         encoding="utf-8",
     )
     monkeypatch.setattr(work_server, "get_meetings_dir", lambda: meetings_dir)
+    monkeypatch.setattr(
+        work_server,
+        "get_archived_meetings_dir",
+        lambda: task_vault["root"] / "07-Archives" / "Meetings",
+    )
 
     result = work_server.rebuild_meeting_cache_data()
 
@@ -751,3 +1005,30 @@ def test_python_meeting_cache_recurses_dated_folders_and_skips_queue(
         f"00-Inbox/Meetings/{day}/customer-sync.md"
     )
     assert cache["meetings"][0]["action_items"] == ["Close old loop", "Close new loop"]
+
+
+def test_two_task_ids_on_one_line_are_left_unchanged(task_vault, monkeypatch):
+    first = "task-20260101-001"
+    second = "task-20260101-002"
+    archive = task_vault["root"] / "07-Archives" / "Reviews" / "week.md"
+    archive.parent.mkdir(parents=True)
+    archive_line = (
+        f"- [ ] Due today, not done: Alpha ^{first}, Beta ^{second}\n"
+    )
+    archive.write_text("# Review\n\n" + archive_line, encoding="utf-8")
+    task_vault["tasks"].write_text(
+        "# Tasks\n\n"
+        f"- [ ] Alpha ^{first}\n"
+        f"- [ ] Beta ^{second}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(work_server, "_tz_now", lambda: datetime(2026, 1, 1, 10, 0))
+
+    result = work_server.update_task_status_everywhere(second, "d")
+
+    tasks = task_vault["tasks"].read_text(encoding="utf-8")
+    assert f"- [x] Beta ✅ 2026-01-01 10:00 ^{second}" in tasks
+    assert f"- [ ] Alpha ^{first}" in tasks
+    assert archive.read_text(encoding="utf-8").endswith(archive_line)
+    failed = result.get("failed_files") or []
+    assert any("more than one task id" in str(item.get("error", "")) for item in failed)

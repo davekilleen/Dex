@@ -8,9 +8,12 @@ needs the user (triage decisions, task creation confirmations, goal-link
 confirmations) is flagged in your final report and handled by the main
 conversation.
 
+Do not harvest improvement ideas. The morning plan must not turn chat history
+into the improvements backlog.
+
 **Target date:** {{TARGET_DATE}} ({{DAY_NAME}}, {{MONTH}} {{DD}})
 
-**Write the draft plan to:** `07-Archives/Plans/{{TARGET_DATE}}.md`
+**Write the draft plan to the resolved daily-plan folder.** Default is `00-Inbox/Daily_Plans/{{TARGET_DATE}}.md`. If `System/folder-paths.yaml` has `daily_plans:`, use that folder. If dated daily plans already exist in one other folder, write there and do not move them to the inbox default.
 
 **Note:** PostToolUse hooks from the parent skill do not fire in this subagent
 context. Do not rely on hook-driven side effects for any write you make.
@@ -19,9 +22,27 @@ context. Do not rely on hook-driven side effects for any write you make.
 
 ## Phase 1: Context Gathering
 
-Gather ALL of the following, in parallel where possible. If any source fails or
-an optional integration is not set up, skip it silently and note the skipped
-source in your final report. Never error to the user.
+Gather ALL of the following. If any source fails or an optional integration is
+not set up, skip it silently and note the skipped source in your final report.
+Never error to the user.
+
+**Issue the steps in three batches, each as one turn of parallel tool calls.**
+The numbered steps below are a checklist, not an order of execution. Running
+them one after another is what made this brief take minutes; nothing in batch
+A depends on anything else in batch A.
+
+- **Batch A (independent reads, one turn):** 1.1 week progress, 1.2 calendar,
+  1.4 commitments and feeds, 1.5 tasks, 1.6 work summary, 1.7 completed
+  reminders, 1.8 Dex Inbox, 1.9 email connection check, 1.10 chat connection
+  check, 1.12 ideas, and the profile read plus note listing for 1.13.
+- **Batch B (needs batch A's results, one turn):** 1.3 meeting context for
+  every meeting, 1.9 and 1.10 queries for connected sources, 1.11 semantic
+  queries, and the `lookup_person` calls for 1.13.
+- **Batch C (writes):** the 1.7 task status updates, the 1.13 person-page
+  updates, then Phase 3.
+
+Every step's own rules, gates, and post-conditions still apply exactly as
+written; batching changes when a call is issued, never whether it is made.
 
 ### 1.1 Week Progress
 
@@ -33,6 +54,24 @@ Extract: day of week, days remaining, priority status (complete / in_progress /
 not_started), warnings for priorities with no activity.
 
 ### 1.2 Calendar + Capacity
+
+Read `calendar.provider` from `System/user-profile.yaml` before any calendar call.
+
+**If `provider` is `google`:** use Google Workspace MCP, not calendar-mcp event tools.
+
+Read `calendar.work_calendar` from the same profile. Call `list_calendars(detailed=true)` first. Match `work_calendar` against a returned calendar summary, id, or primary flag, then pass that calendar's id. If `work_calendar` is missing or `primary`, use `primary`. Do not pass a display name as calendar_id. Set max_results high enough that a stacked day is not truncated.
+
+```
+Use: list_calendars(detailed=true)
+Use: get_events(time_min="{{TARGET_DATE}}", time_max="{{TARGET_DATE_PLUS_1}}", calendar_id="<resolved id or primary>", max_results=2500, detailed=true)
+Use: analyze_calendar_capacity(days_ahead=1, events=[...mapped from get_events...])
+```
+
+Map returned events into the shape `analyze_calendar_capacity` expects (`title`, `date` as `YYYY-MM-DD`, `duration_minutes`, `attendees`, `all_day`). Apply CLAUDE.md's **Calendar response confidence contract** to the outcome: a missing or failing Google Workspace calendar tool is not an empty day, and do not call `analyze_calendar_capacity` with missing results. If the tools are unavailable or not connected, point to `/google-workspace-setup` using that skill's existing copy. Do not invent new privacy or consent language.
+
+**If `provider` is `none`:** skip calendar gathering. Do not call calendar-mcp event tools. Do not treat the day as open.
+
+**If `provider` is `apple`, missing, or any other value:** use calendar-mcp:
 
 ```
 Use: calendar_get_events_with_attendees(start_date="{{TARGET_DATE}}", end_date="{{TARGET_DATE_PLUS_1}}")
@@ -101,7 +140,9 @@ Use: reminders_list_completed(list_name="Dex Today")
 For each completed item, match it to an existing task by title and update it:
 `update_task_status(task_title="...", status="d")`. This is a mechanical sync of
 completions the user already made; record what was synced. If the Reminders
-tools are unavailable, skip silently.
+tools are unavailable, skip silently, except when the tool says Reminders
+can't be switched on from inside VS Code — tell the user that one calm line
+(use the Claude app or Terminal for Reminders) and do not raise it again.
 
 ### 1.8 Mobile Capture Check
 
@@ -110,18 +151,34 @@ Use: reminders_list_items(list_name="Dex Inbox")
 ```
 
 If items are found, list them in your report for triage. Do NOT create tasks
-from them; triage is an interactive step in the main conversation.
+from them; triage is an interactive step in the main conversation. If the
+Reminders tools are unavailable, skip silently, except when the tool says
+Reminders can't be switched on from inside VS Code — tell the user that one
+calm line (use the Claude app or Terminal for Reminders) and do not raise it
+again.
 
 ### 1.9 Email Intelligence (if connected)
 
-Check `System/integrations/config.yaml`. Also treat a registered `apple-mail-mcp`
-server as connected. Before querying any connected email source, run
-`python3 core/utils/doctor.py --deep`; Apple Mail search is usable only when the
-`mail.apple-search` check reports `OK` / `feature_status: ok`.
+Check `System/integrations/config.yaml` for the existing email source.
+Prefer an available hosted email connector. Never fall back to Apple Mail when a connector fails. Apple Mail is local — not connector-based; a registered server or OS permission is not consent.
+If no hosted email source has been selected, or the user explicitly selects local Apple Mail instead,
+check the recorded local choice before any Apple Mail tool (including list/read). Run `python3 core/utils/doctor.py --only mail.apple-search` — a focused local check, not `--deep`.
+Query Apple Mail only if it reports `OK` / `feature_status: ok`.
+If it reports `OFF`, skip Apple Mail silently. If the check fails, returns no usable status,
+or reports broken/unknown, do not query Apple Mail. Google Workspace needs no local probe:
+its own tool response carries the health status.
 
 If the source is connected and healthy:
 
-- Get unread count and priority emails
+- Use an attention-inbox count for the headline, never a provider-wide unread total.
+  For Google Workspace, count unread in the attention inbox. Start with
+  `is:unread category:primary`. If that returns 0, confirm with `is:unread in:inbox`
+  and whether any mail has the Primary label (`category:primary`, not only unread).
+  When inbox tabs are off, `category:primary` is empty even though the inbox has
+  unread mail — use the inbox count. When Primary exists but has no unread, report 0.
+  Never use a provider-wide `is:unread` total. Use monitored labels separately to
+  find priority messages. For Apple Mail, count unread messages in Inbox
+  mailboxes. If the source cannot scope this reliably, omit the headline unread count.
 - Flag emails needing reply (received more than 48 hours ago, from key contacts
   in `05-Areas/People/`)
 - Surface threads involving the target date's meeting attendees
@@ -129,7 +186,7 @@ If the source is connected and healthy:
 For Apple Mail, do not interpret an empty search as an empty mailbox unless that
 check is OK. If a connected source is broken or unknown, **do not silently skip**:
 report it under `Sources skipped` with Doctor's `user_message` or fix path. If the
-source is not connected (`OFF`), omit it without noise.
+local feature is not opted in (`OFF`), omit it without noise.
 
 ### 1.10 Chat Intelligence (if connected)
 
@@ -157,6 +214,35 @@ Use: list_ideas(status="active", min_score=70)
 
 Pick at most one high-scoring idea with recent "Why Now?" evidence. Skip if
 nothing noteworthy.
+
+### 1.13 Previous-working-day notes
+
+Read `working_week.days` in `System/user-profile.yaml`. Compute the previous
+working day strictly before {{TARGET_DATE}} (skip non-working days). If the
+profile is missing or `working_week.days` is unusable, treat Monday-Friday as
+the working week.
+
+Look for notes dated that previous working day in `00-Inbox/Meetings/`
+(including `00-Inbox/Meetings/{date}/`) and, when present, the valid configured
+`notes_folder` from `meeting_sources`. Name the date and every file found. If
+none, record that as none for that named date. Do not skip this step silently.
+
+**Person-page updates.** For people mentioned in those notes, call
+`lookup_person`. If a page exists, add the note under Recent Interactions
+inside the existing `<!-- dex:auto:recent-interactions -->` block using:
+
+```
+- [{Meeting Title}]({actual vault-relative note path}) — {date}
+```
+
+If that path is already listed, change nothing. Do not create person pages
+here; list people with no page in the report. Hooks do not fire in this
+subagent, so these updates are this step's responsibility when notes were
+found.
+
+The draft plan's Heads Up and this report must include the post-condition:
+previous-working-day notes found for a named date/file, or none for that date.
+Omitting that line is the same silent skip this step exists to prevent.
 
 ---
 
@@ -192,22 +278,28 @@ get neither a checkbox, nor an ID, nor the marker.
 ### Meeting Prep
 
 For each meeting: attendees with person-page context, related project status,
-outstanding tasks, prep suggestions.
+outstanding tasks, prep suggestions. Never report the organiser — or the user
+when they organised the meeting — as someone who has not accepted. Calendar
+status for the organiser is often Pending, Unknown, or needsAction; treat
+`is_organizer: true`, Google `organizer: true` / matching `organizer.email`,
+and `is_current_user` / `self` plus organiser as accepted.
 
 ### Heads Up
 
 Flag: lagging weekly priorities, commitments due today, back-to-back meetings,
 P0 items with no time blocked, deep work tasks with no suitable slot, plus any
-cooling entities or relationship suggestions from the feeds in 1.4.
+cooling entities or relationship suggestions from the feeds in 1.4. Invitees
+who have not accepted may be flagged; the organiser never is.
 
 ---
 
 ## Phase 3: Write the Draft Plan
 
-Write the complete draft to `07-Archives/Plans/{{TARGET_DATE}}.md` using the
+Write the complete draft to the resolved daily-plan folder (default `00-Inbox/Daily_Plans/{{TARGET_DATE}}.md`) using the
 plan template from this skill's `SKILL.md` (Step 7: frontmatter, TL;DR, Week
 Progress, Today's Shape, Commitments Due, Today's Focus, Meetings with Context,
-Task Scheduling, Heads Up).
+Task Scheduling, Heads Up). Heads Up must include the previous-working-day
+notes post-condition (found for a named date/file, or none for that date).
 
 **Reading `SKILL.md` safely.** You need only the section named above. Ignore that
 file's "Delegated gathering" section entirely: it describes how you were
@@ -227,7 +319,7 @@ After writing the draft, return a structured summary to the conversation:
 ```
 AGENT COMPLETE
 
-Draft plan written: 07-Archives/Plans/{{TARGET_DATE}}.md
+Draft plan written: {resolved daily-plan folder}/{{TARGET_DATE}}.md (default 00-Inbox/Daily_Plans/{{TARGET_DATE}}.md)
 
 Summary:
 - Meetings today: [N], day type [stacked/moderate/open]
@@ -237,6 +329,7 @@ Summary:
 - Dex Inbox items awaiting triage: [N]
 - Tentative goal links awaiting confirmation: [N]
 - Email/chat: [brief, or "not connected"]
+- Previous-working-day notes: [found YYYY-MM-DD `path`, or none for YYYY-MM-DD]
 - Sources skipped: [list, with reason]
 
 [Any warnings or issues encountered]

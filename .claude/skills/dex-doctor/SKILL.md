@@ -98,13 +98,23 @@ recovery bundle.
 ### Step 1: Run the collector (quick mode + safe auto-heals)
 
 ```bash
-cd "$VAULT_PATH" && .venv/bin/python core/utils/doctor.py --heal 2>/dev/null \
+if [ -x "$VAULT_PATH/.venv/Scripts/python.exe" ]; then
+  DEX_DOCTOR_PYTHON="$VAULT_PATH/.venv/Scripts/python.exe"
+elif [ -x "$VAULT_PATH/.venv/bin/python" ]; then
+  DEX_DOCTOR_PYTHON="$VAULT_PATH/.venv/bin/python"
+else
+  DEX_DOCTOR_PYTHON="python3"
+fi
+cd "$VAULT_PATH" && "$DEX_DOCTOR_PYTHON" core/utils/doctor.py --heal \
   || python3 core/utils/doctor.py --heal
 ```
 
-This returns JSON: every check with a verdict (`OK` / `OFF` / `BROKEN` / `UNKNOWN`), any
+This returns JSON on stdout: every check with a verdict (`OK` / `OFF` / `BROKEN` / `UNKNOWN`), any
 Tier-1 heals already applied, and an `instruments` block saying whether the doctor itself
-ran completely.
+ran completely. While it runs, stderr prints `Apply safe Tier-1 repairs before checking.`
+then `Checking this Dex install (read-only)...`, then names each check as it starts
+(for example `Checking core.drift...`). JSON stays on stdout until the end. If a run
+sits still, the last named check is the one that is stuck. `--verbose` is not a flag.
 
 **If the collector itself fails to run:** that IS the finding. Report it first, with the
 error, and continue with whatever manual checks you can do — do not present a partial
@@ -123,9 +133,11 @@ Never read or change the separate analytics consent while handling this choice.
 
 ### Step 2: Offer the deep scan
 
-Quick mode checks configuration, wiring, and background-job freshness. Deep mode
-additionally contacts live services (Granola API, Calendar via EventKit, enabled
-integrations). Ask:
+Quick mode checks configuration, wiring, background-job freshness, and the Apple Mail search
+index only after explicit local opt-in. Apple Mail is local — not connector-based; when it
+is OFF, omit it silently (do not offer a repair or probe the mailbox). Deep mode
+additionally contacts live services (Granola API, Calendar via the configured
+source, enabled integrations). Ask:
 
 > "Quick check done. Want the deep scan too? It contacts your connected services
 > (Granola, Calendar) to prove the real query paths work — takes ~30 seconds."
@@ -142,6 +154,13 @@ deep total, because the check registry can change.
 
 For each BROKEN item: what it means for the user in one plain sentence (what stopped
 working, since when if known), then the fix path.
+
+For **Agent harness capabilities**, use the saved receipt as the authority. Name every
+selected harness and keep the collector's four delivery labels exact: `automatic`,
+`on_demand`, `guided`, and `unavailable`. Explain `on_demand` as "available when asked".
+Never describe a guided MCP safety check as an automatic block; only a verified pre-tool
+interceptor earns that claim. If the check is OFF, calmly offer `/setup` to detect or choose
+harnesses. If it is BROKEN, do not guess from installed commands—use the returned repair.
 
 For the **Entity engine** check, keep the rendering short and plain: say whether entity
 creation is working, off, or needs attention, include the contact/observation counts,
@@ -202,6 +221,10 @@ counts, or promote an inferred edge to proved. Only each group's `surface` line 
 rephrased, in plain English: "lives in a location Dex updates can replace" or "lives in a
 location updates leave alone."
 
+`CLAUDE.md` differences are file-level evidence, never an orphan-line list. Do not tell the
+user to move any differing line into `CLAUDE-custom.md`. Show the modified file as needing
+review and route any comparison or resolution through `/dex-update`.
+
 If completeness is `UNKNOWN` with `partial: true`, the installed baseline was still
 verified. Render the observed count and record list explicitly as partial, followed
 by every exclusion path, reason, and guidance line. Never present the observed count
@@ -223,6 +246,79 @@ Example register:
 Always close this section with the exact line:
 
 `Nothing has changed — this is an inventory only.`
+
+#### Offering the release re-anchoring repair
+
+<!-- FOUNDER COPY - DRAFT PENDING APPROVAL (re-anchoring design ruling 5):
+     everything in this subsection is tester-visible guidance; the founder
+     approves the verbatim wording before release. -->
+
+The assessment's `release_baseline` object carries `anchor_state`:
+
+- `verified` — say the release anchor proves the vault's release-owned files.
+  Never leave them with no repair while a blocking warning is shown.
+  If `dev-only-leftover` exclusions are present, offer "Tidy dev-only leftovers":
+  preview the full list with
+  `python3 -m core.customization_migration.cli tidy-dev-leftovers --dry-run`,
+  then apply only after an explicit yes using that preview's `--confirm-token`.
+  Remaining `release-identity-unproved` files are not part of any Dex release:
+  list them and offer to keep them as the user's own files (they then count as
+  customizations, not blockers). Do not tell them to wait before updating.
+- `rejected` because the record still names the previous version — this is
+  the expected leftover after an update, not a broken record. Surface the
+  probe's "needs refreshing" wording verbatim, including the one command.
+  Do not say the record can't be trusted or was rejected.
+- `rejected` for any other reason — surface the probe's warning verbatim
+  (it names the exact error) and offer the re-anchor flow below to
+  regenerate the anchor.
+- `absent` with `release-identity-unproved` exclusions present — offer the
+  re-anchor flow below. This is the guided repair those exclusions' guidance
+  points at.
+- identity not `VERIFIED` (Doctor says it couldn't verify which version is installed) — this is the older-fork case, not the unproved-files case.
+  Do not stop at "I can't tell you what you've changed." Offer the
+  starting-version repair below. Never run it yourself.
+
+The re-anchor flow is deliberately interactive: it asks for an explicit yes
+before it runs and again before it writes, and it refuses anything that is
+not a real terminal — so you cannot run it from here, and no flag or token
+substitutes for the person's yes. Never attempt to run it through Bash, never
+suggest piping answers into it, and never present its refusal as an error.
+Instead, give the user the exact command to run themselves in their own
+terminal window, from their vault folder:
+
+> Dex can't prove some of its own files came with your installed version.
+> There's a guided repair that checks them against the official release
+> record — it asks for your yes before it does anything. Open the Terminal
+> app in your Dex vault folder and run:
+>
+> `python3 -m core.update.reanchor_cli`
+>
+> It shows you everything before saving anything, and if it can't prove your
+> version from what's on this computer it stops without changing a thing.
+
+When Doctor could not verify which version is installed at all, offer this
+starting-version repair instead of the dead-end above. Same rules: the
+person runs it in their own terminal; you never run it, never pipe answers
+into it, and never treat its refusal as an error:
+
+> Dex can't tell which version is installed in this vault, so the protected
+> update stays closed. There's a guided repair that sets a starting version
+> from the official record — it only writes the version paperwork, never
+> your notes or the files you have changed. Open the Terminal app in your
+> Dex vault folder and run:
+>
+> `python3 -m core.update.reanchor_cli --dry-run`
+>
+> That only looks, and lists every file it compared. If the list looks
+> right, run the same command without `--dry-run` (add `--baseline VERSION`
+> if you know the official version). It asks for your yes before it saves
+> anything.
+
+After the user reports back (or on the next Doctor run), re-read the deep
+assessment rather than assuming the outcome. If the flow said it couldn't
+prove the release from local sources, say plainly that the vault stays
+honestly unproved for now — do not route the user through `/dex-update` to
+fix it, and do not suggest editing the anchor file by hand.
 
 ### Step 3c: Render the customization migration status
 
@@ -294,8 +390,9 @@ machine-state and investigation ingredients, so the user does nothing but approv
 
 - **Fresh vault, onboarding incomplete:** run anyway but expect many OFFs; say "you're
   early in setup — this is normal" rather than alarming.
-- **Non-macOS:** launchd/EventKit checks come back UNKNOWN with a note; don't present
-  them as failures.
+- **Non-macOS:** launchd checks, and Apple Calendar checks, come back UNKNOWN with
+  a note; don't present them as failures. Google Calendar is still checked when
+  it is the configured calendar source.
 - **User says "just fix everything":** Tier 1 is already done; walk Tier 2 items one
   confirmation at a time anyway — batch-yes is how wrong heals happen. Tier 3 cannot be
   batched by definition.
@@ -303,9 +400,20 @@ machine-state and investigation ingredients, so the user does nothing but approv
   "this looks like a Dex bug, not your setup; want me to report it to the Dex team?"
   If yes, invoke the `/feedback` skill with the repeat-BROKEN evidence.
 
+## Turning a skill off
+
+Claude Code's `/skill-doctor` reports unused skills and says where to turn them off. Match that path — do not invent another.
+
+- **Project or personal skill Claude Code loaded** (`.claude/skills/`, `~/.claude/skills/`, `.claude/commands/`): open `/skills`, highlight the skill, press Space until it is **off**, then save. That writes `skillOverrides` in `.claude/settings.local.json`. You can write the same map by hand: `{"skillOverrides": {"the-skill": "off"}}`.
+- **Do not write `disabledSkills`.** Claude Code does not honor that key. A silent no-op is not a disable.
+- **`disable-model-invocation: true`** only stops Claude from auto-invoking the skill. It stays in the `/` menu unless `skillOverrides` is `off`.
+- **Plugin skills** (including Dex when installed as a plugin): turn them off from `/plugin`. `skillOverrides` does not apply.
+- **User skills under `.claude/skills-custom/`:** Claude Code does not load that folder, so they do not appear in `/skills` or `/skill-doctor`. Turning one off means stop asking for it, or remove that folder. Do not offer `/{name}` for it.
+
 ## Related Commands
 
-- `/granola-setup`, `/calendar-setup`, `/enable-semantic-search` — Tier-3 fix paths
+- `/granola-setup`, `/calendar-setup`, `/google-workspace-setup`, `/enable-semantic-search` — Tier-3 fix paths
 - `/dex-update` — often the fix for package/version drift
 - `/feedback` — when a finding is a genuine Dex bug (not the user's setup), report it to the Dex team; the Doctor evidence becomes the report and the user only approves
 - `/xray` — understand what the doctor checked and why
+- `/skills` and `/skill-doctor` — Claude Code's own skill list and unused-skill report; disable guidance above must match them

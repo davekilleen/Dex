@@ -28,6 +28,7 @@ from core.lifecycle.inventory import build_inventory
 from core.tests.lifecycle_test_helpers import write_bridge_release
 from core.tests.test_adoption_transaction import _setup
 from core.transaction.engine import PlanRejected
+from core.transaction.fsync import posix_permission_bits_apply
 from core.transaction.journal import PREVIOUS_SCHEMA_VERSION, SCHEMA_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -84,7 +85,12 @@ def test_baseline_import_is_read_only_and_activation_is_atomic(
         "baseline_inventory_sha256": expected_hash,
     }
     assert activation_path.read_bytes() == _canonical(activation)
-    assert stat.S_IMODE(activation_path.stat().st_mode) == 0o600
+    if posix_permission_bits_apply():
+        assert stat.S_IMODE(activation_path.stat().st_mode) == 0o600
+    else:
+        # Windows does not express POSIX modes (stat reports 0o666). chmod
+        # still runs; ACL hardening is tracked separately.
+        assert stat.S_IMODE(activation_path.stat().st_mode) == 0o666
     assert protected.read_bytes() == before
     assert stat.S_IMODE((vault / "System").stat().st_mode) == system_mode
     assert fsynced_directories == [
@@ -190,7 +196,12 @@ def test_stale_activation_from_a_previous_release_is_rerecorded(
         "baseline_inventory_sha256": expected_hash,
     }
     assert activation_path.read_bytes() == _canonical(refreshed)
-    assert stat.S_IMODE(activation_path.stat().st_mode) == 0o600
+    if posix_permission_bits_apply():
+        assert stat.S_IMODE(activation_path.stat().st_mode) == 0o600
+    else:
+        # Windows does not express POSIX modes (stat reports 0o666). chmod
+        # still runs; ACL hardening is tracked separately.
+        assert stat.S_IMODE(activation_path.stat().st_mode) == 0o666
     assert not list(activation_path.parent.glob(".activation.json.tmp-*"))
     assert activate_vault(vault) == refreshed
 
@@ -273,6 +284,30 @@ def test_gated_operations_recover_after_a_delivered_release(tmp_path: Path) -> N
     assert "ledger_state" in state
     plan = service.build_inventory_and_plan(vault)
     assert "plan" in plan
+
+
+def test_build_inventory_and_plan_accepts_windows_crlf_activation(
+    tmp_path: Path,
+) -> None:
+    """DEX-182: a consistent Windows checkout must still be able to check for updates.
+
+    Native Windows used to write the activation record with trailing CRLF.
+    Every later ``build_inventory_and_plan`` then refused with "this Dex
+    copy's update engine doesn't match its release information" even when
+    the install was internally consistent. The 1.97.22 bookkeeping repair
+    that ``_prepare`` runs first is the fix; this test locks the gate.
+    """
+    from core.tests.byte_mode_helpers import crlf_variant
+
+    vault = _activation_fixture(tmp_path)
+    activate_vault(vault)
+    path = vault / ACTIVATION_RELATIVE
+    path.write_bytes(crlf_variant(path.read_bytes()))
+
+    plan = service.build_inventory_and_plan(vault)
+
+    assert "plan" in plan
+    assert path.read_bytes() == path.read_bytes().replace(b"\r\n", b"\n")
 
 
 def test_lifecycle_service_translates_bridge_activation_failure_to_plain_refusal(
@@ -472,3 +507,25 @@ def test_lifecycle_1_2_callers_resolve_unchanged_operations() -> None:
         name: str(inspect.signature(getattr(service, name)))
         for name in expected_signatures
     } == expected_signatures
+
+
+def test_prepare_keeps_the_real_bridge_error_in_the_debug_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from core.lifecycle import bridge as bridge_module
+    from core.lifecycle import service as service_module
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise BridgeActivationError("catalog digest mismatch: deadbeef")
+
+    monkeypatch.setattr(bridge_module, "prepare_vault", boom)
+    with caplog.at_level(logging.DEBUG, logger="core.lifecycle.service"):
+        with pytest.raises(PlanRejected, match="run /dex-doctor") as raised:
+            service_module._prepare(tmp_path)
+    assert "catalog digest mismatch: deadbeef" in caplog.text
+    assert isinstance(raised.value.__cause__, BridgeActivationError)
+    assert "deadbeef" in str(raised.value.__cause__)

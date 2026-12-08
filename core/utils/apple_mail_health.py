@@ -54,7 +54,9 @@ def setup_action(command: str) -> str:
     """Return the exact index command plus the Full Disk Access prerequisite."""
     operation = "rebuilding" if command == "rebuild" else "building"
     return (
-        f"Run `umask 077; apple-mail-mcp {command} --verbose` from a terminal app "
+        "Quit every Dex, Claude, or Cursor session that is using Mail search "
+        "(a live Mail server holds the search-index lock for its whole life), then "
+        f"run `umask 077; apple-mail-mcp {command} --verbose` from a terminal app "
         "granted Full Disk Access: System Settings > Privacy & Security > "
         "Full Disk Access. Quit and reopen that terminal before "
         f"{operation}. The app that launches the Mail server (Dex, Claude, or Cursor) "
@@ -71,7 +73,27 @@ APPLE_MAIL_SERVING_FDA_FIX = (
     "Full Disk Access. Quit and reopen that app, then run /apple-mail-setup. "
     "Background sync reads ~/Library/Mail; without that grant it can report a fresh sync after reading nothing."
 )
+APPLE_MAIL_WATCH_FLAG = "--watch"
+APPLE_MAIL_WATCH_REGISTER = "claude mcp add --scope user apple-mail -- apple-mail-mcp serve --watch"
+APPLE_MAIL_WATCH_FIX = (
+    "Add `--watch` to the Mail search server command, then restart Dex: "
+    f"`{APPLE_MAIL_WATCH_REGISTER}`."
+)
 APPLE_MAIL_STORE_RELATIVE = Path("Library") / "Mail"
+LOCAL_CONSENT_RELATIVE = Path(".apple-mail-mcp") / "dex-local-consent"
+LOCAL_CONSENT_VALUE = "apple-mail-local-v1: enabled\n"
+
+
+def local_consent(home: Path) -> bool:
+    """Only the independently recorded, explicit local choice enables Mail."""
+    try:
+        return (home / LOCAL_CONSENT_RELATIVE).read_text(encoding="utf-8") == LOCAL_CONSENT_VALUE
+    except (OSError, UnicodeError):
+        return False
+
+
+def off_result() -> Result:
+    return Result("OFF", "Apple Mail is off (local — not connector-based; no explicit opt-in)", feature_status="off")
 
 
 @dataclass(frozen=True)
@@ -160,23 +182,47 @@ def _read_servers(path: Path, *, servers_optional: bool) -> dict[str, object]:
     return servers
 
 
+def is_mail_registration(name: str, entry: object) -> bool:
+    if "apple-mail" in name.lower().replace("_", "-"):
+        return True
+    if not isinstance(entry, dict):
+        return False
+    return any("apple-mail-mcp" in token for token in _registration_tokens(entry))
+
+
 def _registration(context: Context) -> dict[str, object] | None:
     entries = _read_servers(context.user_config_path, servers_optional=True)
     entries.update(_read_servers(context.project_config_path, servers_optional=False))
     for name, entry in entries.items():
-        if "apple-mail" in name.lower().replace("_", "-"):
+        if is_mail_registration(name, entry):
             if not isinstance(entry, dict):
-                raise ValueError(f"Apple Mail MCP registration {name!r} must be an object")
-            return entry
-        if not isinstance(entry, dict):
-            continue
-        tokens = [str(entry.get("command", ""))]
-        args = entry.get("args", [])
-        if isinstance(args, list):
-            tokens.extend(str(argument) for argument in args if isinstance(argument, str))
-        if any("apple-mail-mcp" in token for token in tokens):
+                raise ValueError("Apple Mail MCP registration must be an object")
             return entry
     return None
+
+
+def _registration_tokens(registration: dict[str, object]) -> list[str]:
+    tokens: list[str] = []
+    command = registration.get("command")
+    if isinstance(command, str) and command:
+        try:
+            tokens.extend(shlex.split(command))
+        except ValueError:
+            tokens.append(command)
+    args = registration.get("args", [])
+    if isinstance(args, str):
+        try:
+            tokens.extend(shlex.split(args))
+        except ValueError:
+            tokens.append(args)
+    elif isinstance(args, list):
+        tokens.extend(str(argument) for argument in args if isinstance(argument, str))
+    return tokens
+
+
+def registration_has_watch(registration: dict[str, object]) -> bool:
+    """True when the registered server will keep the index current after start-up."""
+    return APPLE_MAIL_WATCH_FLAG in _registration_tokens(registration)
 
 
 def _validate_config(data: dict[str, object], path: Path) -> None:
@@ -302,7 +348,7 @@ def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
     return {str(row[1]) for row in connection.execute(f"PRAGMA table_info({table})")}
 
 
-def _index_state(index: Path) -> tuple[int, tuple[str, ...]]:
+def _index_state(index: Path) -> tuple[int, tuple[str, ...], str | None]:
     uri = index.resolve().as_uri() + "?mode=ro"
     with sqlite3.connect(uri, uri=True, timeout=2) as connection:
         quick_check = connection.execute("PRAGMA quick_check").fetchone()
@@ -356,9 +402,18 @@ def _index_state(index: Path) -> tuple[int, tuple[str, ...]]:
              AND state.mailbox = indexed.mailbox
             """
         ).fetchall()
+        # Index freshness is "when did a sync last run", which is the NEWEST
+        # timestamp in sync_state, not the oldest per-mailbox one.
+        # apple_mail_mcp/index/sync.py writes last_sync only for mailboxes that
+        # actually changed, and writes the ("_global", "_sync") row when a sync
+        # ran and found nothing.  So a per-mailbox last_sync records when that
+        # mailbox last CHANGED, never when it was last CHECKED, and any quiet
+        # mailbox (Deleted Items, Junk) crosses the staleness limit and stays
+        # across it forever while search is perfectly current.
+        newest_sync = connection.execute("SELECT MAX(last_sync) FROM sync_state").fetchone()[0]
     if email_count and (not required_syncs or any(row[0] is None for row in required_syncs)):
         raise sqlite3.DatabaseError("one or more indexed mailboxes has no successful sync")
-    return email_count, tuple(str(row[0]) for row in required_syncs)
+    return email_count, tuple(str(row[0]) for row in required_syncs), (str(newest_sync) if newest_sync else None)
 
 
 def _sync_age(now: datetime, raw_timestamp: str) -> timedelta:
@@ -401,31 +456,48 @@ def read_mail_store(home: Path) -> None:
 
 
 def _mail_store_result(home: Path) -> Result | None:
+    """Report that this process cannot read the Mail store, without overclaiming.
+
+    Only reached once the index has been PROVEN fresh by the sync-age check
+    above, so mail search is demonstrably answering from current data right now.
+    What this cannot establish is whether it will keep doing so: that depends on
+    whichever process refreshes the index, and this checkup measures its own
+    access, not that one's. The two are the same process in some setups and not
+    in others (an external indexer on a timer, a manual `apple-mail-mcp index`
+    from a granted terminal, a checkup running outside the server's process).
+
+    So the verdict is UNKNOWN, not BROKEN. Calling a working search broken is
+    the same category of untruth as calling a frozen one healthy, and a check
+    that cries wolf on a healthy setup is one users learn to ignore. The
+    remedy is unchanged, because it is still the fix when the inference holds.
+    """
     store = mail_store_path(home)
     try:
         read_mail_store(home)
     except FileNotFoundError:
         return Result(
-            "BROKEN",
-            f"The serving process cannot see the Mail store at {store}, so a fresh-looking index can still be frozen",
+            "UNKNOWN",
+            f"The index is current, but this process cannot see the Mail store at {store}, "
+            "so whether it will keep syncing could not be determined",
             action=APPLE_MAIL_SERVING_FDA_FIX,
-            feature_status="broken",
+            feature_status="unknown",
             user_message=(
-                "Mail search's index looks current, but this process cannot read your Mail "
-                "folder. The app that launches the Mail server needs Full Disk Access, not "
-                "only the terminal that built the index. " + APPLE_MAIL_SERVING_FDA_FIX
+                "Mail search is answering from a current index, but this process cannot read "
+                "your Mail folder, so Dex cannot confirm it will keep updating. If the same "
+                "process refreshes the index, it needs Full Disk Access. " + APPLE_MAIL_SERVING_FDA_FIX
             ),
         )
     except OSError as error:
         return Result(
-            "BROKEN",
-            f"The serving process cannot read the Mail store at {store}: {_one_line(error)}",
+            "UNKNOWN",
+            f"The index is current, but this process cannot read the Mail store at {store} "
+            f"({_one_line(error)}), so whether it will keep syncing could not be determined",
             action=APPLE_MAIL_SERVING_FDA_FIX,
-            feature_status="broken",
+            feature_status="unknown",
             user_message=(
-                "Mail search's index looks current, but this process cannot read your Mail "
-                "folder. The app that launches the Mail server needs Full Disk Access, not "
-                "only the terminal that built the index. " + APPLE_MAIL_SERVING_FDA_FIX
+                "Mail search is answering from a current index, but this process cannot read "
+                "your Mail folder, so Dex cannot confirm it will keep updating. If the same "
+                "process refreshes the index, it needs Full Disk Access. " + APPLE_MAIL_SERVING_FDA_FIX
             ),
         )
     return None
@@ -433,6 +505,8 @@ def _mail_store_result(home: Path) -> Result | None:
 
 def probe(context: Context) -> Result:
     """Prove the configured local FTS index can truthfully answer searches."""
+    if not local_consent(context.home):
+        return off_result()
     try:
         registration = _registration(context)
     except ValueError as error:
@@ -445,7 +519,13 @@ def probe(context: Context) -> Result:
             user_message=f"Mail search configuration cannot be verified. {detail}",
         )
     if registration is None:
-        return Result("OFF", "Apple Mail search is not connected, so it stays opt-in", feature_status="off")
+        return Result(
+            "BROKEN",
+            "Apple Mail is opted in locally, but no Mail search server is registered",
+            action="Run /apple-mail-setup to finish local setup or disable Apple Mail.",
+            feature_status="broken",
+            user_message="Apple Mail is enabled locally but search is not connected. Run /apple-mail-setup.",
+        )
     if not context.macos:
         return Result(
             "UNKNOWN",
@@ -463,6 +543,18 @@ def probe(context: Context) -> Result:
                 "Mail search is registered but the apple-mail-mcp command is missing. "
                 f"Install the tested community release with `{APPLE_MAIL_MCP_INSTALL}`, "
                 "then run /apple-mail-setup."
+            ),
+        )
+    if not registration_has_watch(registration):
+        return Result(
+            "BROKEN",
+            "Apple Mail search is registered without --watch, so the index only "
+            "refreshes at start-up and then goes stale",
+            action=APPLE_MAIL_WATCH_FIX,
+            feature_status="broken",
+            user_message=(
+                "Mail search only refreshes when Dex starts, so newer mail goes missing. "
+                + APPLE_MAIL_WATCH_FIX
             ),
         )
     try:
@@ -511,7 +603,7 @@ def probe(context: Context) -> Result:
     if permissions:
         return permissions
     try:
-        email_count, required_syncs = _index_state(index)
+        email_count, required_syncs, newest_sync = _index_state(index)
     except (OSError, sqlite3.DatabaseError, ValueError) as error:
         detail = _one_line(error)
         return Result(
@@ -533,7 +625,9 @@ def probe(context: Context) -> Result:
             user_message="Mail search's local index contains no messages. " + APPLE_MAIL_INDEX_REBUILD_FIX,
         )
     try:
-        age = max(_sync_age(context.now, last_sync) for last_sync in required_syncs)
+        age = _sync_age(context.now, newest_sync) if newest_sync else max(
+            _sync_age(context.now, last_sync) for last_sync in required_syncs
+        )
     except ValueError as error:
         detail = _one_line(error)
         return Result(

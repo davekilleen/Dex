@@ -81,7 +81,7 @@ fi
 # Check 6: Verify critical files exist
 echo ""
 echo "✓ Checking critical distribution files..."
-REQUIRED_FILES=("README.md" ".gitignore" "install.sh" "System/.mcp.json.example" "env.example")
+REQUIRED_FILES=("README.md" ".gitignore" "install.sh" "install.ps1" "System/.mcp.json.example" "env.example")
 for file in "${REQUIRED_FILES[@]}"; do
     if [ ! -f "$file" ]; then
         echo "  ❌ ERROR: Missing required file: $file"
@@ -152,74 +152,17 @@ fi
 # Check 10: Tracked integration templates must not enable personal integrations
 echo ""
 echo "✓ Checking integration templates contain no personal enabled state..."
-INTEGRATION_STATE_VIOLATIONS=$(python3 - <<'PY'
-import re
-import subprocess
-from pathlib import Path
-
-tracked = subprocess.run(
-    ["git", "ls-files", "--", "System/integrations/*.yaml"],
-    check=True,
-    capture_output=True,
-    text=True,
-).stdout.splitlines()
-
-for filename in tracked:
-    enabled_block_indent = None
-    hooks_block_indent = None
-    for line_number, raw_line in enumerate(
-        Path(filename).read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        content = raw_line.split("#", 1)[0].rstrip()
-        if not content.strip() or ":" not in content:
-            continue
-
-        indent = len(content) - len(content.lstrip())
-        key, value = content.lstrip().split(":", 1)
-        key = key.strip()
-        value = value.strip()
-
-        if enabled_block_indent is not None and indent <= enabled_block_indent:
-            enabled_block_indent = None
-        if hooks_block_indent is not None and indent <= hooks_block_indent:
-            hooks_block_indent = None
-
-        normalized = value.strip("'\"").lower()
-        is_true = normalized == "true"
-        inline_true = bool(re.search(r"(?i)(?<![A-Za-z0-9_])true(?![A-Za-z0-9_])", value))
-        enabled_true = bool(
-            re.search(
-                r"(?i)(?:^|[,{\s])['\"]?enabled['\"]?\s*:\s*true(?![A-Za-z0-9_])",
-                content,
-            )
-        )
-        violation = enabled_true or (
-            is_true
-            and (
-                key == "enabled"
-                or enabled_block_indent is not None
-                or hooks_block_indent is not None
-            )
-        )
-        if key in {"enabled", "hooks"} and value and inline_true:
-            violation = True
-
-        if violation:
-            print(f"{filename}:{line_number}:{raw_line}")
-
-        if not value and key == "enabled":
-            enabled_block_indent = indent
-        if not value and key == "hooks":
-            hooks_block_indent = indent
-PY
-)
-if [ -n "$INTEGRATION_STATE_VIOLATIONS" ]; then
-    echo "  ❌ ERROR: Tracked integration templates contain enabled integrations or hooks:"
-    echo "$INTEGRATION_STATE_VIOLATIONS" | sed 's/^/     /'
-    echo "     Keep shipped templates off; /integrate-mcp populates each user's local state."
-    ERRORS=$((ERRORS + 1))
-else
+if INTEGRATION_STATE_VIOLATIONS=$(python3 scripts/check-integration-template-state.py); then
     echo "  ✅ Tracked integration templates are safely disabled"
+else
+    if [ -n "$INTEGRATION_STATE_VIOLATIONS" ]; then
+        echo "  ❌ ERROR: Tracked integration templates contain enabled integrations or hooks:"
+        echo "$INTEGRATION_STATE_VIOLATIONS" | sed 's/^/     /'
+        echo "     Keep shipped templates off; /integrate-mcp populates each user's local state."
+    else
+        echo "  ❌ ERROR: Could not verify tracked integration templates"
+    fi
+    ERRORS=$((ERRORS + 1))
 fi
 
 # Check 11: Personal paths in .mcp.json (if exists)
@@ -252,7 +195,7 @@ fi
 echo ""
 echo "✓ Checking package.json version matches CHANGELOG..."
 PKG_VERSION=$(grep '"version"' package.json | head -1 | sed 's/.*"version": *"\([^"]*\)".*/\1/')
-CHANGELOG_VERSION=$(grep -m1 '^\#\# \[' CHANGELOG.md | sed 's/.*\[\([0-9][0-9.]*\)\].*/\1/')
+CHANGELOG_VERSION=$(grep -m1 '^\#\# \[[0-9]' CHANGELOG.md | sed 's/.*\[\([0-9][0-9.]*\)\].*/\1/')
 if [ "$PKG_VERSION" != "$CHANGELOG_VERSION" ]; then
     echo "  ❌ ERROR: package.json ($PKG_VERSION) != CHANGELOG ($CHANGELOG_VERSION)"
     echo "     CI would otherwise rebuild the already-published package version and skip this release."

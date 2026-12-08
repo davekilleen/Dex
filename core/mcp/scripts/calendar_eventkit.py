@@ -11,6 +11,7 @@ Usage:
     calendar_eventkit.py search <calendar_name> <query> <days_back> <days_forward>
     calendar_eventkit.py next <calendar_name>
     calendar_eventkit.py attendees <calendar_name> <start_offset> <end_offset>
+    calendar_eventkit.py delete <calendar_name> <title> <day_offset>
 """
 
 import json
@@ -20,11 +21,17 @@ from datetime import datetime, timedelta, timezone
 
 import EventKit
 
+from core.mcp.calendar_attendees import attendee_is_non_responder, attendee_is_organizer
 from core.paths import RESOURCES_DIR, VAULT_ROOT
 
 CALENDAR_SETUP_DOC = RESOURCES_DIR / "Dex_System" / "Calendar_Setup.md"
 CALENDAR_ACCESS_DENIED = (
     "Calendar access denied. Enable in System Settings → Privacy & Security → Calendars. "
+    f"See {CALENDAR_SETUP_DOC.relative_to(VAULT_ROOT)} for full setup."
+)
+CALENDAR_ACCESS_WRITE_ONLY = (
+    "Calendar access is set to Add Events Only. Dex needs Full Access to read events. "
+    "In System Settings → Privacy & Security → Calendars, change the app running Dex to Full Access. "
     f"See {CALENDAR_SETUP_DOC.relative_to(VAULT_ROOT)} for full setup."
 )
 
@@ -43,15 +50,8 @@ def request_calendar_access(store, completion):
         store.requestAccessToEntityType_completion_(EventKit.EKEntityTypeEvent, completion)
 
 
-def ensure_calendar_access(store):
-    """Request calendar access if needed; wait for user to grant. Required to see all calendars (e.g. Google)."""
-    status = EventKit.EKEventStore.authorizationStatusForEntityType_(EventKit.EKEntityTypeEvent)
-    # 3 = Authorized, 2 = Denied, 0 = NotDetermined, 1 = Restricted
-    if status == 3:
-        return True
-    if status == 2:
-        return False
-    # NotDetermined or Restricted: request access
+def _wait_for_calendar_access(store):
+    """Prompt for calendar access and wait for the system dialog."""
     done = threading.Event()
     result = [None]
 
@@ -63,6 +63,28 @@ def ensure_calendar_access(store):
     # Wait up to 60s for user to respond to the system dialog
     done.wait(timeout=60)
     return result[0] is True
+
+
+def ensure_calendar_access(store):
+    """Request calendar access if needed; wait for user to grant. Required to see all calendars (e.g. Google)."""
+    status = EventKit.EKEventStore.authorizationStatusForEntityType_(EventKit.EKEntityTypeEvent)
+    # 3 = FullAccess, 2 = Denied, 0 = NotDetermined, 1 = Restricted, 4 = WriteOnly
+    if status == 3:
+        return True
+    if status == 2:
+        return False
+    # macOS 14+ WriteOnly (4) is a real grant, not a denial. Reads need full
+    # access, and Apple's upgrade path is requestFullAccessToEvents — it
+    # prompts when the app has never asked for full access, and returns
+    # granted when full access is already held. Only a refused upgrade
+    # stays write-only.
+    if status == getattr(EventKit, "EKAuthorizationStatusWriteOnly", 4):
+        if _wait_for_calendar_access(store):
+            return True
+        print(json.dumps({"error": CALENDAR_ACCESS_WRITE_ONLY}))
+        sys.exit(1)
+    # NotDetermined or Restricted: request access
+    return _wait_for_calendar_access(store)
 
 
 def list_calendars():
@@ -161,8 +183,16 @@ def format_event(event) -> dict:
 def format_event_with_attendees(event) -> dict:
     """Format an EKEvent with full attendee details."""
     event_data = format_event(event)
-    
-    # Add attendees
+
+    organizer = _safe_call(event, "organizer")
+    organizer_info = None
+    if organizer is not None:
+        organizer_info = {
+            "name": _safe_call(organizer, "name") or "",
+            "email": _safe_call(organizer, "emailAddress") or "",
+        }
+        event_data["organizer"] = organizer_info
+
     attendees = []
     if event.attendees():
         for attendee in event.attendees():
@@ -189,8 +219,13 @@ def format_event_with_attendees(event) -> dict:
                 "is_organizer": bool(_safe_call(attendee, "isOrganizer")),
                 "is_current_user": bool(attendee.isCurrentUser()),
             }
+            if attendee_is_organizer(att_data, organizer_info):
+                att_data["is_organizer"] = True
+            att_data["is_non_responder"] = attendee_is_non_responder(
+                att_data, organizer_info
+            )
             attendees.append(att_data)
-    
+
     event_data["attendees"] = attendees
     return event_data
 
@@ -348,6 +383,62 @@ def get_next_event(calendar_name: str):
     print(json.dumps(format_event(next_event), indent=2))
 
 
+def _event_start_sort_key(event):
+    start = _safe_call(event, "startDate")
+    seconds = _safe_call(start, "timeIntervalSince1970") if start is not None else None
+    return float(seconds) if seconds is not None else 0.0
+
+
+def _remove_event(store, event) -> bool:
+    """Remove one occurrence. Matches the old AppleScript 'delete item 1'."""
+    span = getattr(EventKit, "EKSpanThisEvent", 0)
+    if hasattr(store, "removeEvent_span_commit_error_"):
+        return bool(store.removeEvent_span_commit_error_(event, span, True, None))
+    if hasattr(store, "removeEvent_span_error_"):
+        return bool(store.removeEvent_span_error_(event, span, None))
+    return False
+
+
+def delete_event(calendar_name: str, title: str, day_offset: int = 0):
+    """Delete the first event with an exact title on the target day.
+
+    Uses a one-day EventKit predicate so a busy calendar is not loaded in
+    full. The retired AppleScript helper scanned every event and timed out.
+    """
+    store = EventKit.EKEventStore.alloc().init()
+    if not ensure_calendar_access(store):
+        print(json.dumps({"error": CALENDAR_ACCESS_DENIED}))
+        sys.exit(1)
+
+    target_calendar = find_calendar(store, calendar_name)
+    if not target_calendar:
+        print(json.dumps({"error": f"Calendar not found: {calendar_name}"}))
+        sys.exit(1)
+
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    start_date = today + timedelta(days=day_offset)
+    end_date = start_date + timedelta(days=1)
+
+    predicate = store.predicateForEventsWithStartDate_endDate_calendars_(
+        start_date,
+        end_date,
+        [target_calendar],
+    )
+    events = list(store.eventsMatchingPredicate_(predicate) or [])
+    matching = [event for event in events if (event.title() or "") == title]
+    if not matching:
+        print(f"No event found matching: {title}")
+        return
+
+    matching.sort(key=_event_start_sort_key)
+    event = matching[0]
+    if not _remove_event(store, event):
+        print(json.dumps({"error": f"Failed to delete event: {title}"}))
+        sys.exit(1)
+
+    print(f"Deleted event: {title}")
+
+
 def main():
     if len(sys.argv) < 2:
         print("Usage:")
@@ -356,6 +447,7 @@ def main():
         print("  calendar_eventkit.py search <calendar> <query> <days_back> <days_forward>")
         print("  calendar_eventkit.py next <calendar>")
         print("  calendar_eventkit.py attendees <calendar> <start_offset> <end_offset>")
+        print("  calendar_eventkit.py delete <calendar> <title> <day_offset>")
         sys.exit(1)
     
     command = sys.argv[1]
@@ -397,6 +489,12 @@ def main():
         start_offset = int(sys.argv[3])
         end_offset = int(sys.argv[4])
         get_events(calendar_name, start_offset, end_offset, with_attendees=True)
+
+    elif command == "delete":
+        if len(sys.argv) != 5:
+            print("Usage: calendar_eventkit.py delete <calendar> <title> <day_offset>")
+            sys.exit(1)
+        delete_event(sys.argv[2], sys.argv[3], int(sys.argv[4]))
     
     else:
         print(f"Unknown command: {command}")

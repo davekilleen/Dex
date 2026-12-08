@@ -22,6 +22,7 @@ import pytest
 
 from core import portable_contract
 from core.transaction.engine import PlanEntry, PlanRejected, Transaction, TransactionError
+from core.transaction.fsync import posix_permission_bits_apply
 from core.transaction.journal import Journal, JournalCorruptError
 from core.transaction.lock import LockBusyError, acquire_owned_lock
 from core.transaction.snapshot import Snapshot, SnapshotError
@@ -141,6 +142,158 @@ def test_fsync_directory_is_a_noop_on_windows(
 
     monkeypatch.setattr(fsync_module.os, "open", forbidden)
     fsync_module.fsync_directory(tmp_path)  # must not raise
+
+
+def test_fsync_file_opens_rdwr_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows fsync on a read-only handle fails; the shared file fsync
+    must open O_RDWR there so a successful write is actually durable."""
+    import core.transaction.fsync as fsync_module
+
+    monkeypatch.setattr(fsync_module.os, "name", "nt")
+    seen: list[int] = []
+    real_open = fsync_module.os.open
+
+    def record_open(path: str | bytes | os.PathLike[str], flags: int, *args: object) -> int:
+        seen.append(flags)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(fsync_module.os, "open", record_open)
+    target = tmp_path / "flush.bin"
+    target.write_bytes(b"durable")
+    fsync_module.fsync_file(target)
+    assert seen == [os.O_RDWR]
+
+
+def test_fsync_file_opens_rdonly_on_posix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POSIX keeps the established read-only open — do not start writing
+    a file we only need to flush.
+
+    Only the open flags are under test. Stub ``os.fsync`` so a Windows
+    host cannot raise EBADF on the simulated read-only handle (Dex CI
+    run 36321669806).
+    """
+    import core.transaction.fsync as fsync_module
+
+    monkeypatch.setattr(fsync_module.os, "name", "posix")
+    monkeypatch.setattr(fsync_module.os, "fsync", lambda _descriptor: None)
+    seen: list[int] = []
+    real_open = fsync_module.os.open
+
+    def record_open(path: str | bytes | os.PathLike[str], flags: int, *args: object) -> int:
+        seen.append(flags)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(fsync_module.os, "open", record_open)
+    target = tmp_path / "flush.bin"
+    target.write_bytes(b"durable")
+    fsync_module.fsync_file(target)
+    assert len(seen) == 1
+    # Windows Python has no os.O_ACCMODE. The POSIX mask is O_RDONLY|O_WRONLY|O_RDWR.
+    access_mode = getattr(os, "O_ACCMODE", os.O_RDONLY | os.O_WRONLY | os.O_RDWR)
+    assert seen[0] & access_mode == os.O_RDONLY
+
+
+def test_fchmod_falls_back_to_chmod_when_the_syscall_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import core.transaction.fsync as fsync_module
+
+    monkeypatch.delattr(fsync_module.os, "fchmod", raising=False)
+    target = tmp_path / "secret.env"
+    target.write_bytes(b"x")
+    descriptor = os.open(target, os.O_RDWR)
+    try:
+        fsync_module.fchmod(descriptor, 0o600, path=target)
+    finally:
+        os.close(descriptor)
+    if fsync_module.posix_permission_bits_apply():
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_fchmod_uses_the_real_syscall_when_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import core.transaction.fsync as fsync_module
+
+    if not hasattr(os, "fchmod"):
+        pytest.skip("this interpreter has no os.fchmod")
+    seen: list[tuple[int, int]] = []
+    real = os.fchmod
+
+    def record(descriptor: int, mode: int) -> None:
+        seen.append((descriptor, mode))
+        real(descriptor, mode)
+
+    monkeypatch.setattr(fsync_module.os, "fchmod", record)
+    target = tmp_path / "secret.env"
+    target.write_bytes(b"x")
+    descriptor = os.open(target, os.O_RDWR)
+    try:
+        fsync_module.fchmod(descriptor, 0o600, path=target)
+    finally:
+        os.close(descriptor)
+    assert seen and seen[0][1] == 0o600
+
+
+def test_fchmod_logs_when_the_syscall_and_path_are_both_missing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    import core.transaction.fsync as fsync_module
+
+    monkeypatch.delattr(fsync_module.os, "fchmod", raising=False)
+    with caplog.at_level(logging.DEBUG, logger="core.transaction.fsync"):
+        fsync_module.fchmod(3, 0o600)
+    assert "os.fchmod is unavailable" in caplog.text
+
+
+def test_durable_writers_route_directory_fsync_through_the_shared_helper() -> None:
+    """Issue #257: an inline directory open+fsync raises on Windows after
+    the write it was meant to make durable. These writers must use the
+    shared helper instead."""
+    import re
+
+    files = [
+        REPO_ROOT / "core/lifecycle/service.py",
+        REPO_ROOT / "core/utils/update_verifier.py",
+        REPO_ROOT / "core/utils/safe_autosave.py",
+        REPO_ROOT / "core/health/post_update.py",
+        REPO_ROOT / "core/update/apply_update.py",
+        REPO_ROOT / "core/customization_migration/capsule.py",
+        REPO_ROOT / "core/customization_migration/staging.py",
+    ]
+    leaked = re.compile(
+        r"os\.open\([^)]*parent[^)]*O_RDONLY[\s\S]{0,120}os\.fsync",
+        re.MULTILINE,
+    )
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        assert "fsync_directory(" in text, path
+        assert leaked.search(text) is None, path
+
+
+def test_fsync_file_keeps_the_real_oserror_in_the_debug_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    import core.transaction.fsync as fsync_module
+
+    def boom(_descriptor: int) -> None:
+        raise OSError(13, "simulated windows fsync denial")
+
+    monkeypatch.setattr(fsync_module.os, "fsync", boom)
+    target = tmp_path / "flush.bin"
+    target.write_bytes(b"x")
+    with caplog.at_level(logging.DEBUG, logger="core.transaction.fsync"):
+        with pytest.raises(OSError, match="simulated windows fsync denial"):
+            fsync_module.fsync_file(target)
+    assert "simulated windows fsync denial" in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -408,7 +561,8 @@ def test_engine_content_write_with_matching_precondition_applies_and_verifies(
 
     assert result["committed"] is True
     assert target.read_bytes() == b"replacement\n"
-    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+    if posix_permission_bits_apply():
+        assert stat.S_IMODE(target.stat().st_mode) == 0o644
 
 
 def test_engine_content_write_precondition_mismatch_rejects_without_mutation(
@@ -675,7 +829,14 @@ def test_resume_removes_expected_absent_publish_when_temp_is_gone_but_target_mat
 
     Transaction.resume(vault)
 
-    assert not target.exists()
+    if os.name == "nt":
+        # Recovery cannot use the planned-content shortcut on Windows until
+        # the handle-verified open lands (O_NOFOLLOW is absent; following a
+        # reparse point would be unsafe). The published file is left in place.
+        assert target.exists()
+        assert target.read_bytes() == planned
+    else:
+        assert not target.exists()
 
 
 def test_resume_rehydrates_a_receipt_read_cap_before_comparing_a_target(
@@ -709,7 +870,13 @@ def test_resume_rehydrates_a_receipt_read_cap_before_comparing_a_target(
 
     Transaction.resume(vault)
 
-    assert not target.exists()
+    if os.name == "nt":
+        # Same Windows refuse as the expected-absent publish resume: without
+        # O_NOFOLLOW the content-match shortcut is unsafe, so the file stays.
+        assert target.exists()
+        assert target.read_bytes() == planned
+    else:
+        assert not target.exists()
 
 
 def test_engine_analytics_receipt_requires_its_exact_bounded_read_limit(
@@ -1014,7 +1181,8 @@ def test_engine_delete_entry_commits_and_rolls_back_byte_exact(tmp_path: Path) -
         tx.run()
 
     assert target.read_bytes() == b"restorable shipped bytes\n"
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    if posix_permission_bits_apply():
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
 def test_engine_rejects_deletion_without_current_content_precondition(
@@ -1308,6 +1476,88 @@ def test_resume_quarantines_a_corrupt_journal_and_recovers_the_rest(
     assert (vault / "System/.installed-files.manifest").read_bytes() == b"old\n"
 
 
+def test_apply_leaves_a_preexisting_folder_after_deleting_its_last_file(
+    tmp_path: Path,
+) -> None:
+    """Deleting a planned file must not also prune folders the plan did not create.
+
+    Rewind and write-observation only declare the file. Removing a
+    pre-existing empty parent would be an undeclared extra write.
+    """
+    vault = _vault(tmp_path)
+    skill = vault / ".claude" / "skills" / "retired-shipped-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"old skill\n")
+    sibling = vault / ".claude" / "skills" / "kept-skill" / "SKILL.md"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_bytes(b"keep me\n")
+
+    result = Transaction.begin(
+        vault,
+        [
+            PlanEntry(
+                ".claude/skills/retired-shipped-skill/SKILL.md",
+                None,
+                expected_current_sha256=hashlib.sha256(b"old skill\n").hexdigest(),
+            )
+        ],
+    ).run()
+
+    assert result["committed"] is True
+    assert not skill.exists()
+    assert (vault / ".claude" / "skills" / "retired-shipped-skill").is_dir()
+    assert sibling.read_bytes() == b"keep me\n"
+    assert (vault / ".claude" / "skills" / "kept-skill").is_dir()
+
+
+def test_apply_keeps_a_skill_folder_that_still_has_user_files(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    skill = vault / ".claude" / "skills" / "kept-notes-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"old skill\n")
+    notes = skill.parent / "notes.md"
+    notes.write_bytes(b"user notes\n")
+
+    Transaction.begin(
+        vault,
+        [
+            PlanEntry(
+                ".claude/skills/kept-notes-skill/SKILL.md",
+                None,
+                expected_current_sha256=hashlib.sha256(b"old skill\n").hexdigest(),
+            )
+        ],
+    ).run()
+
+    assert not skill.exists()
+    assert notes.read_bytes() == b"user notes\n"
+    assert skill.parent.is_dir()
+
+
+def test_apply_removes_empty_folders_it_created_when_nothing_is_left_in_them(
+    tmp_path: Path,
+) -> None:
+    """DEX-258: an apply must take away empty folders it created for a write."""
+    vault = _vault(tmp_path)
+    tx = Transaction.begin(
+        vault,
+        [PlanEntry(".claude/skills/fixture-skill/SKILL.md", b"x\n")],
+    )
+    tx._snapshot_phase()
+    tx._apply_phase()
+    target = vault / ".claude/skills/fixture-skill/SKILL.md"
+    assert target.read_bytes() == b"x\n"
+    target.unlink()
+
+    tx._remove_empty_created_directories()
+
+    assert not (vault / ".claude/skills/fixture-skill").exists()
+    assert not (vault / ".claude/skills").exists()
+    assert not (vault / ".claude").exists()
+    assert (vault / "System").exists()
+    tx.rollback()
+
+
 def test_rollback_removes_directories_the_transaction_created(tmp_path: Path) -> None:
     """F3: rollback removes empty directories the apply created."""
     vault = _vault(tmp_path)
@@ -1345,6 +1595,8 @@ def test_special_mode_bits_are_rejected(tmp_path: Path) -> None:
 
 def test_verify_checks_mode_as_well_as_bytes(tmp_path: Path) -> None:
     """F9: a mode mismatch after apply fails verification and rolls back."""
+    if not posix_permission_bits_apply():
+        pytest.skip("Windows does not store POSIX permission bits")
     vault = _vault(tmp_path)
     tx = Transaction.begin(vault, [PlanEntry("System/.installed-files.manifest", b"x\n", mode=0o600)])
     original_verify = tx._verify_phase
@@ -1359,6 +1611,155 @@ def test_verify_checks_mode_as_well_as_bytes(tmp_path: Path) -> None:
     assert not (vault / "System/.installed-files.manifest").exists()  # rolled back
 
 
+def test_posix_permission_bits_apply_follows_os_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Windows skip is keyed on os.name. Do not construct Path here —
+    setting os.name to 'nt' on POSIX makes pathlib refuse WindowsPath."""
+    from core.transaction import engine as engine_module
+
+    monkeypatch.setattr(engine_module.os, "name", "nt")
+    assert engine_module._posix_permission_bits_apply() is False
+    monkeypatch.setattr(engine_module.os, "name", "posix")
+    assert engine_module._posix_permission_bits_apply() is True
+
+
+def test_windows_mode_mismatch_does_not_fail_verify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows cannot store 0o600. A synthetic mode after a successful write
+    must not fail verify or roll back the user's new files."""
+    from core.transaction import engine as engine_module
+
+    monkeypatch.setattr(engine_module, "_posix_permission_bits_apply", lambda: False)
+    vault = _vault(tmp_path)
+    tx = Transaction.begin(vault, [PlanEntry("System/.installed-files.manifest", b"x\n", mode=0o600)])
+    original_verify = tx._verify_phase
+
+    def windows_style_mode_then_verify() -> None:
+        os.chmod(vault / "System/.installed-files.manifest", 0o666)
+        original_verify()
+
+    tx._verify_phase = windows_style_mode_then_verify
+    result = tx.run()
+    assert result["committed"] is True
+    assert (vault / "System/.installed-files.manifest").read_bytes() == b"x\n"
+
+
+def test_windows_still_fails_verify_when_bytes_do_not_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Relaxing POSIX mode checks on Windows must not skip byte verify."""
+    from core.transaction import engine as engine_module
+
+    monkeypatch.setattr(engine_module, "_posix_permission_bits_apply", lambda: False)
+    vault = _vault(tmp_path)
+    target = vault / "System/.installed-files.manifest"
+    target.write_bytes(b"old manifest\n")
+
+    class Sabotaged(PlanEntry):
+        def sha256(self) -> str:
+            return "0" * 64
+
+    tx = Transaction.begin(vault, [Sabotaged("System/.installed-files.manifest", b"new\n")])
+    with pytest.raises(Exception):
+        tx.run()
+    assert target.read_bytes() == b"old manifest\n"
+
+
+def test_windows_deletion_precondition_ignores_permission_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Windows-synthetic mode must not look like the file changed."""
+    from core.transaction import engine as engine_module
+
+    monkeypatch.setattr(engine_module, "_posix_permission_bits_apply", lambda: False)
+    vault = _vault(tmp_path)
+    target = vault / "README.md"
+    target.write_bytes(b"shipped bytes\n")
+    os.chmod(target, 0o644)
+    expected = hashlib.sha256(target.read_bytes()).hexdigest()
+
+    result = Transaction.begin(
+        vault,
+        [PlanEntry("README.md", None, 0o600, expected_current_sha256=expected)],
+    ).run()
+
+    assert result["committed"] is True
+    assert not target.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits are not stored on Windows")
+def test_posix_deletion_precondition_still_checks_permission_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS/Linux keep the load-bearing mode check on deletions."""
+    from core.transaction import engine as engine_module
+
+    monkeypatch.setattr(engine_module, "_posix_permission_bits_apply", lambda: True)
+    vault = _vault(tmp_path)
+    target = vault / "README.md"
+    target.write_bytes(b"shipped bytes\n")
+    os.chmod(target, 0o644)
+    expected = hashlib.sha256(target.read_bytes()).hexdigest()
+    before = target.read_bytes()
+
+    tx = Transaction.begin(
+        vault,
+        [PlanEntry("README.md", None, 0o600, expected_current_sha256=expected)],
+    )
+    with pytest.raises(PlanRejected, match="the existing file wins and the transaction aborts"):
+        tx.run()
+    assert target.read_bytes() == before
+
+
+def test_engine_apply_uses_shared_file_fsync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import core.transaction.fsync as fsync_module
+    from core.transaction import engine as engine_module
+
+    flushed: list[Path] = []
+    real = fsync_module.fsync_file
+
+    def record(path: Path | str) -> None:
+        flushed.append(Path(path))
+        real(path)
+
+    monkeypatch.setattr(engine_module, "fsync_file", record)
+    vault = _vault(tmp_path)
+    Transaction.begin(
+        vault,
+        [PlanEntry("System/.installed-files.manifest", b"x\n")],
+    ).run()
+    assert any(path.name.startswith(".") and ".tx-" in path.name for path in flushed)
+
+
+def test_snapshot_capture_and_restore_use_shared_file_fsync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import core.transaction.fsync as fsync_module
+    from core.transaction import snapshot as snapshot_module
+
+    flushed: list[Path] = []
+    real = fsync_module.fsync_file
+
+    def record(path: Path | str) -> None:
+        flushed.append(Path(path))
+        real(path)
+
+    monkeypatch.setattr(snapshot_module, "fsync_file", record)
+    vault = _vault(tmp_path)
+    (vault / "a.md").write_text("original")
+    snapshot = Snapshot(tmp_path / "tx" / "snapshot")
+    snapshot.capture(vault, ["a.md"])
+    (vault / "a.md").write_text("CLOBBERED")
+    snapshot.restore(vault)
+    assert (vault / "a.md").read_text() == "original"
+    assert any(path.name == "000000.bin" for path in flushed)
+    assert any(path.name.endswith(".tx-restore") for path in flushed)
+
+
 def test_commit_prunes_to_last_three_snapshots(tmp_path: Path) -> None:
     """F4: retention (owner decision, lean) — keep the newest 3 committed
     transactions' snapshots, prune older ones."""
@@ -1371,3 +1772,53 @@ def test_commit_prunes_to_last_three_snapshots(tmp_path: Path) -> None:
     tx_root = vault / "System/.dex/tx"
     remaining = [p for p in tx_root.iterdir() if p.is_dir()]
     assert len(remaining) == 3
+
+
+def _committed_tx_operations(vault: Path) -> list[str | None]:
+    """The BEGIN operation of every surviving committed transaction, oldest first."""
+    operations: list[str | None] = []
+    for candidate in sorted((vault / "System" / ".dex" / "tx").iterdir()):
+        if not candidate.is_dir():
+            continue
+        entries = Journal(candidate / "journal.jsonl").read()
+        if not any(entry.event == "COMMITTED" for entry in entries):
+            continue
+        begin = next((entry for entry in entries if entry.event == "BEGIN"), None)
+        operations.append(begin.payload.get("operation") if begin else None)
+    return operations
+
+
+def test_bookkeeping_transactions_do_not_evict_rewindable_snapshots(tmp_path: Path) -> None:
+    """Retention is per class, so routine receipts cannot cost a user their undo.
+
+    ``analytics-receipt`` is written on every session start. Sharing one
+    keep-last-3 budget meant three ordinary session opens evicted an adoption
+    snapshot, after which ``rewind_adoption`` refuses with "no longer available
+    under keep-last-3 retention" through no action of the user's.
+    """
+    vault = _vault(tmp_path)
+    for index in range(3):
+        Transaction.begin(
+            vault,
+            [PlanEntry("System/.installed-files.manifest", f"manifest {index}\n".encode())],
+        ).run()
+    assert _committed_tx_operations(vault).count("update") == 3
+
+    receipt = portable_contract.ANALYTICS_ATTEMPT_RECEIPT_RELATIVE
+    for index in range(6):
+        Transaction.begin(
+            vault,
+            [PlanEntry(receipt, f"{{\"n\": {index}}}\n".encode())],
+            operation="analytics-receipt",
+            max_read_bytes_by_relative={
+                receipt: portable_contract.ANALYTICS_ATTEMPT_RECEIPT_TRANSACTION_MAX_BYTES
+            },
+        ).run()
+
+    surviving = _committed_tx_operations(vault)
+    assert surviving.count("update") == 3, (
+        "routine bookkeeping evicted a rewindable snapshot: " f"{surviving}"
+    )
+    assert surviving.count("analytics-receipt") == 3, (
+        "bookkeeping should keep its own newest three, not grow without bound: " f"{surviving}"
+    )

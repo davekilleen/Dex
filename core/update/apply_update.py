@@ -17,14 +17,19 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic as _monotonic
 from typing import Any, Callable
 
 from core import portable_contract
+from core.daily_plans_location import skip_default_daily_plans_seed
+from core.obsidian.preserve_config import backup_relative, merge_obsidian_json
 from core.transaction.engine import PlanEntry, Transaction
+from core.transaction.fsync import fsync_directory
 from core.utils import release_channel
 from core.utils.local_git import git_output
+from core.utils.os_flags import binary_write_flags
 
 MANIFEST_RELATIVE = "System/.installed-files.manifest"
 TOPOLOGY_RELATIVE = Path("System/.dex/topology.json")
@@ -50,6 +55,20 @@ START_MARKER = re.compile(
 END_MARKER = re.compile(
     rb"^## USER_EXTENSIONS_END[^\r\n]*(?:\r?\n|$)",
     re.MULTILINE,
+)
+USER_PROFILE_RELATIVE = Path("System/user-profile.yaml")
+USER_PROFILE_HEADING = "## User Profile"
+USER_PROFILE_PLACEHOLDER = "Not yet configured"
+USER_PROFILE_SECTION = re.compile(
+    r"^## User Profile\b.*?(?=^---\s*\r?$)",
+    re.MULTILINE | re.DOTALL,
+)
+_UNCONFIGURED_PROFILE_LABELS = frozenset(
+    {
+        "",
+        "not configured",
+        "not yet configured",
+    }
 )
 
 
@@ -90,20 +109,288 @@ def _regenerate_claude(template: bytes, custom_content: bytes) -> bytes:
     return before + custom_content + separator + after
 
 
-def _compose_claude(release_blob: bytes, vault_root: Path) -> bytes:
-    _extension_block(release_blob)
-    custom_path = vault_root / "CLAUDE-custom.md"
-    if not custom_path.exists() and not custom_path.is_symlink():
-        return release_blob
+def _configured_profile_text(value: object) -> str | None:
+    """Return a non-placeholder profile string, or None when unset."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    if text.casefold() in _UNCONFIGURED_PROFILE_LABELS:
+        return None
+    return text
+
+
+def _pillar_names(value: object) -> tuple[str, ...]:
+    """Accept the string or ``{name: ...}`` shapes provision already writes."""
+    if not isinstance(value, list):
+        return ()
+    names: list[str] = []
+    for item in value:
+        if isinstance(item, str):
+            name = _configured_profile_text(item)
+        elif isinstance(item, dict):
+            name = _configured_profile_text(item.get("name"))
+        else:
+            name = None
+        if name:
+            names.append(name)
+    return tuple(names)
+
+
+def _read_user_profile(vault_root: Path) -> dict[str, Any] | None:
+    """Load ``System/user-profile.yaml`` as a mapping, or None when absent.
+
+    A missing file is a fresh install. A present file that cannot be proved
+    as a regular UTF-8 YAML object fails closed so composition cannot replace
+    a populated User Profile section with placeholders.
+    """
+    path = vault_root / USER_PROFILE_RELATIVE
+    if not path.exists() and not path.is_symlink():
+        return None
     try:
-        if custom_path.is_symlink() or not custom_path.is_file():
-            raise CompositionError("CLAUDE-custom.md is not a regular file")
-        custom_content = custom_path.read_bytes()
+        if path.is_symlink() or not path.is_file():
+            raise CompositionError("System/user-profile.yaml is not a regular file")
+        raw = path.read_bytes()
     except OSError as error:
-        raise CompositionError("CLAUDE-custom.md is unreadable") from error
-    if not custom_content:
-        return release_blob
-    return _regenerate_claude(release_blob, custom_content)
+        raise CompositionError("System/user-profile.yaml is unreadable") from error
+    if not raw.strip():
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise CompositionError("System/user-profile.yaml is not UTF-8") from error
+    import yaml  # lazy: gitignore composition must import this module without PyYAML
+
+    try:
+        parsed = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise CompositionError("System/user-profile.yaml is not valid YAML") from error
+    if parsed is None:
+        return None
+    if not isinstance(parsed, dict):
+        raise CompositionError("System/user-profile.yaml is not an object")
+    return parsed
+
+
+def _read_pillar_names(vault_root: Path) -> tuple[str, ...]:
+    """Pillar names from ``System/pillars.yaml``, where configured pillars live.
+
+    ``user-profile.yaml`` holds identity fields; the pillars a user actually
+    configured are written to ``System/pillars.yaml`` by onboarding. A missing
+    or empty file means no pillars. A present file that cannot be proved as a
+    regular UTF-8 YAML object fails closed, mirroring ``_read_user_profile``,
+    so composition cannot replace configured pillars with placeholders.
+    """
+    path = vault_root / "System" / "pillars.yaml"
+    if not path.exists() and not path.is_symlink():
+        return ()
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise CompositionError("System/pillars.yaml is not a regular file")
+        raw = path.read_bytes()
+    except OSError as error:
+        raise CompositionError("System/pillars.yaml is unreadable") from error
+    if not raw.strip():
+        return ()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise CompositionError("System/pillars.yaml is not UTF-8") from error
+    import yaml  # lazy: gitignore composition must import this module without PyYAML
+
+    try:
+        parsed = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise CompositionError("System/pillars.yaml is not valid YAML") from error
+    if parsed is None:
+        return ()
+    if not isinstance(parsed, dict):
+        raise CompositionError("System/pillars.yaml is not an object")
+    return _pillar_names(parsed.get("pillars"))
+
+
+def _profile_from_yaml(
+    profile: dict[str, Any],
+    fallback_pillars: tuple[str, ...] = (),
+) -> dict[str, object] | None:
+    """Collect identity fields only when onboarding has actually written them."""
+    name = _configured_profile_text(profile.get("name"))
+    role = _configured_profile_text(profile.get("role"))
+    company_size = _configured_profile_text(profile.get("company_size"))
+    working_style = _configured_profile_text(profile.get("working_style"))
+    communication = profile.get("communication")
+    formality = None
+    if isinstance(communication, dict):
+        formality = _configured_profile_text(communication.get("formality"))
+    pillars = _pillar_names(profile.get("pillars")) or fallback_pillars
+    if not any((name, role, company_size, working_style, pillars)):
+        return None
+    return {
+        "name": name or USER_PROFILE_PLACEHOLDER,
+        "role": role or USER_PROFILE_PLACEHOLDER,
+        "company_size": company_size or USER_PROFILE_PLACEHOLDER,
+        "working_style": working_style or formality or USER_PROFILE_PLACEHOLDER,
+        "pillars": pillars,
+    }
+
+
+def _render_user_profile_section(profile: dict[str, object]) -> str:
+    pillars = profile["pillars"]
+    names = pillars if isinstance(pillars, tuple) and pillars else (USER_PROFILE_PLACEHOLDER,)
+    pillar_lines = "\n".join(f"- {name}" for name in names)
+    return (
+        f"{USER_PROFILE_HEADING}\n\n"
+        "<!-- Updated during onboarding -->\n"
+        f"**Name:** {profile['name']}\n"
+        f"**Role:** {profile['role']}\n"
+        f"**Company Size:** {profile['company_size']}\n"
+        f"**Working Style:** {profile['working_style']}\n"
+        f"**Pillars:**\n"
+        f"{pillar_lines}\n\n"
+    )
+
+
+def _apply_user_profile(template: bytes, vault_root: Path) -> bytes:
+    """Rewrite the release User Profile section from ``user-profile.yaml``.
+
+    The yaml file is the source of truth. An unconfigured or missing profile
+    leaves the shipped placeholders untouched. The custom-instructions block
+    is not part of this rewrite — markers stay in the template so the
+    existing splice can still run.
+    """
+    profile = _read_user_profile(vault_root)
+    overlay = _profile_from_yaml(profile or {}, _read_pillar_names(vault_root))
+    if overlay is None:
+        return template
+    try:
+        text = template.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise CompositionError("release CLAUDE.md template is not UTF-8") from error
+    if USER_PROFILE_HEADING not in text:
+        return template
+    if USER_PROFILE_SECTION.search(text) is None:
+        raise CompositionError(
+            "release template User Profile section is missing its closing divider"
+        )
+    return USER_PROFILE_SECTION.sub(
+        _render_user_profile_section(overlay),
+        text,
+        count=1,
+    ).encode("utf-8")
+
+
+DIRECT_EDIT_LISTING_LIMIT = 40
+_DIRECT_EDIT_LINE_WIDTH = 160
+# The rescue text shown wherever direct edits block a write (the everyday
+# refresh imports it too, so both refusals stay identical). Read by both the
+# user and the assisting model, so it teaches classify-before-acting: a named
+# line is not always a plain copy (beta-verified 2026-09-06 — a blind append
+# resurrects superseded text, duplicates rules already present in older
+# wording, and cannot express an edit made inside Dex's own prose).
+DIRECT_EDIT_RESCUE_CORE = (
+    "carry each line into CLAUDE-custom.md (your protected block) the way it "
+    "needs: replace any older version of the same instruction rather than "
+    "adding a duplicate, restate an edit made inside Dex's own standard "
+    "wording as an instruction in your own words, and copy a line as-is only "
+    "when nothing like it is there yet — Dex can do this for you"
+)
+DIRECT_EDIT_RESCUE = DIRECT_EDIT_RESCUE_CORE + ", then run the update again"
+
+
+def _listed_direct_edits(lines: tuple[str, ...]) -> str:
+    shown = [
+        line
+        if len(line) <= _DIRECT_EDIT_LINE_WIDTH
+        else line[: _DIRECT_EDIT_LINE_WIDTH - 1] + "…"
+        for line in lines[:DIRECT_EDIT_LISTING_LIMIT]
+    ]
+    listing = "\n".join(f"  {line}" for line in shown)
+    remaining = len(lines) - len(shown)
+    if remaining:
+        listing += f"\n  ...and {remaining} more"
+    return listing
+
+
+def _refuse_dropping_direct_edits(
+    composed: bytes,
+    vault_root: Path,
+    release_blob: bytes,
+) -> None:
+    """Refuse a CLAUDE.md composition that would drop lines edited into it.
+
+    CLAUDE.md is composed from the release template plus CLAUDE-custom.md; the
+    live file is never an input, so a line typed straight into CLAUDE.md would
+    be silently destroyed by the bytes this module is about to hand back. The
+    installed release's expected composition (``compose_current``) is the
+    baseline for which live lines are the user's own: a live file that merely
+    lags the custom block is fully explained by that baseline and passes, while
+    a line explained by neither the baseline nor the new output exists nowhere
+    but the user's editor — writing over it is exactly the data loss
+    CompositionError promises to prevent.
+    """
+    live_path = vault_root / "CLAUDE.md"
+    if not live_path.is_file():
+        return
+    try:
+        live = live_path.read_bytes()
+    except OSError as error:
+        raise CompositionError("the current CLAUDE.md is unreadable") from error
+    if live == composed:
+        return
+
+    # Late import: claude_composition imports this module at load time.
+    from core.utils.claude_composition import (
+        RecomposeUnavailable,
+        compose_current,
+        true_user_edits,
+    )
+
+    baseline_note = ""
+    try:
+        baseline = compose_current(vault_root)
+    except (RecomposeUnavailable, CompositionError) as error:
+        # Fail closed without over-firing: with no provable baseline, a live
+        # line only counts as lost when the new output does not carry it.
+        baseline = b""
+        baseline_note = (
+            " (what the installed release's CLAUDE.md should contain could "
+            f"not be proved: {error})"
+        )
+    # A line is lost only when nothing shipped explains it: not the baseline,
+    # not the new output, not the incoming raw template (placeholders live
+    # there), and not any release template the brain store knows — otherwise
+    # a composer behavior change would make old composed output look
+    # hand-edited and wedge the update behind a false refusal.
+    lost = true_user_edits(
+        live, baseline + b"\n" + composed + b"\n" + release_blob, vault_root
+    )
+    if not lost:
+        return
+    count = len(lost)
+    noun = "line" if count == 1 else "lines"
+    raise CompositionError(
+        f"rewriting CLAUDE.md would lose {count} {noun} edited directly into "
+        f"it{baseline_note}:\n{_listed_direct_edits(lost)}\n"
+        f"Rescue: {DIRECT_EDIT_RESCUE}."
+    )
+
+
+def _compose_claude(release_blob: bytes, vault_root: Path, *, check_live: bool = True) -> bytes:
+    _extension_block(release_blob)
+    templated = _apply_user_profile(release_blob, vault_root)
+    custom_path = vault_root / "CLAUDE-custom.md"
+    composed = templated
+    if custom_path.exists() or custom_path.is_symlink():
+        try:
+            if custom_path.is_symlink() or not custom_path.is_file():
+                raise CompositionError("CLAUDE-custom.md is not a regular file")
+            custom_content = custom_path.read_bytes()
+        except OSError as error:
+            raise CompositionError("CLAUDE-custom.md is unreadable") from error
+        if custom_content:
+            composed = _regenerate_claude(templated, custom_content)
+    if check_live:
+        _refuse_dropping_direct_edits(composed, vault_root, release_blob)
+    return composed
 
 
 GITIGNORE_SECTION_BEGIN = "# >>> dex-vault-mode (managed by Dex updates) >>>"
@@ -154,20 +441,30 @@ def _vault_mode_gitignore_section() -> str:
     ]
     for top in tops:
         exceptions = sorted(
-            rule.path for rule in vault_children
-            if rule.path.startswith(f"{top.path}/")
+            (
+                rule
+                for rule in vault_children
+                if rule.path.startswith(f"{top.path}/")
+            ),
+            key=lambda rule: rule.path,
         )
-        for exception in exceptions:
-            if exception.count("/") != top.path.count("/") + 1:
-                raise CompositionError(
-                    "vault-owned contract path nested deeper than one level "
-                    f"under brain-owned {top.path!r}: {exception!r}"
-                )
         if top.kind == "file":
             lines.append(f"/{top.path}")
         elif exceptions:
             lines.append(f"/{top.path}/*")
-            lines.extend(f"!/{exception}/" for exception in exceptions)
+            emitted_parents: set[str] = set()
+            top_depth = len(top.path.split("/"))
+            for exception in exceptions:
+                segments = exception.path.split("/")
+                for depth in range(top_depth + 1, len(segments)):
+                    parent = "/".join(segments[:depth])
+                    if parent in emitted_parents:
+                        continue
+                    lines.append(f"!/{parent}/")
+                    lines.append(f"/{parent}/*")
+                    emitted_parents.add(parent)
+                suffix = "/" if exception.kind == "dir" else ""
+                lines.append(f"!/{exception.path}{suffix}")
         else:
             lines.append(f"/{top.path}/")
 
@@ -207,9 +504,17 @@ def _compose_gitignore(release_blob: bytes, vault_root: Path) -> bytes:
     return f"{base}\n\n{_vault_mode_gitignore_section()}\n".encode("utf-8")
 
 
+def _compose_obsidian_app_json(template: bytes, vault_root: Path) -> bytes:
+    """Merge shipped Obsidian app settings with the user's live file."""
+    live = Path(vault_root) / ".obsidian" / "app.json"
+    existing = live.read_bytes() if live.is_file() else None
+    return merge_obsidian_json(existing, template, filename="app.json")
+
+
 COMPOSERS: dict[str, Callable[[bytes, Path], bytes]] = {
     "CLAUDE.md": _compose_claude,
     ".gitignore": _compose_gitignore,
+    ".obsidian/app.json": _compose_obsidian_app_json,
 }
 
 
@@ -534,6 +839,9 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
             )
         if verdict.ownership == "brain":
             target_brain.add(entry.path)
+        if skip_default_daily_plans_seed(entry.path, root):
+            untouched.append(entry.path)
+            continue
         if not verdict.allowed:
             untouched.append(entry.path)
             continue
@@ -549,6 +857,26 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
         if _matches_entry(root, entry, content):
             untouched.append(entry.path)
             continue
+        if entry.path == ".obsidian/app.json":
+            live = target
+            if live.is_file():
+                current = live.read_bytes()
+                if current != content:
+                    backup_path = backup_relative(
+                        "app.json", datetime.now(timezone.utc)
+                    )
+                    backup_verdict = portable_contract.update_write_verdict(
+                        backup_path, exists=False
+                    )
+                    if backup_verdict.allowed:
+                        planned.append(
+                            PlanEntry(
+                                backup_path,
+                                current,
+                                entry.mode,
+                                expected_absent=True,
+                            )
+                        )
         planned.append(PlanEntry(entry.path, content, entry.mode))
         if verdict.ownership == "brain":
             replaced.append(entry.path)
@@ -599,23 +927,23 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
 def _atomic_json(path: Path, value: dict[str, Any]) -> None:
     data = (json.dumps(value, sort_keys=True, indent=2) + "\n").encode("utf-8")
     temporary = path.parent / f".{path.name}.update-{os.getpid()}"
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    descriptor = os.open(
+        temporary, binary_write_flags(os.O_WRONLY | os.O_CREAT | os.O_EXCL), 0o600
+    )
     try:
         os.write(descriptor, data)
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
     os.replace(temporary, path)
-    directory = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    fsync_directory(path.parent)
 
 
 def _finalize_release_metadata(
     vault_root: Path,
-    release: VerifiedReleaseRef,
+    *,
+    brain_git: Path,
+    commit: str,
     previous_commit: str,
 ) -> None:
     """Record the installed release, and re-record a relocated vault path.
@@ -628,26 +956,26 @@ def _finalize_release_metadata(
     """
     root = Path(vault_root).resolve()
     topology_path = vault_root / TOPOLOGY_RELATIVE
-    marker_path = release.brain_git / BRAIN_MARKER_NAME
+    marker_path = brain_git / BRAIN_MARKER_NAME
     topology = _read_regular_json(topology_path, "split topology marker")
     marker = _read_regular_json(marker_path, "brain Git marker")
     previous_topology = dict(topology)
     previous_marker = dict(marker)
-    topology["installedRelease"] = release.commit
+    topology["installedRelease"] = commit
     if _relocated_vault(root, topology):
         environment = topology.get("environment")
         if isinstance(environment, dict):
             topology["environment"] = {**environment, "DEX_VAULT": str(root)}
-    marker["installed"] = release.commit
+    marker["installed"] = commit
     try:
         _atomic_json(topology_path, topology)
         _atomic_json(marker_path, marker)
         git_output(
             vault_root,
-            f"--git-dir={release.brain_git}",
+            f"--git-dir={brain_git}",
             "update-ref",
             "refs/dex/installed",
-            release.commit,
+            commit,
             previous_commit,
             profile="mutation",
         )
@@ -655,6 +983,31 @@ def _finalize_release_metadata(
         _atomic_json(topology_path, previous_topology)
         _atomic_json(marker_path, previous_marker)
         raise
+
+
+def restore_installed_release(vault_root: Path, target_commit: str) -> None:
+    """Point the split identity back at ``target_commit``.
+
+    Used when rewinding a delivered release. The live identity must currently
+    agree with itself; the value being left is whatever is installed now.
+    """
+    root = Path(vault_root).resolve()
+    brain_git, topology, marker = _topology(root)
+    current = _brain_text(
+        root, brain_git, "rev-parse", "--verify", "refs/dex/installed^{commit}"
+    )
+    if topology.get("installedRelease") != current or marker.get("installed") != current:
+        raise UpdateError(
+            "installed release identity disagrees across the split topology markers"
+        )
+    if current == target_commit:
+        return
+    _finalize_release_metadata(
+        root,
+        brain_git=brain_git,
+        commit=target_commit,
+        previous_commit=current,
+    )
 
 
 def validated_release_apply_context(
@@ -689,8 +1042,9 @@ def apply_verified_release(vault_root: Path, release: VerifiedReleaseRef) -> dic
     transaction_result = transaction.run(
         before_commit=lambda: _finalize_release_metadata(
             root,
-            release,
-            previous_commit,
+            brain_git=release.brain_git,
+            commit=release.commit,
+            previous_commit=previous_commit,
         )
     )
     # Post-commit, best-effort tidy-up shared with the lifecycle service's

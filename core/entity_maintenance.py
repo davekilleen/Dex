@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from core.entity_engine import repair_relationship_wikilinks
 from core.paths import COMPANIES_DIR, PEOPLE_DIR
 from core.utils.entity_pages import parse_entity_page, upsert_frontmatter
 
@@ -23,6 +24,8 @@ def _fields_for(page: Path, entity_type: str) -> tuple[dict, bool]:
             "aliases",
             "location",
             "last_interaction",
+            "i_owe_date",
+            "waiting_on_date",
         )
         fields = {key: parsed[key] for key in keys}
         fields["name"] = fields["name"] or page.stem.replace("_", " ")
@@ -45,6 +48,10 @@ def normalize(*, dry_run: bool = False) -> dict[str, int]:
             if page.name.lower() == "readme.md":
                 counts["skipped"] += 1
                 continue
+            parsed = parse_entity_page(page)
+            if parsed.get("type") != entity_type and not parsed.get("quarantined"):
+                counts["skipped"] += 1
+                continue
             counts["scanned"] += 1
             fields, quarantined = _fields_for(page, entity_type)
             if quarantined:
@@ -64,9 +71,15 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
     normalize_parser = subparsers.add_parser("normalize")
     normalize_parser.add_argument("--dry-run", action="store_true")
+    wikilink_parser = subparsers.add_parser("repair-wikilinks")
+    wikilink_parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    counts = normalize(dry_run=args.dry_run)
-    label = "dry-run" if args.dry_run else "normalize"
+    if args.command == "repair-wikilinks":
+        counts = repair_relationship_wikilinks(dry_run=args.dry_run)
+        label = "repair-wikilinks-dry-run" if args.dry_run else "repair-wikilinks"
+    else:
+        counts = normalize(dry_run=args.dry_run)
+        label = "dry-run" if args.dry_run else "normalize"
     print(f"{label}: " + " ".join(f"{key}={value}" for key, value in counts.items()))
     return 0
 

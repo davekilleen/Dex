@@ -8,7 +8,10 @@ const path = require('node:path');
 
 const HOOK_PATH = path.resolve(__dirname, '..', 'session-start.sh');
 const MEETING_INTEL_PLIST = 'com.dex.meeting-intel.plist';
-const MEETING_INTEL_STATE = '.scripts/meeting-intel/processed-meetings.json';
+const MEETING_INTEL_STATE = 'System/.dex/processed-meetings.json';
+const LEGACY_MEETING_INTEL_STATE = '.scripts/meeting-intel/processed-meetings.json';
+const VAULT_BACKUP_PLIST = 'com.dex.vault-backup.plist';
+const VAULT_BACKUP_STAMP = 'System/.dex/backup-last-run.json';
 
 function createSandbox(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-session-staleness-'));
@@ -27,6 +30,24 @@ function createSandbox(t) {
 
 function installMeetingIntel(sandbox) {
   fs.writeFileSync(path.join(sandbox.launchAgents, MEETING_INTEL_PLIST), '<plist/>\n');
+}
+
+function installVaultBackup(sandbox) {
+  fs.writeFileSync(path.join(sandbox.launchAgents, VAULT_BACKUP_PLIST), '<plist/>\n');
+}
+
+function writeBackupStamp(sandbox, { lastSuccess, ok = true, timestamp } = {}) {
+  const stampPath = path.join(sandbox.vault, VAULT_BACKUP_STAMP);
+  fs.mkdirSync(path.dirname(stampPath), { recursive: true });
+  const payload = {
+    ok,
+    timestamp: (timestamp || lastSuccess || new Date()).toISOString(),
+  };
+  if (lastSuccess) {
+    payload.last_success = lastSuccess.toISOString();
+  }
+  fs.writeFileSync(stampPath, `${JSON.stringify(payload)}\n`);
+  return stampPath;
 }
 
 function writeMeetingIntelState(sandbox, lastSync) {
@@ -162,6 +183,29 @@ function runSessionStart(sandbox) {
   return result.stdout;
 }
 
+test('session start still sees a stale receipt left on the old shipped path', (t) => {
+  const sandbox = createSandbox(t);
+  installMeetingIntel(sandbox);
+  const legacyPath = path.join(sandbox.vault, LEGACY_MEETING_INTEL_STATE);
+  fs.mkdirSync(path.dirname(legacyPath), { recursive: true });
+  fs.writeFileSync(
+    legacyPath,
+    `${JSON.stringify({
+      processedIds: [],
+      lastSync: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+    })}\n`,
+  );
+
+  const stdout = runSessionStart(sandbox);
+  const runtimePath = path.join(sandbox.vault, MEETING_INTEL_STATE);
+
+  assert.match(
+    stdout,
+    /⏰ Meeting sync last completed successfully 3 days ago \(expected every 2 days\) — run \/dex-doctor to investigate\./,
+  );
+  assert.equal(fs.existsSync(runtimePath), true);
+});
+
 test('session start warns when an installed meeting sync last succeeded 3 days ago', (t) => {
   const sandbox = createSandbox(t);
   installMeetingIntel(sandbox);
@@ -218,6 +262,82 @@ test('session start suppresses Core freshness warnings for a valid Dex Solo clai
   const stdout = runSessionStart(sandbox);
 
   assert.doesNotMatch(stdout, /⏰ Meeting sync/);
+});
+
+test('session start warns when an installed vault backup last succeeded 3 days ago', (t) => {
+  const sandbox = createSandbox(t);
+  installVaultBackup(sandbox);
+  writeBackupStamp(sandbox, {
+    ok: false,
+    timestamp: new Date(),
+    lastSuccess: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000),
+  });
+
+  const stdout = runSessionStart(sandbox);
+
+  assert.match(
+    stdout,
+    /⏰ Vault backup last completed successfully 3 days ago \(expected every 2 days\) — run \/dex-doctor to investigate\./,
+  );
+});
+
+test('session start stays silent for a recently succeeded vault backup', (t) => {
+  const sandbox = createSandbox(t);
+  installVaultBackup(sandbox);
+  writeBackupStamp(sandbox, { lastSuccess: new Date() });
+
+  const stdout = runSessionStart(sandbox);
+
+  assert.doesNotMatch(stdout, /⏰ Vault backup/);
+});
+
+test('session start stays silent for a legacy successful backup stamp without last_success', (t) => {
+  const sandbox = createSandbox(t);
+  installVaultBackup(sandbox);
+  writeBackupStamp(sandbox, { ok: true, timestamp: new Date() });
+
+  const stdout = runSessionStart(sandbox);
+
+  assert.doesNotMatch(stdout, /⏰ Vault backup/);
+});
+
+test('session start reads a spaced legacy ok:true backup stamp the way macOS writes JSON', (t) => {
+  const sandbox = createSandbox(t);
+  installVaultBackup(sandbox);
+  const stampPath = path.join(sandbox.vault, VAULT_BACKUP_STAMP);
+  fs.mkdirSync(path.dirname(stampPath), { recursive: true });
+  fs.writeFileSync(
+    stampPath,
+    `{\n  "ok": true,\n  "timestamp": "${new Date().toISOString()}"\n}\n`,
+  );
+
+  const stdout = runSessionStart(sandbox);
+
+  assert.doesNotMatch(stdout, /⏰ Vault backup/);
+});
+
+test('session start warns when a legacy backup stamp recorded a failed run and no success', (t) => {
+  const sandbox = createSandbox(t);
+  installVaultBackup(sandbox);
+  writeBackupStamp(sandbox, { ok: false, timestamp: new Date() });
+
+  const stdout = runSessionStart(sandbox);
+
+  assert.match(
+    stdout,
+    /⏰ Vault backup is installed but has never completed a successful run — run \/dex-doctor to investigate\./,
+  );
+});
+
+test('session start ignores a stale vault backup stamp when the job is not installed', (t) => {
+  const sandbox = createSandbox(t);
+  writeBackupStamp(sandbox, {
+    lastSuccess: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000),
+  });
+
+  const stdout = runSessionStart(sandbox);
+
+  assert.doesNotMatch(stdout, /⏰ Vault backup/);
 });
 
 test('session start warns when meeting sync keeps running but has never succeeded', (t) => {

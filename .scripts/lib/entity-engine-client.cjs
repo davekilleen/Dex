@@ -10,14 +10,17 @@ const { resolveDexPythonStatus } = require('./dex-python.cjs');
 const { resolveEntityPath } = require('./entity-identity.cjs');
 const {
   RELATIONSHIP_TYPES,
+  canonicalRelationshipTarget,
   fold,
   mergeFrontmatterText,
   parseEntityPage,
   readFrontmatterField,
   relationshipEdgeKey,
+  relationshipTargetFromIntent,
   renderRelationships,
   renderUpdateLog,
   replaceMachineRegion,
+  rewriteRelativeMeetingLinks,
 } = require('./entity-pages.cjs');
 
 const STORE_VERSION = 1;
@@ -355,6 +358,8 @@ function materializeHookIntent(operation, latest, intent) {
       || !/^\d{4}-\d{2}-\d{2}$/.test(interaction.date || '')) {
     throw new Error(`Invalid hook mutation intent for ${operation.path}`);
   }
+  const originalLatest = latest;
+  latest = rewriteRelativeMeetingLinks(latest);
   const entity = parseEntityPage(operation.path);
   const titleMatch = /^-\s+\[([^\]]+)\]\(/.exec(interaction.line);
   const touch = {
@@ -370,13 +375,19 @@ function materializeHookIntent(operation, latest, intent) {
   };
   const { merged, lastTouched, rendered } = mergeTouchRecords(latest, [touch]);
   const fieldChanges = {
+    ...(!entity.source_formats.includes('frontmatter')
+      ? {
+          type: 'person',
+          ...(entity.name ? { name: entity.name } : {}),
+        }
+      : {}),
     ...(!entity.last_interaction || interaction.date > entity.last_interaction
       ? { last_interaction: interaction.date }
       : {}),
     touches: merged,
     last_touched: lastTouched,
   };
-  const baseFingerprint = fingerprintText(latest);
+  const baseFingerprint = fingerprintText(originalLatest);
   let materialized;
   let target;
   if (latest.includes('<!-- dex:auto:recent-interactions -->')) {
@@ -543,7 +554,10 @@ function materializeRelationshipIntent(operation, latest, intent) {
 
   const incoming = candidates.map(relationship => ({
     type: relationship.type,
-    target: relationship.target_ref.trim(),
+    target: relationshipTargetFromIntent(
+      relationship.target_ref,
+      relationship.target_id,
+    ),
     status: 'suggested',
     source: {
       kind: relationship.source.kind.trim(),
@@ -595,7 +609,7 @@ function normaliseEdgeKey(value) {
   if (!RELATIONSHIP_TYPES.includes(type) || !target) {
     throw new Error('relationship edge_key must be a stable edge key');
   }
-  return `${type}::${fold(target)}`;
+  return `${type}::${fold(canonicalRelationshipTarget(target))}`;
 }
 
 function materializeRelationshipActionIntent(operation, latest, intent) {

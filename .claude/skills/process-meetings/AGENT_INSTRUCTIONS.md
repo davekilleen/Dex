@@ -17,6 +17,24 @@ hook does also run, because both skip a page that already lists the meeting.
 - `--people-only`: only update person/company pages (skip tasks)
 - `--no-todos`: create notes but do not extract tasks
 
+**Work in batches, not one meeting at a time.** Every step below is written per
+meeting for clarity, but the tool calls are independent across meetings, so
+issue them together:
+
+1. **Read everything first, in one turn:** the profile, the state file, the
+   directory listings, and every candidate note. Do not read one note, process
+   it, then read the next.
+2. **Look up everyone at once:** one turn of `lookup_person` calls covering
+   every participant across every meeting, plus the calendar fetches (one per
+   date) and `detect_soft_commitments` for every meeting.
+3. **Then write:** person and company page updates, `create_task` calls, and
+   markers. Writes to the same file stay sequential; writes to different files
+   can share a turn.
+
+Sequential per-meeting processing is what made this brief take minutes for a
+handful of meetings. The verification rules in Step 6 are unchanged: batching
+changes when calls are issued, never whether their results are checked.
+
 ---
 
 ## Step 1: Resolve the Local Meeting Sources
@@ -44,12 +62,14 @@ malformed YAML, not an object, `meeting_sources` is not an object, or `primary`
 is not one of the supported values, report the configuration problem and use
 the same safe fallback. Never guess a path from malformed configuration.
 
-The Granola state file (`.scripts/meeting-intel/processed-meetings.json`) is
-optional bookkeeping for Granola sync, not a gate on local notes. Read it when
-it exists. If it is absent and `primary` is `granola`, report that background
-sync is not set up so the conversation can offer `--setup`; still continue with
-any local meeting notes. Its absence must never stop an exported-folder, Zoom,
-Teams, manual-note, or provider-neutral local pass.
+The Granola state file (`System/.dex/processed-meetings.json`, with a
+fallback at `.scripts/meeting-intel/processed-meetings.json` on older
+installs) is optional bookkeeping for Granola sync, not a gate on local
+notes. Read it when it exists. If it is absent and `primary` is `granola`,
+report that background sync is not set up so the conversation can offer
+`--setup`; still continue with any local meeting notes. Its absence must
+never stop an exported-folder, Zoom, Teams, manual-note, or
+provider-neutral local pass.
 
 ---
 
@@ -58,7 +78,8 @@ Teams, manual-note, or provider-neutral local pass.
 Read the processed meetings state:
 
 ```bash
-cat .scripts/meeting-intel/processed-meetings.json
+cat System/.dex/processed-meetings.json \
+  || cat .scripts/meeting-intel/processed-meetings.json
 ```
 
 Search candidate folders in this order:
@@ -171,6 +192,9 @@ For each participant in synced meetings:
    entries, removing the oldest, and update `last_interaction` in the
    frontmatter. If a line for that meeting path is already present, change
    nothing — the same entry must never appear twice.
+5. **If lookup returns `status: quarantined` or a `warning`**, do not skip
+   silently. Repeat the warning, naming the page, leave that page untouched,
+   and continue with everyone else.
 
 These page updates are YOUR responsibility; do not assume a hook will make
 them for you.
@@ -196,8 +220,9 @@ For each unique external company:
 
 Independently of whether QMD is installed, run `detect_soft_commitments` over
 each meeting's discussion notes. These are the things the user said they would
-do without writing them down ("we should revisit pricing", "let me think about
-the migration").
+do without writing them down ("we should revisit pricing", "je reviens vers toi
+sur le prix"). The detector matches English and French only. If it returns
+`unsupported_locale: true`, say that once and do not invent matches.
 
 **Never create a task from a soft commitment.** List every match in your final
 output under "Needs the User", marked
@@ -232,7 +257,24 @@ For each meeting with unextracted tasks:
      display `name`. Never pass the raw frontmatter value through unresolved
    - **Preserve the exact source checkbox line text**, verbatim, for
      `stamp_source_line`
-3. Create the task, letting `create_task` generate the ID and stamp it back
+3. **Decide whether the item is a task at all.** A tracked task is a promise
+   the user has to keep, not a note that something came up. Create a task only
+   when the item passes at least one of these tests:
+   - **It has a when:** a date, day or timeframe ("by Friday", "before the
+     QBR", "next week")
+   - **It has a who:** something the user owes a named person or team ("send
+     Sarah the deck", "answer Acme's security questions")
+   - **It is urgent or blocking:** flagged urgent, or another decision or
+     meeting waits on it
+
+   Items that pass none of these ("think about pricing", "look into the new
+   vendor", "consider a follow-up") **stay in the meeting note exactly as they
+   are**: no task, no rewording, checkbox kept. Report them under "Left in the
+   note" in your final output, quoting the line and naming the meeting. The
+   `tasks-extracted` marker still goes on the note once the tracked items are
+   verified; an untracked item is not a failed item.
+
+4. Create the task, letting `create_task` generate the ID and stamp it back
    onto that source line:
 
    ```
@@ -257,7 +299,7 @@ For each meeting with unextracted tasks:
    invisible to sync — ticking the task done never updates the note, and vice
    versa.
 
-4. **Verify every result before marking the meeting extracted:**
+5. **Verify every result before marking the meeting extracted:**
    - Require `success: true` for every `create_task` call
    - Require either `stamp.stamped: true`, or `reason: "already_anchored"` with
      that source line's existing anchor equal to the returned `task.task_id`
@@ -265,15 +307,15 @@ For each meeting with unextracted tasks:
      unmarked** and report the exact failed line in your final output. Do not
      retry a task that was created but not stamped
 
-5. **Only after every action item is verified**, append the marker to the note:
+6. **Only after every tracked action item is verified**, append the marker to the note:
    `<!-- tasks-extracted: YYYY-MM-DDTHH:MM:SSZ -->`
 
-   **The marker is a one-way door.** The session-start sweep uses it to decide a
-   meeting is done, so stamping a note whose tasks failed to create loses those
-   action items permanently and silently. When in doubt, leave it unstamped and
-   report it.
+**The marker is a one-way door.** The session-start sweep also treats a
+`^task-` anchor on every remaining For Me item as done, so stamping a note
+whose tasks failed to create still loses those action items silently. When
+in doubt, leave it unstamped and report it.
 
-6. **Also stamp meetings with nothing to extract.** A note with no action items
+7. **Also stamp meetings with nothing to extract.** A note with no action items
    still gets the same marker once you have processed it; an unstamped note
    keeps being flagged as waiting, session after session.
 
@@ -313,6 +355,8 @@ Processing complete.
 - Updated: Y existing
 
 **Tasks extracted:** X items added to 03-Tasks/Tasks.md
+**Left in the note (not tracked):** X items with no date, owner or urgency
+- [Meeting title]: "[exact line]"
 
 ### Needs the User
 
@@ -328,8 +372,18 @@ Processing complete.
 |------|---------|---------|--------------|
 | ... | ... | ... | ... |
 
+### Touched
+
+- Tasks created: [every `task-YYYYMMDD-XXX` ID returned by `create_task`, or none]
+- Notes stamped: [every vault-relative note path you appended the marker to, or none]
+- Pages created: [every vault-relative person or company page path you created, or none]
+
 [Any warnings or issues encountered]
 ```
+
+The `Touched` block is what the conversation verifies before repeating your
+counts, so it must list every item exactly, one targeted check each. A count
+without a matching `Touched` entry is treated as unverified.
 
 ---
 

@@ -31,8 +31,11 @@ subagent via the Agent tool, using the self-contained prompt in this skill's
 
 1. Read `.claude/skills/process-meetings/AGENT_INSTRUCTIONS.md`.
 2. Substitute its placeholders (`{{ARGS}}`, the arguments passed to this skill).
-3. Call the Agent tool with `subagent_type: "general-purpose"`, that prompt, and
-   a short description.
+3. Call the Agent tool with `subagent_type: "general-purpose"`,
+   `model: "sonnet"`, that prompt, and a short description. The brief is
+   mechanical processing with its own verification steps, so it runs on the
+   fast tier; anything that needs a judgement call comes back to this
+   conversation.
 4. Display its summary report.
 
 The subagent inherits MCP connections, runs in its own context, and that context
@@ -74,13 +77,21 @@ until someone resolves it.
 
 **The report is a claim, not evidence — check it before repeating it.** This
 subagent writes to the vault, and its summary states counts the user will act
-on. Before displaying it, verify the claims cheaply against the vault:
+on. Its report ends with a `Touched` block naming every task ID it created,
+every note it stamped, and every page it created. Verify exactly those items,
+and nothing wider:
 
-- Every task it says it created: confirm the ID appears in `03-Tasks/Tasks.md`
-  (`list_tasks`, or read the file).
-- Every meeting it says it stamped: confirm the `tasks-extracted` marker is
-  actually in that note.
-- Every person or company page it says it created: confirm the file exists.
+- Each listed task ID: confirm it appears in `03-Tasks/Tasks.md` with one
+  targeted search per ID (`grep`, or `list_tasks` filtered to that ID). Do not
+  read the whole task file.
+- Each listed stamped note: confirm the `tasks-extracted` marker is actually in
+  that one file.
+- Each listed created page: confirm the file exists.
+
+Do not re-read every meeting note or the full task list to look for claims the
+report did not make; the full sweep was what made this step slow, and it never
+found anything the `Touched` block did not name. If the report has no `Touched`
+block, treat every count in it as unverified and say so.
 
 If a claim does not hold, say so plainly in the summary you present and treat
 that meeting as unprocessed. Never pass an unverified count to the user as fact,
@@ -134,12 +145,17 @@ notes. Other primaries do not inherit a direct reader from this setting.
 
 ### Step 1: Check Source and Sync Status
 
-Resolve the configured local folder using the rules above. Then check whether
+Resolve `meeting_sources.notes_folder` using the rules above: only a valid
+vault-relative folder is accepted; missing or malformed config, an absolute
+path, `..`, the vault root, or a symlink escape falls back safely. The configured
+primary does not grant access to an external service. Then check whether
 Granola background sync has left its optional state file:
 
 ```bash
-# Check for state file (indicates sync has run)
-ls .scripts/meeting-intel/processed-meetings.json
+# Check for state file (indicates sync has run). The runtime copy survives
+# an update; older installs may still have the shipped-folder copy.
+ls System/.dex/processed-meetings.json \
+  || ls .scripts/meeting-intel/processed-meetings.json
 ```
 
 **If the state file exists:** Granola background sync has run. Continue to Step 2.
@@ -171,7 +187,7 @@ cd .scripts/meeting-intel && ./install-automation.sh
 
 Read the processed meetings state when it exists:
 ```javascript
-const state = JSON.parse(fs.readFileSync('.scripts/meeting-intel/processed-meetings.json'));
+const state = JSON.parse(fs.readFileSync('System/.dex/processed-meetings.json'));
 ```
 
 Search the valid configured folder first, then `00-Inbox/Meetings/`. If neither
@@ -194,7 +210,8 @@ For each meeting file, skip notes containing `<!-- dex:skip-processing -->`:
    key matching a string `source`; if that key is absent, report the mismatch
    and use the note path. When `source` is absent, use an id only when exactly
    one non-empty scalar candidate is present. `granola_id` and `wispr_id` are
-   examples, not a closed list. Multiple ids fall back to note-path identity.
+   examples, not a closed list. Empty or non-scalar values do not count;
+   multiple ids fall back to note-path identity.
    The path identity is the normalized vault-relative Markdown path, with `/`
    separators and the `.md` extension retained; never reduce it to a basename
 2. Check if person/company pages need updating
@@ -202,6 +219,21 @@ For each meeting file, skip notes containing `<!-- dex:skip-processing -->`:
 
 Report findings:
 > "Found X waiting meetings from the last 7 days. Y need person page updates, Z have unextracted tasks."
+
+#### Match capture identity to Calendar
+
+For a synced note with an aware ISO `capture_started_at`, call
+`calendar_get_events_with_attendees` for that date after applying CLAUDE.md's
+**Calendar response confidence contract**, then call the Work MCP
+`match_capture_to_calendar` tool with the capture title, start time, attendees,
+and the Calendar response's `events` array as `calendar_events` (not the whole
+response object). Use a matched result's **identity only** (title, normalized
+start, attendees); if the safe title differs, carry it into the note. Leave an
+unmatched or ambiguous capture unchanged, and continue unchanged when Calendar
+is unavailable. The matcher owns the hard five-minute limit, timezone parsing,
+tie order, poor-title rule, and ambiguity decision—never redo or stretch them.
+Never copy join URLs, dial-ins, access codes, location, notes, descriptions,
+conferencing fields, or any other invite payload.
 
 ### Step 2.5: Consume Queued Meetings (manual mode)
 
@@ -256,6 +288,8 @@ For each participant in synced meetings:
    aliases: []
    location: {internal|external}
    last_interaction: {meeting date}
+   i_owe_date: null
+   waiting_on_date: null
    ---
    # {Name}
 
@@ -277,6 +311,10 @@ For each participant in synced meetings:
    - Add new meeting link under "## Recent Interactions"
    - Keep max 20 entries (remove oldest if needed)
    - Update "Last Interaction" in frontmatter
+   - If the meeting created a dated follow-up the user owes, set `i_owe_date`. If it is a date they are waiting on someone else, set `waiting_on_date`. Never write `next_action_date`, and never treat a waiting date as overdue.
+6. **If lookup returns `status: quarantined` or a `warning`**, do not skip
+   silently. Repeat the warning, naming the page, leave that page untouched,
+   and continue with everyone else.
 
 ### Step 4: Update Company Pages
 
@@ -349,6 +387,9 @@ availability, run the `detect_soft_commitments` Work-MCP tool over each meeting'
 discussion notes. Add matches to the action-items list marked
 "*(soft commitment — confirm before creating)*" so Step 5 confirms, creates, and
 reads back every task ID. QMD is the semantic complement; NEVER auto-create.
+The detector matches English and French phrasing only. If the tool returns
+`unsupported_locale: true`, say that once — do not invent matches for other
+languages.
 
 **Integration:**
 - Add implicit commitments to the action items list with a note: "*(detected — not explicitly stated)*"
@@ -368,7 +409,24 @@ For each meeting with unextracted tasks:
    - Preserve the exact source checkbox line text for `stamp_source_line`
    - Let `create_task` generate the task ID and stamp it back onto that line
 
-3. **Create task** using Work MCP:
+3. **Decide whether the item is a task at all.** A tracked task is a promise
+   the user has to keep, not a note that something came up. Create a task only
+   when the item passes at least one of these tests:
+   - **It has a when:** a date, day or timeframe ("by Friday", "before the
+     QBR", "next week")
+   - **It has a who:** something the user owes a named person or team ("send
+     Sarah the deck", "answer Acme's security questions")
+   - **It is urgent or blocking:** flagged urgent, or another decision or
+     meeting waits on it
+
+   Items that pass none of these ("think about pricing", "look into the new
+   vendor", "consider a follow-up") **stay in the meeting note exactly as they
+   are**: no task, no rewording, checkbox kept. List them in the summary under
+   "Left in the note" so the user can promote one with a word. The
+   `tasks-extracted` marker still goes on the note once the tracked items are
+   verified; the note itself remains the record of everything else.
+
+4. **Create task** using Work MCP:
    ```
    create_task(
      title: "Task description",
@@ -385,7 +443,7 @@ For each meeting with unextracted tasks:
    participant name is available, pass that name unchanged and let `create_task`
    resolve it. Never construct or guess a person page path.
 
-4. **Verify every result before marking the meeting extracted:**
+5. **Verify every result before marking the meeting extracted:**
    - Require `success: true` for every `create_task` call.
    - Require either `stamp.stamped: true`, or `reason: "already_anchored"`
      with the exact source line's existing anchor equal to the returned
@@ -406,8 +464,8 @@ For each meeting with unextracted tasks:
    **Also stamp meetings with nothing to extract.** If a meeting note has no
    action items (or you just added AI analysis to a basic note and found none),
    add the same `tasks-extracted` comment once processing is complete. The
-   session-start check uses this marker to know a meeting is done — an
-   unstamped note keeps being flagged as waiting.
+   session-start check treats that marker, or a `^task-` anchor on every
+   remaining For Me item, as the durable sign the meeting is done.
 
 ### Step 6: Auto-link People in Processed Notes
 
@@ -445,7 +503,11 @@ If `ENTITY_SUGGESTIONS_FILE` contains suggested people, list them and ask: "Want
 - Created: 1 new (Acme Corp)
 - Updated: 2 existing
 
-**Tasks extracted:** 7 items added to 03-Tasks/Tasks.md
+**Tasks extracted:** 3 items added to 03-Tasks/Tasks.md
+**Left in the note (not tracked):** 4 items with no date, owner or urgency —
+say "track it" to promote any of them
+- Product Review: "Think about the pricing page copy"
+- Strategy Call: "Look into the new analytics vendor"
 
 ### Recent Meetings
 
@@ -500,7 +562,7 @@ For MCP responses, follow CLAUDE.md's `feature_status` rendering convention befo
 
 ## Track Usage (Silent)
 
-Update `System/usage_log.md` to mark meeting processing as used.
+Call the `mark_feature_used` tool on the `dex-analytics` MCP server with `process-meetings`. This ticks the feature's box in `System/usage_log.md`, which is what `/dex-level-up` reads to recommend features that have not been tried. It writes locally and sends nothing, so it runs whether or not analytics is enabled.
 
 **Analytics (Silent):**
 

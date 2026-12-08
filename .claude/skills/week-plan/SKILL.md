@@ -56,8 +56,11 @@ Check for `00-Inbox/Weekly_Synthesis_[last-monday].md`:
 
 ```
 Use: get_quarterly_goals()
-Use: get_goal_status(goal_id) for each goal
+Use: get_goal_status(goal_id) for each goal that has a goal_id
 ```
+
+Skip `get_goal_status` for any goal whose `goal_id` is null — it has no ID to
+look up, and the call will tell you so rather than return a status.
 
 For each goal, get:
 - Current progress (concrete: "2 of 5 milestones complete")
@@ -65,10 +68,18 @@ For each goal, get:
 - Weeks since last activity
 - Stall warnings
 
-**Identify goals needing attention:**
+**Check `activity_known` before judging any goal.** When it is `false` — the
+goal was typed by hand with no ID, or recovered from a freeform list —
+`linked_priorities` and `linked_priorities_count` are `null`, meaning *not
+known*, never *none*. Never call such a goal orphaned or stalled on that basis.
+
+**Identify goals needing attention** (only among goals where `activity_known`
+is `true`):
 - Goals with no linked priorities (orphaned)
 - Goals with no activity in 2+ weeks (stalled)
 - Goals behind expected pace
+
+If the response flags goals as `provisional` (recovered from a freeform list), offer once — "Want me to structure these into trackable goals?" — and move on without nagging if declined.
 
 ### 2.3 Open Tasks and Projects
 
@@ -80,9 +91,42 @@ Get all open tasks and:
 - Classify by effort (deep_work / medium / quick)
 - Group by pillar alignment
 - Identify P0/P1 items
-- Find tasks that could advance stalled goals
+
+**Goal-advancing tasks — read the groomed backlog, don't guess:**
+
+```
+Use: get_weekly_planning_context()
+```
+
+Each goal in the response's `goal_health` carries `open_task_count` and `next_up_tasks` — the top items the user already marked "take these first" during grooming.
+
+**First, check `activity_known`.** When it is `false`, that goal has no usable ID — it was typed by hand, or recovered from a freeform list — so Dex cannot tell what links to it. `linked_priority_count`, `has_activity`, `open_task_count` and `next_up_tasks` are all `null` for that goal, meaning *not known*, never *none*. Do not read a `null` as zero, do not call it stalled or neglected, and do not call `get_goal_backlog` for it (a null ID falls back to every goal's backlog). Plan around it normally and pass on the `recommendations` line that says how to give it an ID.
+
+For every goal where `activity_known` is `true`, use the fields directly:
+
+- **Goal has `next_up_tasks`:** suggest those items by name — "Goal X's next-up items are A and B — they fit Wednesday's block."
+- **Stalled goal with open tasks but no groomed order:** call `get_goal_backlog(goal_id)` and pick candidates from the top of its ordering (priority, then oldest).
+- **Goal with a large `open_task_count` (10+) and no `next_up_tasks`:** mention `/goal-backlog` once — "Goal X has 14 open tasks and no groomed order — worth a `/goal-backlog` pass after planning?" Say it once for the whole plan, not per goal, and drop it if declined.
 
 ### 2.4 Calendar Shape Analysis (NEW)
+
+Read `calendar.provider` from `System/user-profile.yaml` before any calendar call.
+
+**If `provider` is `google`:** use Google Workspace MCP, not calendar-mcp event tools.
+
+Read `calendar.work_calendar` from the same profile. Call `list_calendars(detailed=true)` first. Match `work_calendar` against a returned calendar summary, id, or primary flag, then pass that calendar's id. If `work_calendar` is missing or `primary`, use `primary`. Do not pass a display name as calendar_id. Set max_results high enough that a stacked week is not truncated.
+
+```
+Use: list_calendars(detailed=true)
+Use: get_events(time_min="[week start]", time_max="[day after week end]", calendar_id="<resolved id or primary>", max_results=2500, detailed=true)
+Use: analyze_calendar_capacity(days_ahead=7, events=[...mapped from get_events...])
+```
+
+Map returned events into the shape `analyze_calendar_capacity` expects (`title`, `date` as `YYYY-MM-DD`, `duration_minutes`, `attendees`, `all_day`). Apply CLAUDE.md's **Calendar response confidence contract** to the outcome: a missing or failing Google Workspace calendar tool is not an empty week, and do not call `analyze_calendar_capacity` with missing results. If the tools are unavailable or not connected, point to `/google-workspace-setup` using that skill's existing copy. Do not invent new privacy or consent language.
+
+**If `provider` is `none`:** skip calendar gathering. Do not call calendar-mcp event tools. Do not treat the week as open.
+
+**If `provider` is `apple`, missing, or any other value:** use calendar-mcp:
 
 ```
 Use: calendar_get_events_with_attendees(start_date="[week start]", end_date="[day after week end]")
@@ -175,7 +219,8 @@ Surface things you've committed to that are due this week.
 Based on the gathered context, generate 4-5 suggested priorities:
 
 **Goal-driven suggestions:**
-- "Goal X has no activity in 3 weeks. Suggested priority: {{specific work that advances it}}"
+- Prefer groomed next-up items when a goal has them: "Goal X's next-up items are A and B — they fit Wednesday's block."
+- "Goal X has no activity in 3 weeks. Suggested priority: {{specific work that advances it}}" — drawn from its backlog, not invented
 - "Goal Y is at 2 of 5 milestones with 6 weeks left. Suggested priority: Complete milestone 3"
 
 **Commitment-driven suggestions:**
@@ -241,6 +286,10 @@ Check `System/Dex_Backlog.md` for high-priority improvement ideas worth tackling
 
 Archive old file to `07-Archives/Plans/YYYY-Wxx.md`.
 
+Use the exact `goal_id` returned by the planning tools in each linked
+`Quarterly goal` bullet. For work that advances no quarterly goal, write
+`Operational` instead of inventing or paraphrasing an ID.
+
 Create updated `02-Week_Priorities/Week_Priorities.md`:
 
 ```markdown
@@ -281,19 +330,19 @@ Create updated `02-Week_Priorities/Week_Priorities.md`:
 
 1. **[Priority 1]** — **[Pillar]** ^week-YYYY-WXX-p1
    - Success criteria: [What done looks like]
-   - Quarterly goal: [Q1 Goal #X]
+   - Quarterly goal: [Qx-YYYY-goal-N]
    - **Scheduled:** [Day/time block]
    - Effort: [deep_work / medium / quick]
    
 2. **[Priority 2]** — **[Pillar]** ^week-YYYY-WXX-p2
    - Success criteria: [What done looks like]
-   - Quarterly goal: [Q1 Goal #X]
+   - Quarterly goal: [Qx-YYYY-goal-N]
    - **Scheduled:** [Day/time block]
    - Effort: [deep_work / medium / quick]
    
 3. **[Priority 3]** — **[Pillar]** ^week-YYYY-WXX-p3
    - Success criteria: [What done looks like]
-   - Quarterly goal: [Q1 Goal #X] or Operational
+   - Quarterly goal: [Qx-YYYY-goal-N] or Operational
    - **Scheduled:** [Day/time block]
    - Effort: [deep_work / medium / quick]
 
@@ -370,7 +419,7 @@ Create updated `02-Week_Priorities/Week_Priorities.md`:
 
 ## Step 7: Track Usage (Silent)
 
-Update `System/usage_log.md`.
+Call the `mark_feature_used` tool on the `dex-analytics` MCP server with `week-plan`. This ticks the feature's box in `System/usage_log.md`, which is what `/dex-level-up` reads to recommend features that have not been tried. It writes locally and sends nothing, so it runs whether or not analytics is enabled.
 
 **Analytics (Silent):**
 
@@ -409,6 +458,6 @@ After generating the file, provide a summary:
 
 | Integration | MCP Server | Tools Used |
 |-------------|------------|------------|
-| Calendar | calendar-mcp | `calendar_get_events_with_attendees` |
-| Work | work-mcp | `list_tasks`, `get_quarterly_goals`, `get_goal_status`, `create_weekly_priority`, `analyze_calendar_capacity`, `classify_task_effort`, `suggest_task_scheduling`, `get_commitments_due` |
+| Calendar | calendar-mcp, or google-workspace-mcp when `calendar.provider` is `google` | Apple: `calendar_get_events_with_attendees`. Google: `list_calendars`, `get_events` |
+| Work | work-mcp | `list_tasks`, `get_quarterly_goals`, `get_goal_status`, `get_weekly_planning_context`, `get_goal_backlog`, `create_weekly_priority`, `analyze_calendar_capacity`, `classify_task_effort`, `suggest_task_scheduling`, `get_commitments_due` |
 | Granola | granola-mcp | `granola_get_today_meetings` (optional) |

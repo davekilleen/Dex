@@ -28,6 +28,9 @@ def context(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     _grant_serving_process_mail_store(home)
+    consent = home / apple_mail_health.LOCAL_CONSENT_RELATIVE
+    consent.parent.mkdir()
+    consent.write_text(apple_mail_health.LOCAL_CONSENT_VALUE)
     return apple_mail_health.Context(
         home=home,
         vault_root=vault,
@@ -40,8 +43,8 @@ def context(tmp_path):
     )
 
 
-def _register_apple_mail_user_scope(context, name="user-apple-mail", *, env=None):
-    entry = {"command": "apple-mail-mcp", "args": ["serve"]}
+def _register_apple_mail_user_scope(context, name="user-apple-mail", *, env=None, args=None):
+    entry = {"command": "apple-mail-mcp", "args": list(args if args is not None else ["serve", "--watch"])}
     if env is not None:
         entry["env"] = env
     (context.home / ".claude.json").write_text(json.dumps({"mcpServers": {name: entry}}))
@@ -147,7 +150,8 @@ def _add_indexed_mailbox(path, *, account, mailbox, last_sync):
         )
 
 
-def test_apple_mail_search_is_off_when_no_server_is_registered(context):
+def test_apple_mail_search_is_off_when_no_consent_is_recorded(context):
+    (context.home / apple_mail_health.LOCAL_CONSENT_RELATIVE).unlink()
     result = apple_mail_health.probe(context)
 
     assert result.verdict == "OFF"
@@ -161,7 +165,7 @@ def test_apple_mail_search_detects_registration_at_either_scope(monkeypatch, con
     assert apple_mail_health.probe(context).verdict == "UNKNOWN"
 
     (context.home / ".claude.json").unlink()
-    assert apple_mail_health.probe(context).verdict == "OFF"
+    assert apple_mail_health.probe(context).verdict == "BROKEN"
 
     (context.vault_root / ".mcp.json").write_text(
         json.dumps({"mcpServers": {"mail": {"command": "pipx", "args": ["run", "apple-mail-mcp"]}}})
@@ -257,6 +261,7 @@ def test_email_aware_path_with_index_still_allows_existing_search(context):
 
 
 def test_email_aware_path_omits_unconnected_mail_without_noise(context):
+    (context.home / apple_mail_health.LOCAL_CONSENT_RELATIVE).unlink()
     state = apple_mail_health.flow_status(context)
 
     _assert_fail_closed_flow(state, status="off")
@@ -323,6 +328,70 @@ def test_apple_mail_search_is_ok_with_a_fresh_index(monkeypatch, context):
     assert result.action is None
 
 
+def test_apple_mail_search_is_broken_when_registration_omits_watch(context):
+    """DEX-144: serve without --watch only refreshes at start-up, then goes stale."""
+    _register_apple_mail_user_scope(context, args=["serve"])
+    _write_apple_mail_index(context, age_days=0)
+
+    result = apple_mail_health.probe(context)
+
+    assert result.verdict == "BROKEN"
+    assert result.feature_status == "broken"
+    assert "--watch" in result.action
+    assert apple_mail_health.APPLE_MAIL_WATCH_REGISTER in result.action
+    assert "start-up" in result.detail
+    assert result.action.count("claude mcp add") == 1
+    assert "apple-mail-mcp index" not in result.action
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["serve", "--watch"], id="serve-then-watch"),
+        pytest.param(["--watch"], id="watch-without-explicit-serve"),
+        pytest.param(["serve", "--read-only", "--watch"], id="watch-after-other-flags"),
+    ],
+)
+def test_apple_mail_search_is_ok_when_registration_includes_watch(context, args):
+    _register_apple_mail_user_scope(context, args=args)
+    _write_apple_mail_index(context, age_days=0)
+
+    result = apple_mail_health.probe(context)
+
+    assert result.verdict == "OK"
+    assert result.action is None
+
+
+def test_apple_mail_search_does_not_treat_similar_flags_as_watch(context):
+    _register_apple_mail_user_scope(context, args=["serve", "--watcher"])
+    _write_apple_mail_index(context, age_days=0)
+
+    result = apple_mail_health.probe(context)
+
+    assert result.verdict == "BROKEN"
+    assert "--watch" in result.action
+    assert apple_mail_health.APPLE_MAIL_WATCH_REGISTER in result.action
+
+
+def test_apple_mail_search_detects_watch_inside_a_combined_command(context):
+    (context.home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "user-apple-mail": {
+                        "command": "apple-mail-mcp serve --watch",
+                    }
+                }
+            }
+        )
+    )
+    _write_apple_mail_index(context, age_days=0)
+
+    result = apple_mail_health.probe(context)
+
+    assert result.verdict == "OK"
+
+
 def test_apple_mail_search_is_broken_when_the_index_cannot_be_read(monkeypatch, context):
     _register_apple_mail_user_scope(context)
     index = _write_apple_mail_index(context, age_days=1)
@@ -357,9 +426,10 @@ def test_apple_mail_search_freshness_alone_does_not_pass_when_mail_store_is_miss
 
     result = apple_mail_health.probe(context)
 
-    assert result.verdict == "BROKEN"
-    assert result.feature_status == "broken"
+    assert result.verdict == "UNKNOWN"
+    assert result.feature_status == "unknown"
     assert "Mail store" in result.detail
+    assert "could not be determined" in result.detail
     assert "Full Disk Access" in result.action
     assert "Dex, Claude, or Cursor" in result.action
     assert "not only the terminal" in result.action
@@ -377,8 +447,8 @@ def test_apple_mail_search_freshness_alone_does_not_pass_when_mail_store_lists_e
 
     result = apple_mail_health.probe(context)
 
-    assert result.verdict == "BROKEN"
-    assert result.feature_status == "broken"
+    assert result.verdict == "UNKNOWN"
+    assert result.feature_status == "unknown"
     assert "listed no files" in result.detail
     assert "Full Disk Access" in result.action
     assert "not only the terminal" in result.action
@@ -398,8 +468,8 @@ def test_apple_mail_search_freshness_alone_does_not_pass_when_mail_store_is_unre
 
     result = apple_mail_health.probe(context)
 
-    assert result.verdict == "BROKEN"
-    assert result.feature_status == "broken"
+    assert result.verdict == "UNKNOWN"
+    assert result.feature_status == "unknown"
     assert "cannot read the Mail store" in result.detail
     assert "Full Disk Access" in result.action
     assert "not only the terminal" in result.user_message
@@ -414,12 +484,22 @@ def test_apple_mail_setup_action_names_serving_process_full_disk_access():
     assert "does not need this permission" not in action
 
 
+def test_apple_mail_setup_action_closes_live_sessions_before_refresh():
+    index_action = apple_mail_health.setup_action("index")
+    rebuild_action = apple_mail_health.setup_action("rebuild")
+
+    for action in (index_action, rebuild_action):
+        assert "Quit every Dex, Claude, or Cursor session that is using Mail search" in action
+        assert "holds the search-index lock" in action
+        assert "apple-mail-mcp" in action
+
+
 def test_apple_mail_search_uses_custom_path_and_real_sqlite_state(monkeypatch, context):
     _register_apple_mail_user_scope(context)
     custom_index = context.home / "private-mail" / "search.sqlite"
     _write_real_apple_mail_index(custom_index)
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text(
         f'config_version = 1\n[index]\npath = "{custom_index}"\nstaleness_hours = 24\n'
     )
@@ -445,7 +525,7 @@ def test_apple_mail_search_mcp_environment_overrides_toml_settings(monkeypatch, 
         last_sync="2026-07-10T11:00:00+00:00",
     )
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text(
         'config_version = 1\n[index]\npath = "/wrong/index.db"\nstaleness_hours = 1\n'
     )
@@ -459,7 +539,7 @@ def test_apple_mail_search_mcp_environment_overrides_toml_settings(monkeypatch, 
 def test_apple_mail_search_reports_invalid_config_as_broken(monkeypatch, context):
     _register_apple_mail_user_scope(context)
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text("config_version = [not valid TOML")
 
     result = apple_mail_health.probe(context)
@@ -475,7 +555,7 @@ def test_apple_mail_search_reports_semantically_invalid_config_as_broken(
 ):
     _register_apple_mail_user_scope(context)
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text("[index]\nstaleness_hours = 24\n")
 
     result = apple_mail_health.probe(context)
@@ -491,7 +571,7 @@ def test_apple_mail_search_reports_empty_existing_config_as_broken(
 ):
     _register_apple_mail_user_scope(context)
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text("")
 
     result = apple_mail_health.probe(context)
@@ -578,7 +658,7 @@ def test_apple_mail_search_process_environment_overrides_registration_and_toml(
         last_sync="2026-07-10T11:00:00+00:00",
     )
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text(
         f'config_version = 1\n[index]\npath = "{context.home / "toml" / "index.db"}"\nstaleness_hours = 1\n'
     )
@@ -644,11 +724,6 @@ def test_apple_mail_search_uses_configured_sync_freshness_not_file_mtime(
 @pytest.mark.parametrize(
     ("second_sync", "expected_detail"),
     [
-        pytest.param(
-            (NOW - timedelta(hours=48)).isoformat(),
-            "configured 24-hour freshness limit",
-            id="mixed-fresh-and-stale",
-        ),
         pytest.param(None, "has no successful sync", id="mixed-fresh-and-missing"),
     ],
 )
@@ -673,6 +748,71 @@ def test_apple_mail_search_checks_every_indexed_mailbox_sync(
 
     assert result.verdict == "BROKEN"
     assert expected_detail in result.detail
+
+
+def _add_global_sync_row(path, *, last_sync):
+    # apple-mail-mcp writes this row when a sync ran and no mailbox changed.
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO sync_state (account, mailbox, last_sync, message_count) "
+            "VALUES ('_global', '_sync', ?, 0)",
+            (last_sync,),
+        )
+
+
+def test_apple_mail_search_is_ok_when_a_quiet_mailbox_has_not_changed_in_days(context):
+    # apple-mail-mcp stamps last_sync only on mailboxes whose mail changed, so a
+    # quiet mailbox (Junk, Deleted Items) keeps an old stamp while every sync
+    # still checks it. Freshness is when a sync last ran: the newest stamp.
+    _register_apple_mail_user_scope(context)
+    index = _write_real_apple_mail_index(
+        context.home / ".apple-mail-mcp" / "index.db",
+        last_sync=(NOW - timedelta(hours=1)).isoformat(),
+    )
+    _add_indexed_mailbox(
+        index,
+        account="Second",
+        mailbox="Junk",
+        last_sync=(NOW - timedelta(days=5)).isoformat(),
+    )
+
+    result = apple_mail_health.probe(context)
+
+    assert result.verdict == "OK"
+    assert "last synced 1 hour ago" in result.detail
+
+
+def test_apple_mail_search_is_ok_after_a_sync_that_found_no_changes(context):
+    _register_apple_mail_user_scope(context)
+    index = _write_real_apple_mail_index(
+        context.home / ".apple-mail-mcp" / "index.db",
+        last_sync=(NOW - timedelta(days=3)).isoformat(),
+    )
+    _add_global_sync_row(index, last_sync=(NOW - timedelta(hours=1)).isoformat())
+
+    result = apple_mail_health.probe(context)
+
+    assert result.verdict == "OK"
+
+
+def test_apple_mail_search_is_broken_when_no_sync_has_run_recently(context):
+    _register_apple_mail_user_scope(context)
+    index = _write_real_apple_mail_index(
+        context.home / ".apple-mail-mcp" / "index.db",
+        last_sync=(NOW - timedelta(hours=48)).isoformat(),
+    )
+    _add_indexed_mailbox(
+        index,
+        account="Second",
+        mailbox="Archive",
+        last_sync=(NOW - timedelta(hours=30)).isoformat(),
+    )
+    _add_global_sync_row(index, last_sync=(NOW - timedelta(hours=26)).isoformat())
+
+    result = apple_mail_health.probe(context)
+
+    assert result.verdict == "BROKEN"
+    assert "configured 24-hour freshness limit" in result.detail
 
 
 @pytest.mark.parametrize(
@@ -722,3 +862,30 @@ def test_apple_mail_search_rejects_non_private_index_files(
     assert "chmod 600" in result.action
     assert str(exposed) in result.detail
     assert "subjects, senders, bodies, file paths, and attachment metadata" in result.user_message
+
+@pytest.mark.parametrize("consent", [None, "", "true", "apple-mail-local-v1: disabled\n"])
+def test_legacy_mail_is_off_without_exact_consent(monkeypatch, context, consent):
+    _register_apple_mail_user_scope(context)
+    _write_apple_mail_index(context)
+    path = context.home / apple_mail_health.LOCAL_CONSENT_RELATIVE
+    if consent is None:
+        path.unlink()
+    else:
+        path.write_text(consent)
+
+    def must_not_read(*args):
+        pytest.fail("disabled Apple Mail must not touch registration, index or mailbox")
+
+    for name in ("_registration", "_settings", "_index_state", "read_mail_store"):
+        monkeypatch.setattr(apple_mail_health, name, must_not_read)
+    state = apple_mail_health.flow_status(context)
+    _assert_fail_closed_flow(state, status="off")
+    assert "visible" not in state
+    assert "user_message" not in state
+    assert "action" not in state
+
+
+def test_opted_in_mail_without_registration_is_unavailable(context):
+    state = apple_mail_health.flow_status(context)
+    _assert_fail_closed_flow(state)
+    assert "not connected" in state["user_message"]

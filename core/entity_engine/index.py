@@ -15,7 +15,11 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Iterable, TypeVar
 
-from core.entity_engine.contract import fold, parse_entity_page
+from core.entity_engine.contract import (
+    fold,
+    parse_entity_page,
+    unreadable_person_page_warning,
+)
 from core.lifecycle.inventory import load_folder_map
 from core.paths import COMPANIES_DIR, PEOPLE_DIR, VAULT_ROOT
 from core.utils.company_domains import registrable_domain
@@ -28,7 +32,7 @@ _PEOPLE_EXTERNAL_REL = (PEOPLE_DIR / "External").relative_to(VAULT_ROOT).as_posi
 _PEOPLE_CPO_REL = (PEOPLE_DIR / "CPO_Network").relative_to(VAULT_ROOT).as_posix()
 _COMPANIES_REL = COMPANIES_DIR.relative_to(VAULT_ROOT).as_posix()
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 DEFAULT_DEBOUNCE_SECONDS = 0.25
 _DATABASE_RELATIVE_PATH = Path("System/.dex/entity-index/database.sqlite3")
 _PEOPLE_EXPORT_RELATIVE_PATH = Path("System/People_Index.json")
@@ -350,6 +354,8 @@ def _person_compatibility_entry(
         "type": source.people_type or "external",
         "path": source.relative_path,
         "last_interaction": parsed.get("last_interaction"),
+        "i_owe_date": parsed.get("i_owe_date"),
+        "waiting_on_date": parsed.get("waiting_on_date"),
         "tags": tags,
         "status": "populated" if has_content else "stub",
     }
@@ -433,6 +439,7 @@ def _project_source(
     source = prepared.source
     parsed = prepared.parsed
     quarantined = bool(parsed.get("quarantined"))
+    indexable = quarantined or parsed.get("type") == source.entity_type
     connection.execute("DELETE FROM source_files WHERE path = ?", (source.relative_path,))
     connection.execute(
         """
@@ -445,11 +452,13 @@ def _project_source(
             prepared.fingerprint,
             source.size,
             source.mtime_ns,
-            source.entity_type,
+            source.entity_type if indexable else None,
             int(quarantined),
             indexed_at,
         ),
     )
+    if not indexable:
+        return
     if quarantined:
         name = unicodedata.normalize(
             "NFC",
@@ -468,6 +477,8 @@ def _project_source(
                 "type": source.people_type or "external",
                 "path": source.relative_path,
                 "last_interaction": None,
+                "i_owe_date": None,
+                "waiting_on_date": None,
                 "tags": [],
                 "status": "quarantined",
             }
@@ -1016,6 +1027,59 @@ def company_index_data(
             raise error
 
 
+# A fuzzy person match is the only resolution step with no exact evidence
+# behind it, and it is the one that can write to the wrong page. Reported:
+# create_task with people=["Jake Walpole"] resolved to Mark Wallace at 0.67.
+# A bare score threshold is tuned to whichever sample produced it; the given
+# name is what actually separates a dictation typo from a different person.
+FUZZY_PERSON_MIN_SCORE = 0.75
+FUZZY_PERSON_MIN_FIRST_TOKEN = 0.6
+
+
+def fuzzy_person_match_is_safe(query: str, person: dict[str, Any]) -> bool:
+    """Whether a fuzzy person resolution is strong enough to use."""
+    try:
+        score = float(person.get("_score") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    if score < FUZZY_PERSON_MIN_SCORE:
+        return False
+
+    query_tokens = query.strip().casefold().split()
+    name_tokens = (person.get("name") or "").casefold().split()
+    if len(query_tokens) < 2 or len(name_tokens) < 2:
+        return True
+
+    first_token_ratio = SequenceMatcher(
+        None, query_tokens[0], name_tokens[0]
+    ).ratio()
+    return first_token_ratio >= FUZZY_PERSON_MIN_FIRST_TOKEN
+
+
+def _fuzzy_person_score(query_lower: str, person_name: str) -> float:
+    """Score a name match without treating a token fragment as a hit.
+
+    ``"rob" in "robert williams"`` used to score 0.8 and look confident.
+    Only a whole-token containment (or a real similarity ratio) counts.
+    """
+    query_tokens = query_lower.split()
+    name_tokens = person_name.split()
+    if (
+        query_lower in name_tokens
+        or person_name in query_tokens
+        or (
+            query_tokens
+            and name_tokens
+            and (
+                all(token in name_tokens for token in query_tokens)
+                or all(token in query_tokens for token in name_tokens)
+            )
+        )
+    ):
+        return 0.8
+    return SequenceMatcher(None, query_lower, person_name).ratio()
+
+
 def lookup_person(
     vault_root: str | Path,
     name: str,
@@ -1040,16 +1104,42 @@ def lookup_person(
     def scored(candidates: list[dict[str, Any]], score: float) -> list[dict[str, Any]]:
         return [{**person, "_score": score} for person in candidates]
 
+    def packed(matches: list[dict[str, Any]]) -> dict[str, Any]:
+        visible = []
+        for person in matches[:10]:
+            row = dict(person)
+            if row.get("status") == "quarantined":
+                row["warning"] = unreadable_person_page_warning(
+                    str(row.get("name") or ""),
+                    str(row.get("path") or ""),
+                )
+            visible.append(row)
+        result: dict[str, Any] = {
+            "query": name,
+            "company_filter": company,
+            "matches": visible,
+            "total_matches": len(matches),
+            "index_age": index["built_at"],
+        }
+        if ambiguous:
+            result["ambiguous"] = True
+        return result
+
     matches: list[dict[str, Any]] = []
     if "@" in query:
-        matches = scored(
-            [
-                person
-                for person in people
-                if query_lower
-                in {fold(email) for email in person.get("emails", [])}
-            ],
-            1.0,
+        # An email query is exact or it is a miss. Falling through to name
+        # matching made create_person report a false duplicate when the local
+        # part resembled someone else's page name.
+        return packed(
+            scored(
+                [
+                    person
+                    for person in people
+                    if query_lower
+                    in {fold(email) for email in person.get("emails", [])}
+                ],
+                1.0,
+            )
         )
     if not matches:
         matches = scored(
@@ -1083,11 +1173,9 @@ def lookup_person(
         fuzzy_matches = []
         for person in people:
             person_name = fold(person.get("name") or "")
-            if query_lower in person_name or person_name in query_lower:
-                score = 0.8
-            else:
-                score = SequenceMatcher(None, query_lower, person_name).ratio()
-            if score >= 0.5:
+            score = _fuzzy_person_score(query_lower, person_name)
+            candidate = {**person, "_score": score}
+            if score >= 0.5 and fuzzy_person_match_is_safe(query, candidate):
                 fuzzy_matches.append((score, person))
         fuzzy_matches.sort(key=lambda item: item[0], reverse=True)
         if (
@@ -1100,16 +1188,7 @@ def lookup_person(
             for score, person in fuzzy_matches
         ]
 
-    result: dict[str, Any] = {
-        "query": name,
-        "company_filter": company,
-        "matches": matches[:10],
-        "total_matches": len(matches),
-        "index_age": index["built_at"],
-    }
-    if ambiguous:
-        result["ambiguous"] = True
-    return result
+    return packed(matches)
 
 
 def find_company_by_domain(

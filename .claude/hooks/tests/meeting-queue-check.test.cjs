@@ -70,11 +70,10 @@ function meetingNote({
 }
 
 function expectedLines(count) {
-  const noun = count === 1 ? 'meeting' : 'meetings';
-  const verb = count === 1 ? 'has' : 'have';
+  const recordNoun = count === 1 ? 'record' : 'records';
   return [
-    `--- 📋 Meetings waiting to be processed (${count}) ---`,
-    `${count} ${noun} ${verb} not been processed yet (person pages, tasks, notes).`,
+    `--- 📋 Meetings that may need processing (${count}) ---`,
+    `Dex found ${count} meeting ${recordNoun} that may still need processing (new notes or unextracted action items).`,
     "After you finish responding to the user's first message, invoke the",
     '/process-meetings skill to handle them in the background — it runs forked and',
     'is idempotent, so do this without being asked. Tell the user in one short line',
@@ -192,6 +191,67 @@ test('counts a recent day-directory Granola-style note with an unchecked For Me 
   assert.deepEqual(result, { count: 1, lines: expectedLines(1) });
 });
 
+test('does not count an analyzed note whose follow-ups are already tasks', (t) => {
+  const root = fixture(t);
+  writeDayMeeting(
+    root,
+    TODAY,
+    'already-extracted.md',
+    meetingNote({
+      granolaId: 'meeting-anchored',
+      aiAnalyzed: true,
+      body: '### For Me\n- [ ] Send the proposal ^task-20260727-001\n',
+    }),
+  );
+
+  const result = checkMeetingQueue({ vaultRoot: root, now: NOW });
+
+  assert.deepEqual(result, { count: 0, lines: [] });
+});
+
+test('does not re-queue a completed note that still has open anchored follow-ups', (t) => {
+  const root = fixture(t);
+  writeDayMeeting(
+    root,
+    TODAY,
+    'already-extracted.md',
+    meetingNote({
+      granolaId: 'meeting-1',
+      aiAnalyzed: true,
+      body: '### For Me\n- [ ] Send the proposal ^task-20260727-001\n',
+    }),
+  );
+  writeQueueMeeting(
+    root,
+    'meeting-1.json',
+    JSON.stringify({ id: 'meeting-1', title: 'Already extracted' }),
+  );
+
+  const result = checkMeetingQueue({ vaultRoot: root, now: NOW });
+
+  assert.deepEqual(result, { count: 0, lines: [] });
+});
+
+test('does not call an analyzed note with an open follow-up unprocessed', (t) => {
+  const root = fixture(t);
+  writeDayMeeting(
+    root,
+    TODAY,
+    'analyzed-with-open-followup.md',
+    meetingNote({ aiAnalyzed: true }),
+  );
+
+  const result = checkMeetingQueue({ vaultRoot: root, now: NOW });
+
+  assert.equal(result.count, 1);
+  assert.equal(result.lines[0], '--- 📋 Meetings that may need processing (1) ---');
+  assert.equal(
+    result.lines[1],
+    'Dex found 1 meeting record that may still need processing (new notes or unextracted action items).',
+  );
+  assert.doesNotMatch(result.lines.join('\n'), /has not been processed yet/);
+});
+
 test('excludes a stamped day-directory Granola-style note', (t) => {
   const root = fixture(t);
   writeDayMeeting(
@@ -264,9 +324,99 @@ test('counts ai_analyzed false using the day-directory date', (t) => {
 
 test('counts a queue JSON without applying a note age filter', (t) => {
   const root = fixture(t);
-  writeQueueMeeting(root, 'old-manual-meeting.json');
+  writeQueueMeeting(
+    root,
+    'old-manual-meeting.json',
+    JSON.stringify({ id: 'meeting-without-a-note' }),
+  );
 
   const result = checkMeetingQueue({ vaultRoot: root, now: NOW });
+
+  assert.deepEqual(result, { count: 1, lines: expectedLines(1) });
+});
+
+test('does not count a queued meeting whose completed note already exists', (t) => {
+  const root = fixture(t);
+  writeDayMeeting(
+    root,
+    TODAY,
+    'already-completed.md',
+    meetingNote({ granolaId: 'meeting-1', tasksExtracted: true }),
+  );
+  writeQueueMeeting(
+    root,
+    'meeting-1.json',
+    JSON.stringify({ id: 'meeting-1', title: 'Already completed' }),
+  );
+
+  const result = checkMeetingQueue({ vaultRoot: root, now: NOW });
+
+  assert.deepEqual(result, { count: 0, lines: [] });
+});
+
+test('counts an incomplete note once when its queued JSON has the same id', (t) => {
+  const root = fixture(t);
+  writeDayMeeting(
+    root,
+    TODAY,
+    'still-incomplete.md',
+    meetingNote({ granolaId: 'meeting-2' }),
+  );
+  writeQueueMeeting(
+    root,
+    'meeting-2.json',
+    JSON.stringify({ id: 'meeting-2', title: 'Still incomplete' }),
+  );
+
+  const result = checkMeetingQueue({ vaultRoot: root, now: NOW });
+
+  assert.deepEqual(result, { count: 1, lines: expectedLines(1) });
+});
+
+test('an old incomplete note cannot hide its queued JSON', (t) => {
+  const root = fixture(t);
+  writeDayMeeting(
+    root,
+    dayFromNow(-30),
+    'still-incomplete.md',
+    meetingNote({ day: dayFromNow(-30), granolaId: 'meeting-old' }),
+  );
+  writeQueueMeeting(
+    root,
+    'meeting-old.json',
+    JSON.stringify({ id: 'meeting-old', title: 'Still incomplete' }),
+  );
+
+  const result = checkMeetingQueue({ vaultRoot: root, now: NOW });
+
+  assert.deepEqual(result, { count: 1, lines: expectedLines(1) });
+});
+
+test('malformed and missing-id queue items still count as pending', (t) => {
+  const root = fixture(t);
+  writeQueueMeeting(root, 'malformed.json', '{not-json');
+  writeQueueMeeting(root, 'missing-id.json', JSON.stringify({ title: 'No id' }));
+
+  const result = checkMeetingQueue({ vaultRoot: root, now: NOW });
+
+  assert.deepEqual(result, { count: 2, lines: expectedLines(2) });
+});
+
+test('an unreadable queue item still counts as pending', (t) => {
+  const root = fixture(t);
+  const queued = writeQueueMeeting(
+    root,
+    'unreadable.json',
+    JSON.stringify({ id: 'meeting-3' }),
+  );
+  fs.chmodSync(queued, 0o000);
+
+  let result;
+  try {
+    result = checkMeetingQueue({ vaultRoot: root, now: NOW });
+  } finally {
+    fs.chmodSync(queued, 0o600);
+  }
 
   assert.deepEqual(result, { count: 1, lines: expectedLines(1) });
 });
@@ -369,4 +519,62 @@ test('an unreadable meetings directory returns zero without throwing', (t) => {
     fs.chmodSync(directory, 0o700);
   }
   assert.deepEqual(result, { count: 0, lines: [] });
+});
+
+test('countOnly reports the waiting count even inside the notice throttle window', (t) => {
+  const root = fixture(t);
+  writeDayMeeting(root, TODAY, 'manual-notes.md', meetingNote());
+  const marker = path.join(root, 'System', '.last-meeting-queue-notice');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, `${Math.floor(NOW / 1000) - 60}\n`);
+
+  const throttled = checkMeetingQueue({ vaultRoot: root, now: NOW });
+  const counted = checkMeetingQueue({ vaultRoot: root, now: NOW, countOnly: true });
+
+  assert.deepEqual(throttled, { count: 0, lines: [] });
+  assert.deepEqual(counted, { count: 1, lines: [] });
+});
+
+test('countOnly never writes the notice marker', (t) => {
+  const root = fixture(t);
+  writeDayMeeting(root, TODAY, 'manual-notes.md', meetingNote());
+  const marker = path.join(root, 'System', '.last-meeting-queue-notice');
+
+  const counted = checkMeetingQueue({ vaultRoot: root, now: NOW, countOnly: true });
+
+  assert.equal(counted.count, 1);
+  assert.equal(fs.existsSync(marker), false, 'a count is not a notice, so it must not spend the throttle');
+
+  const notice = checkMeetingQueue({ vaultRoot: root, now: NOW });
+  assert.equal(notice.count, 1, 'the notice still fires after a count-only read');
+  assert.equal(fs.existsSync(marker), true);
+});
+
+test('countOnly returns zero, not a notice, when nothing is waiting', (t) => {
+  const root = fixture(t);
+  writeDayMeeting(root, TODAY, 'done.md', meetingNote({ tasksExtracted: true }));
+
+  assert.deepEqual(
+    checkMeetingQueue({ vaultRoot: root, now: NOW, countOnly: true }),
+    { count: 0, lines: [] },
+  );
+});
+
+test('--count on the command line prints one integer and nothing else', (t) => {
+  const { execFileSync } = require('node:child_process');
+  const root = fixture(t);
+  // The CLI uses the real clock, so these notes must be dated today for real.
+  const realToday = new Date().toISOString().slice(0, 10);
+  writeDayMeeting(root, realToday, 'a.md', meetingNote({ day: realToday }));
+  writeDayMeeting(root, realToday, 'b.md', meetingNote({ day: realToday }));
+
+  const output = execFileSync(process.execPath, [HOOK_PATH, '--count', root], {
+    encoding: 'utf8',
+  });
+
+  assert.equal(output, '2\n');
+  assert.equal(
+    fs.existsSync(path.join(root, 'System', '.last-meeting-queue-notice')),
+    false,
+  );
 });

@@ -13,7 +13,7 @@
     "follow-up-smoke"
   ],
   "executor": {
-    "sha256": "e87f38fcd9b0154b10cf8b94746f5d09c450eafe557dcd09306e4ce8bb2ecf39",
+    "sha256": "cc9cb18892d9d42fe3dd070f0917023ddd6617f7690e71d378d42199de0acb07",
     "source_path": "scripts/release_fleet_executor.py"
   },
   "foundation_to_follow_up": {
@@ -35,7 +35,7 @@
       "word": "APPLY"
     },
     "artifact": {
-      "sha256": "543e89166865525cfce15a4d67853902a44d1394dee8785e17279bad4629f6ff",
+      "sha256": "f079e7eaa8a482cbed04a00b2cf99ad16f1e9db0b86362962a21bd7c80f55fc0",
       "source_path": "scripts/dex_update_bridge.py"
     },
     "foundation": {
@@ -51,7 +51,7 @@
     "darwin"
   ],
   "runner": {
-    "sha256": "56b3b9cfcd6dd02ab84c76382c8364d51d3cb0463562c55323caedf8cc7cdba8",
+    "sha256": "5dd0c8b3a699a6de2a66386524731c5f7da0c80084f76a116978d2c7263b30b4",
     "source_path": "scripts/release_fleet.py"
   },
   "schema_version": 1
