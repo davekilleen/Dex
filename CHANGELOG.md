@@ -9,6 +9,15 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Doctor finds the old GitHub sync hook
+
+An outdated start-up hook could survive updates, show a confusing GitHub sync failure every session, and cause JSON errors in newer Claude Code on Mac.
+
+**What this fixes for you:**
+
+* **Doctor spots the retired hook in either settings file.** With your approval, it saves a dated backup and removes only that hook, leaving your own settings and hooks alone.
+* **Doctor warns about similar JSON output problems in your own start-up hooks.** It leaves those hooks untouched.
+
 ### Doctor reports real problems instead of old alarms
 
 Doctor could report unchecked servers after an update, keep undated errors around forever, and show confusing numbers when a background job failed.
