@@ -1301,17 +1301,18 @@ def _main() -> int:
         print(json.dumps({"rooms": room_ids(contract_path=args.contract)}, indent=2))
         return 0
     if args.preflight:
-        rooms = preflight_all(Path(args.vault), contract_path=args.contract)
+        # The report validates every room and its active targets already.
+        # Repeating preflight_all would run the same release Git checks twice.
+        skill_targets = preflight_skill_targets(
+            Path(args.vault), contract_path=args.contract
+        )
         validated_targets = preflight_mutation_targets(Path(args.vault), mutation_targets)
         print(
             json.dumps(
                 {
                     "preflight": "passed",
-                    "rooms": rooms,
-                    "skill_targets": preflight_skill_targets(
-                        Path(args.vault),
-                        contract_path=args.contract,
-                    ),
+                    "rooms": tuple(skill_targets),
+                    "skill_targets": skill_targets,
                     "mutation_targets": validated_targets,
                 },
                 indent=2,
