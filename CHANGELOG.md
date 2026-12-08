@@ -64,6 +64,10 @@ is the normal shape of a real notes folder.
   leaves the shortcut and the files on the other side of it alone. It does
   not delete or replace them while clearing leftover scan files. A notes
   folder shortcut is treated as a changed copy, so leftover undo stops.
+* **A moved notes folder is not rewritten through a shortcut.** If
+  `System/.dex` is a shortcut to a folder outside the notes folder, Dex
+  leaves that outside folder alone instead of updating the recorded
+  location through the shortcut.
 * **Skill shortcuts stay through the v1.81.16 update hop.** If a skill folder
   is a shortcut to a folder you keep outside the notes folder, the split
   already left it in place. The next step — installing v1.81.16 — now

@@ -4975,6 +4975,9 @@ def _split_layout_failures(vault_root: Path) -> tuple[str, ...]:
         )
     if _recorded_vault_path(topology) is None:
         failures.append("System/.dex/topology.json records no environment.DEX_VAULT path")
+    system_dex = root / "System" / ".dex"
+    if system_dex.is_symlink():
+        failures.append("System/.dex is a symbolic link, which Dex refuses to follow")
     if vault_git.is_symlink():
         failures.append(".git is a symbolic link, which Dex refuses to follow")
     elif not vault_git.is_dir():
@@ -5079,7 +5082,15 @@ def _repair_relocated_split(vault_root: Path) -> bool:
     exactly as they are.
     """
     root = Path(vault_root).resolve()
-    target = root / "System" / ".dex" / "topology.json"
+    relative = "System/.dex/topology.json"
+    if _unsafe_existing_parent(root, relative) is not None:
+        return False
+    target = root / relative
+    try:
+        if stat.S_ISLNK(target.lstat().st_mode):
+            return False
+    except OSError:
+        return False
     topology = _optional_json(target)
     if not topology or topology.get("topology") != "brain-vault-split":
         return False
@@ -5100,7 +5111,10 @@ def _repair_relocated_split(vault_root: Path) -> bool:
     rewritten["environment"] = {**environment, "DEX_VAULT": str(root)}
     data = (json.dumps(rewritten, sort_keys=True, indent=2) + "\n").encode("utf-8")
     temporary = target.parent / f".{target.name}.relocated-{os.getpid()}"
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(temporary, flags, 0o600)
     try:
         os.write(descriptor, data)
         os.fsync(descriptor)

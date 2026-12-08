@@ -2350,6 +2350,26 @@ def test_repair_rewires_a_relocated_split_and_leaves_everything_else_alone(
     assert bridge._repair_relocated_split(duplicate) is False
 
 
+def test_repair_does_not_write_through_system_dex_parent_shortcut(
+    tmp_path: Path,
+) -> None:
+    """A System/.dex shortcut must not be followed when re-recording location."""
+
+    duplicate = _relocated_completed_vault(tmp_path)
+    outside = tmp_path / "outside-system-dex"
+    shutil.copytree(duplicate / "System" / ".dex", outside, symlinks=True)
+    shutil.rmtree(duplicate / "System" / ".dex")
+    (duplicate / "System" / ".dex").symlink_to(outside)
+    before = (outside / "topology.json").read_bytes()
+    recorded = json.loads(before.decode("utf-8"))["environment"]["DEX_VAULT"]
+
+    assert bridge._repair_relocated_split(duplicate) is False
+    after = (outside / "topology.json").read_bytes()
+    assert after == before
+    assert json.loads(after.decode("utf-8"))["environment"]["DEX_VAULT"] == recorded
+    assert (duplicate / "System" / ".dex").is_symlink()
+
+
 def test_repair_is_a_no_op_for_a_vault_that_never_moved(tmp_path: Path) -> None:
     vault = _completed_vault(tmp_path)
     marker = vault / "System" / ".dex" / "topology.json"
@@ -2457,6 +2477,20 @@ _BRIDGE_BREAKS: tuple[tuple[str, object, str, str], ...] = (
         ),
         ".dex/brain.git is a symbolic link, which Dex refuses to follow",
         "unsafe .dex/brain.git directory",
+    ),
+    (
+        "symlinked-system-dex",
+        lambda vault: (
+            shutil.copytree(
+                vault / "System" / ".dex",
+                vault / "outside-system-dex",
+                symlinks=True,
+            ),
+            shutil.rmtree(vault / "System" / ".dex"),
+            (vault / "System" / ".dex").symlink_to(vault / "outside-system-dex"),
+        ),
+        "System/.dex is a symbolic link, which Dex refuses to follow",
+        "unsafe System/.dex directory",
     ),
     (
         "missing-brain-git",
