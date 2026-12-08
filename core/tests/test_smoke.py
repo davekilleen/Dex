@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from pathlib import Path
 
@@ -1426,45 +1427,52 @@ def test_hanging_journey_timeout_survives_killpg_permission_error(
 
 
 def test_timed_out_journey_kills_delayed_descendants(monkeypatch, tmp_path: Path) -> None:
-    vault = _write_valid_vault(tmp_path)
     sentinel = tmp_path / "timed-out-descendant-survived"
     spawned = tmp_path / "descendant-was-spawned"
-    # Three timings, and the order between them is the whole test:
-    #   spawn happens well inside the journey budget (so there is something to kill),
-    #   the budget expires long before the descendant would write (so a working kill
-    #   leaves no sentinel), and the post-run wait outlasts the descendant (so a
-    #   survivor is actually observed rather than merely not-yet-arrived).
-    # The former 0.4s budget was the flake (F11, #477): on a loaded runner it could
-    # expire before the parent had spawned the descendant at all, orphaning a process
-    # the kill never saw, which then wrote the sentinel and blamed the kill logic.
     budget, descendant_delay, post_run_wait = 3.0, 8.0, 10.0
     descendant = (
-        f"import time; from pathlib import Path; time.sleep({descendant_delay}); "
+        f"import time; from pathlib import Path; Path({str(spawned)!r}).touch(); "
+        f"print('ready', flush=True); time.sleep({descendant_delay}); "
         f"Path({str(sentinel)!r}).touch()"
     )
     parent = (
-        "import subprocess, sys, time; from pathlib import Path; "
+        "import subprocess, sys, time; "
         f"subprocess.Popen([sys.executable, '-c', {descendant!r}]); "
-        f"Path({str(spawned)!r}).touch(); "
         "time.sleep(60)"
     )
-    monkeypatch.setattr(
-        smoke,
-        "_journey_command",
-        lambda *_args: [sys.executable, "-c", parent],
-    )
+    popen = subprocess.Popen
 
-    run = smoke.run_smoke(
-        vault_root=vault,
-        repo_root=REPO_ROOT,
-        journey_definitions=(_definition("configs", budget),),
+    def spawn_ready(*args, **kwargs):
+        process = popen(*args, **kwargs)
+        ready = threading.Event()
+        lines = []
+
+        def read_ready():
+            lines.append(process.stdout.readline())
+            ready.set()
+
+        reader = threading.Thread(target=read_ready, daemon=True)
+        reader.start()
+        if not ready.wait(30) or lines != ["ready\n"]:
+            smoke._terminate_process_group(process)
+            reader.join()
+            pytest.fail("the real descendant did not reach its readiness barrier")
+        reader.join()
+        return process
+
+    monkeypatch.setattr(smoke.subprocess, "Popen", spawn_ready)
+    result, failed = smoke._run_json_process(
+        [sys.executable, "-c", parent],
+        cwd=tmp_path,
+        env=os.environ,
+        timeout_seconds=budget,
+        label="journey",
     )
     time.sleep(post_run_wait)
 
-    assert run.exit_code == 2
-    assert "timed out" in run.report["journeys"][0]["detail"]
-    # Without this, a run where the descendant was never spawned passes while
-    # proving nothing: no descendant, no sentinel, no kill exercised.
+    assert failed is True
+    assert result["verdict"] == "UNKNOWN"
+    assert "timed out" in result["detail"]
     assert spawned.exists(), (
         "the parent never spawned a descendant, so this test did not exercise the "
         "kill path at all; it cannot pass on that basis"
