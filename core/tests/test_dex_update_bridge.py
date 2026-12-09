@@ -1001,6 +1001,44 @@ def test_foundation_service_uses_verified_migrator_for_exact_legacy_topology_onl
     assert engine._migrator_command is original_command
 
 
+def test_combined_copy_that_already_ships_the_converter_uses_the_patched_foundation_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Later combined copies still run the patched 1.81.16 converter.
+
+    Their own script uses Git merge-base after the backup tag, which changes
+    the approved preview. The patched foundation copy does not.
+    """
+
+    service, engine, vault, _foundation_migrator = _foundation_topology_adapter(tmp_path)
+    shipped = vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE
+    shipped.parent.mkdir(parents=True, exist_ok=True)
+    shipped.write_text("'use strict';\n", encoding="utf-8")
+    node = Path("/trusted/node")
+    monkeypatch.setattr(
+        bridge,
+        "_trusted_executable",
+        lambda name: node if name == "node" else None,
+    )
+    monkeypatch.setattr(bridge, "_legacy_topology_authorization", lambda _root: None)
+    monkeypatch.setattr(bridge, "_native_transport_release", lambda _root: None)
+    engine.topology_state = lambda _root: "combined"
+    engine._migrator_command = lambda vault_root, mode: [
+        str(node),
+        str((Path(vault_root) / bridge._TOPOLOGY_MIGRATOR_RELATIVE).resolve()),
+        mode,
+    ]
+
+    preview = service.build_and_preview_topology_migration(vault)
+
+    assert preview == {
+        "topology": "combined",
+        "command": [str(node), str(service._migrator), "--dry-run"],
+    }
+    assert Path(preview["command"][1]).resolve() != shipped.resolve()
+
+
 def test_verified_legacy_migrator_gets_only_scoped_local_git_transport(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

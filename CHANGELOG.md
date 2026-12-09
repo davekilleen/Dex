@@ -45,6 +45,10 @@ is the normal shape of a real notes folder.
 * **The preview no longer contradicts itself.** If Git cannot compare your copy
   against Dex history, it says so instead of claiming that zero shipped files
   have your edits while also listing the files you customised.
+* **Typing APPLY no longer stops because the safety backup appeared.** On copies
+  that already had Dex's conversion script (1.63 and later), creating the backup
+  used to make the split report look different, so Dex refused and asked for a
+  fresh preview. The report stays the same before and after that backup.
 * **A conversion that stopped halfway can continue or be undone.** Run the
   rescue again to resume, or run with `--rollback --dry-run` to list the
   leftover files. `--rollback` then requires APPLY before deleting the

@@ -2808,12 +2808,12 @@ _MIGRATOR_REPORT_PATCH = """    modified.length === 0 && !report.mergeBase && lo
       : `- ${modified.length} shipped ${modified.length === 1 ? 'file has' : 'files have'} your own edits. Dex only listed them; it did not replace them.`,"""
 _MIGRATOR_MODIFIED_NEEDLE = """  if (tags.length === 0) return { backupTag: null, mergeBase: null, paths: [] };"""
 _MIGRATOR_MODIFIED_PATCH = """  // The bridge compares the live files against the verified installed release.
-  // Take the same comparison before and after it creates the backup tag.
+  // Take the same comparison before and after it creates the backup tag, even
+  // when DEX_CUSTOMISED_PATHS_FILE is unset. Copies that already ship the
+  // converter (v1.63.0 and later) do not bind that file; falling through to
+  // Git merge-base after the backup tag exists changes the approved preview.
   const fromEnv = loadPathListFromEnv('DEX_CUSTOMISED_PATHS_FILE');
-  if (fromEnv !== null) {
-    return { backupTag: tags[0] || null, mergeBase: null, paths: fromEnv };
-  }
-  if (tags.length === 0) return { backupTag: null, mergeBase: null, paths: [] };"""
+  return { backupTag: tags[0] || null, mergeBase: null, paths: fromEnv || [] };"""
 _MIGRATOR_ANALYZE_CALLS = (
     (
         "...analyzeMigrationPlan(root),",
@@ -3857,12 +3857,13 @@ class _FoundationLifecycleService:
     """Bind a verified foundation migrator to one legacy lifecycle call.
 
     The foundation service normally launches the migrator shipped inside the
-    vault. v1.20.1 predates that file, while four exact v1.63 release trees
-    shipped a migrator that rewrites a user-owned profile. For only those exact
-    immutable bases, this adapter lets the same lifecycle
-    preview/approval/execute path launch the migrator from the already-verified
-    disposable foundation checkout. No bridge file is copied into the vault
-    and unknown layouts stay fail-closed.
+    vault. Combined hops instead run the already-verified disposable
+    foundation converter: v1.20.1 predates that file, four exact v1.63 trees
+    shipped a converter that rewrites a user-owned profile, and later combined
+    copies still use Git merge-base after the backup tag, which changes the
+    approved preview. v1.63 keeps the transport preload so that profile
+    rewrite is never the script Node runs. No bridge file is copied into the
+    vault and unknown layouts stay fail-closed.
     """
 
     def __init__(
@@ -4083,27 +4084,30 @@ class _FoundationLifecycleService:
                     mode,
                 ]
             command = original_command(vault_root, mode)
-            if root not in transport_roots:
-                return command
-            if (
-                mode not in {"--dry-run", "--auto", "--resume", "--restore"}
-                or _native_transport_release(root) is None
-                or len(command) != 3
-                or Path(command[1]).resolve() != candidate.resolve()
-                or command[2] != mode
-            ):
-                raise BridgeError("pinned native migrator transport identity changed")
             trusted_node = _trusted_executable("node")
             if trusted_node is None or Path(command[0]).resolve() != trusted_node:
-                raise BridgeError("pinned native migrator selected an untrusted Node.js")
+                raise BridgeError("pinned foundation migrator selected an untrusted Node.js")
+            if (
+                mode not in {"--dry-run", "--auto", "--resume", "--restore"}
+                or len(command) != 3
+                or command[2] != mode
+            ):
+                raise BridgeError("pinned foundation migrator identity changed")
             self._verify_compatibility_runtime()
-            return [
-                command[0],
-                "--require",
-                str(self._transport_preload),
-                str(self._migrator),
-                command[2],
-            ]
+            if root in transport_roots:
+                if (
+                    _native_transport_release(root) is None
+                    or Path(command[1]).resolve() != candidate.resolve()
+                ):
+                    raise BridgeError("pinned native migrator transport identity changed")
+                return [
+                    command[0],
+                    "--require",
+                    str(self._transport_preload),
+                    str(self._migrator),
+                    command[2],
+                ]
+            return [command[0], str(self._migrator), command[2]]
 
         self._engine.topology_state = topology_state
         self._engine._migrator_command = migrator_command
