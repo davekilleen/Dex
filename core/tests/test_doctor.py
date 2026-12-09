@@ -70,6 +70,7 @@ QUICK_IDS = [
     "customizations.transition",
     "config.claude_direct_edits",
     "core.drift",
+    "mail.apple-search",
     "rituals.duration",
     "backup.freshness",
     "doctor.self",
@@ -85,7 +86,6 @@ DEEP_IDS = [
     "update.post-canary",
     "calendar.access",
     "helper.privacy",
-    "mail.apple-search",
     "qmd.live",
     "integrations.enabled",
     "mcp.importable",
@@ -1926,8 +1926,8 @@ def test_main_names_each_selected_check_before_it_runs(monkeypatch, context, cap
         f"{doctor.START_PROGRESS}\n{doctor.CHECK_PROGRESS}\nChecking core.drift...\n"
     ]
     assert "Checking vault.structure..." not in captured.err
-    assert doctor.ADOPTION_PROGRESS in captured.err
-    assert doctor.SAVE_PROGRESS in captured.err
+    assert doctor.ADOPTION_PROGRESS not in captured.err
+    assert doctor.SAVE_PROGRESS not in captured.err
     assert json.loads(captured.out)["mode"] == "quick"
 
 
@@ -2054,8 +2054,7 @@ def test_main_only_flag_narrows_the_registry_to_the_named_check(monkeypatch, con
     report = json.loads(capsys.readouterr().out)
 
     assert report["mode"] == "deep"
-    # Registry order is kept: the quick list (ending in doctor.self) precedes the deep list.
-    assert [check["id"] for check in report["checks"]] == ["doctor.self", "mail.apple-search"]
+    assert [check["id"] for check in report["checks"]] == ["mail.apple-search", "doctor.self"]
     assert report["instruments"]["attempted"] == 2
     assert published == [], "a narrowed run must not replace the whole-system health snapshot"
 
@@ -2072,10 +2071,10 @@ def test_main_only_flag_accepts_several_checks_in_registry_order(monkeypatch, co
 def test_main_only_flag_rejects_an_unknown_or_out_of_registry_check(monkeypatch, context, capsys):
     _stub_probes(monkeypatch)
 
-    assert doctor.main(["--only", "mail.apple-search"], context=context) == 1
+    assert doctor.main(["--only", "helper.privacy"], context=context) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "unknown check id(s) for the quick registry: mail.apple-search" in captured.err
+    assert "unknown check id(s) for the quick registry: helper.privacy" in captured.err
 
     assert doctor.main(["--deep", "--only", "no.such-check"], context=context) == 1
     assert "no.such-check" in capsys.readouterr().err
@@ -5276,12 +5275,12 @@ def test_calendar_sandbox_failure_is_unknown(monkeypatch, context):
     assert doctor._probe_calendar_access(context).verdict == "UNKNOWN"
 
 
-def test_apple_mail_search_is_a_deep_check_and_adapts_the_focused_probe(
+def test_apple_mail_search_is_a_quick_check_and_adapts_the_focused_probe(
     monkeypatch,
     context,
 ):
-    assert "mail.apple-search" in DEEP_IDS
-    definition = next(check for check in doctor.DEEP_CHECKS if check.id == "mail.apple-search")
+    assert "mail.apple-search" in QUICK_IDS
+    definition = next(check for check in doctor.QUICK_CHECKS if check.id == "mail.apple-search")
     assert definition.probe == "_probe_apple_mail_search"
 
     observed = {}
@@ -5296,6 +5295,7 @@ def test_apple_mail_search_is_a_deep_check_and_adapts_the_focused_probe(
             user_message="Mail search needs attention.",
         )
 
+    _record_apple_mail_consent(context)
     monkeypatch.setattr(doctor.apple_mail_health, "probe", probe)
     monkeypatch.setattr(doctor, "_is_macos", lambda: True)
     monkeypatch.setattr(doctor, "_apple_mail_cli_present", lambda: True)
@@ -5312,6 +5312,138 @@ def test_apple_mail_search_is_a_deep_check_and_adapts_the_focused_probe(
     assert observed["context"].project_config_path == context.vault_root / ".mcp.json"
     assert observed["context"].macos is True
     assert observed["context"].cli_present is True
+
+
+def test_focused_mail_check_does_not_run_the_deep_registry_or_write_last_run(
+    monkeypatch,
+    context,
+):
+    deep_calls = []
+
+    def mark(name):
+        def probe(_context, *, _name=name):
+            deep_calls.append(_name)
+            return doctor.ProbeResult("OK", f"{_name} should not have run.")
+
+        return probe
+
+    _stub_probes(monkeypatch)
+    for definition in doctor.DEEP_CHECKS:
+        monkeypatch.setattr(doctor, definition.probe, mark(definition.id))
+
+    report = doctor.collect(only=["mail.apple-search"], context=context)
+
+    assert report["mode"] == "quick"
+    assert "adoption" not in report
+    assert [check["id"] for check in report["checks"]] == [
+        "mail.apple-search",
+        "doctor.self",
+    ]
+    assert deep_calls == []
+    assert not context.last_run_path.exists()
+
+
+def test_focused_mail_check_cli_returns_honest_broken_status(
+    monkeypatch,
+    context,
+    capsys,
+):
+    _stub_probes(
+        monkeypatch,
+        overrides={
+            "mail.apple-search": doctor.ProbeResult(
+                "BROKEN",
+                "Apple Mail search has no index, so every mail search returns nothing",
+                heal=doctor.Heal(tier=3, action="Run apple-mail-mcp index.", applied=False),
+                feature_status="broken",
+                user_message="Mail search has never been built, so it silently returns nothing.",
+            )
+        },
+    )
+
+    assert doctor.main(["--only", "mail.apple-search"], context=context) == 0
+    report = json.loads(capsys.readouterr().out)
+    mail = _check(report, "mail.apple-search")
+
+    assert report["mode"] == "quick"
+    assert mail["feature_status"] == "broken"
+    assert mail["user_message"]
+    assert "returns nothing" in mail["user_message"]
+    assert mail.get("emails") is None
+    assert "granola.query_path" not in {check["id"] for check in report["checks"]}
+
+
+def test_focused_check_rejects_an_unknown_id(context):
+    with pytest.raises(ValueError, match="unknown check id"):
+        doctor.collect(only=["mail.not-a-real-check"], context=context)
+
+
+def _record_apple_mail_consent(context):
+    path = context.home / doctor.apple_mail_health.LOCAL_CONSENT_RELATIVE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(doctor.apple_mail_health.LOCAL_CONSENT_VALUE)
+
+
+def _register_apple_mail_for_doctor(context):
+    _record_apple_mail_consent(context)
+    (context.home / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"user-apple-mail": {"command": "apple-mail-mcp", "args": ["serve", "--watch"]}}})
+    )
+
+
+def _assert_doctor_mail_is_fail_closed(mail):
+    encoded = json.dumps(mail)
+    assert mail["feature_status"] == "broken"
+    assert mail["verdict"] == "BROKEN"
+    assert mail.get("user_message")
+    assert mail.get("emails") is None
+    for key in ("emails", "results", "messages", "matches"):
+        assert key not in mail
+        assert f'"{key}": []' not in encoded
+    for marker in ("Fixture subject", "fixture@example.com", "Fixture body"):
+        assert marker not in encoded
+
+
+def test_public_download_quick_doctor_fail_closes_a_missing_mail_index(
+    monkeypatch,
+    context,
+):
+    """Default /dex-doctor (no --deep) is the public download path. Missing index is broken, never []."""
+    _stub_probes(monkeypatch, exclude={"mail.apple-search"})
+    _register_apple_mail_for_doctor(context)
+    monkeypatch.setattr(doctor, "_is_macos", lambda: True)
+    monkeypatch.setattr(doctor, "_apple_mail_cli_present", lambda: True)
+
+    report = doctor.collect(context=context)
+    mail = _check(report, "mail.apple-search")
+
+    assert report["mode"] == "quick"
+    assert "mail.apple-search" in [check["id"] for check in report["checks"]]
+    _assert_doctor_mail_is_fail_closed(mail)
+    assert "never been built" in mail["user_message"]
+    assert "returns nothing" in mail["user_message"]
+
+
+def test_public_download_quick_doctor_fail_closes_a_dummy_mail_index(
+    monkeypatch,
+    context,
+):
+    """A dummy index file must not look like search worked on the public download path."""
+    _stub_probes(monkeypatch, exclude={"mail.apple-search"})
+    _register_apple_mail_for_doctor(context)
+    index = context.home / ".apple-mail-mcp" / "index.db"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_bytes(b"not a sqlite database")
+    index.chmod(0o600)
+    monkeypatch.setattr(doctor, "_is_macos", lambda: True)
+    monkeypatch.setattr(doctor, "_apple_mail_cli_present", lambda: True)
+
+    report = doctor.collect(context=context)
+    mail = _check(report, "mail.apple-search")
+
+    assert report["mode"] == "quick"
+    _assert_doctor_mail_is_fail_closed(mail)
+    assert mail["feature_status"] != "ok"
 
 
 def test_calendar_permission_adapter_preserves_eventkit_status(monkeypatch, context):
@@ -6023,3 +6155,43 @@ def test_pipedrive_sandbox_failure_is_unknown_not_broken(monkeypatch, context):
 def test_pipedrive_check_is_registered_in_the_deep_check_list():
     ids = {definition.id for definition in doctor.DEEP_CHECKS}
     assert "pipedrive.connection" in ids
+
+
+@pytest.mark.parametrize("selection", [{}, {"deep": True}, {"only": ["mail.apple-search"]}])
+def test_doctor_mail_off_without_consent_even_with_legacy_registration(monkeypatch, context, selection):
+    _stub_probes(monkeypatch, exclude={"mail.apple-search"})
+    _register_apple_mail_for_doctor(context)
+    (context.home / doctor.apple_mail_health.LOCAL_CONSENT_RELATIVE).unlink()
+
+    def must_not_probe():
+        pytest.fail("disabled Apple Mail must not check the command or mailbox")
+
+    monkeypatch.setattr(doctor, "_apple_mail_cli_present", must_not_probe)
+    monkeypatch.setattr(doctor.apple_mail_health, "probe", lambda *_: must_not_probe())
+    mail = _check(doctor.collect(context=context, **selection), "mail.apple-search")
+    assert mail["verdict"] == "OFF"
+    assert mail["feature_status"] == "off"
+    assert "local" in mail["detail"]
+    assert not mail.get("user_message")
+    assert not mail.get("heal")
+
+
+def test_generic_mcp_target_check_does_not_report_disabled_mail_missing(monkeypatch, context):
+    path = doctor._mcp_config_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"mcpServers": {"apple-mail": {"command": "apple-mail-mcp"}}}))
+    monkeypatch.setattr(doctor.shutil, "which", lambda *_: pytest.fail("disabled command must not be checked"))
+    result = doctor._probe_mcp_registered(context)
+    assert result.verdict == "OK"
+    assert "apple-mail" not in result.detail
+
+
+def test_focused_cli_reports_real_missing_index_without_running_other_probes(monkeypatch, context, capsys):
+    _register_apple_mail_for_doctor(context)
+    monkeypatch.setattr(doctor, "_is_macos", lambda: True)
+    monkeypatch.setattr(doctor, "_apple_mail_cli_present", lambda: True)
+    assert doctor.main(["--only", "mail.apple-search"], context=context) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [check["id"] for check in report["checks"]] == ["mail.apple-search", "doctor.self"]
+    _assert_doctor_mail_is_fail_closed(_check(report, "mail.apple-search"))
+    assert not context.last_run_path.exists()

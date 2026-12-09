@@ -265,10 +265,14 @@ Review meeting notes from the week:
 
 ### 5.5 Email Communication Stats (if connected)
 
-Check `System/integrations/config.yaml` for `google-workspace.enabled: true`. Also treat a
-registered `apple-mail-mcp` server as connected. Before querying a connected email source,
-run `python3 core/utils/doctor.py --deep`; Apple Mail search is usable only when the
-`mail.apple-search` check reports `OK` / `feature_status: ok`.
+Check `System/integrations/config.yaml` for `google-workspace.enabled: true`.
+Prefer an available hosted email connector. Never fall back to Apple Mail when a connector fails. Apple Mail is local — not connector-based; a registered server or OS permission is not consent.
+If no hosted email source has been selected, or the user explicitly selects local Apple Mail instead,
+check the recorded local choice before any Apple Mail tool (including list/read). Run `python3 core/utils/doctor.py --only mail.apple-search` — a focused local check, not `--deep`.
+Query Apple Mail only if it reports `OK` / `feature_status: ok`.
+If it reports `OFF`, skip Apple Mail silently. If the check fails, returns no usable status,
+or reports broken/unknown, do not query Apple Mail. Google Workspace needs no local probe:
+its own tool response carries the health status.
 
 If connected and healthy:
 - **Emails sent this week** — count of sent messages in the review period
@@ -291,8 +295,8 @@ Surface in the review:
 
 For Apple Mail, never interpret an empty search as "no matching mail" unless that check is OK.
 If a connected source is broken or could not be checked, **do not silently skip**: include one
-calm "Email review omitted" line with Doctor's `user_message` or fix path. If the source is not
-connected (`OFF`), omit the section without noise.
+calm "Email review omitted" line with Doctor's `user_message` or fix path. If the local feature is not
+opted in (`OFF`), omit only Apple Mail without noise.
 
 ### 6. Learning Compilation & Pattern Detection
 

@@ -679,6 +679,9 @@ QUICK_CHECKS = (
         "_probe_claude_direct_edits",
     ),
     CheckDefinition("core.drift", "Shipped-file drift", "_probe_core_drift"),
+    CheckDefinition(
+        "mail.apple-search", "Apple Mail search (local — not connector-based)", "_probe_apple_mail_search"
+    ),
     CheckDefinition("rituals.duration", "Ritual run times", "_probe_ritual_duration"),
     CheckDefinition("backup.freshness", "Vault backups", "_probe_backup_freshness"),
     CheckDefinition("doctor.self", "Doctor instruments", "_probe_doctor_self"),
@@ -702,7 +705,6 @@ DEEP_CHECKS = (
     CheckDefinition("update.post-canary", "Post-update canary", "_probe_post_update_canary"),
     CheckDefinition("calendar.access", "Calendar access", "_probe_calendar_access"),
     CheckDefinition("helper.privacy", "Dex Helper", "_probe_helper_privacy"),
-    CheckDefinition("mail.apple-search", "Apple Mail search", "_probe_apple_mail_search"),
     CheckDefinition("qmd.live", "Semantic search", "_probe_qmd_live"),
     CheckDefinition("integrations.enabled", "Enabled integrations", "_probe_integrations_enabled"),
     CheckDefinition("mcp.importable", "MCP imports", "_probe_mcp_importable"),
@@ -1340,13 +1342,12 @@ def collect(
     else:
         self_result = ProbeResult(
             "OK",
+            f"All {len(definitions)} selected probes completed" if only else
             f"All {len(definitions)} probes completed and the last-run report target is writable",
         )
     results["doctor.self"] = self_result
 
     checks = [_result_json(definition, results[definition.id]) for definition in definitions]
-    _progress_if(progress, ADOPTION_PROGRESS)
-    adoption = collect_adoption_report(context)
     report = {
         "generated_at": context.now.isoformat(),
         "mode": "deep" if deep else "quick",
@@ -1357,8 +1358,11 @@ def collect(
         },
         "checks": checks,
         "summary": _summary(checks),
-        "adoption": adoption.to_dict(),
     }
+    if only:
+        return report
+    _progress_if(progress, ADOPTION_PROGRESS)
+    report["adoption"] = collect_adoption_report(context).to_dict()
     if deep:
         assessment_result = results.get("customizations.assessment")
         if (
@@ -2754,7 +2758,14 @@ def _probe_mcp_registered(context: DoctorContext) -> ProbeResult:
     try:
         config = _load_mcp_config(context)
         missing = []
+        checked = 0
         for name, entry in config["mcpServers"].items():
+            if (
+                apple_mail_health.is_mail_registration(name, entry)
+                and not apple_mail_health.local_consent(context.home)
+            ):
+                continue
+            checked += 1
             if not isinstance(entry, dict):
                 raise ValueError(f"{name} must contain an object")
             serialized_entry = json.dumps(entry)
@@ -2794,7 +2805,7 @@ def _probe_mcp_registered(context: DoctorContext) -> ProbeResult:
         "OK",
         _with_mcp_config_note(
             context,
-            f"All {len(config['mcpServers'])} registered MCP entries have valid targets",
+            f"All {checked} registered MCP entries have valid targets",
         ),
     )
 
@@ -6481,6 +6492,8 @@ def _apple_mail_cli_present() -> bool:
 
 def _probe_apple_mail_search(context: DoctorContext) -> ProbeResult:
     """Adapt the focused Apple Mail checker to Doctor's normalized result."""
+    if not apple_mail_health.local_consent(context.home):
+        return ProbeResult("OFF", apple_mail_health.off_result().detail, feature_status="off")
     result = apple_mail_health.probe(
         apple_mail_health.Context(
             home=context.home,
@@ -7079,7 +7092,7 @@ def main(argv: list[str] | None = None, *, context: DoctorContext | None = None)
         action="append",
         metavar="CHECK_ID",
         help=(
-            "Run only this check id (repeatable), e.g. --deep --only mail.apple-search. "
+            "Run only this check id (repeatable), e.g. --only mail.apple-search. "
             "A narrowed run never replaces the saved health snapshot."
         ),
     )

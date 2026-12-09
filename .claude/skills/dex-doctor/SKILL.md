@@ -133,7 +133,9 @@ Never read or change the separate analytics consent while handling this choice.
 
 ### Step 2: Offer the deep scan
 
-Quick mode checks configuration, wiring, and background-job freshness. Deep mode
+Quick mode checks configuration, wiring, background-job freshness, and the Apple Mail search
+index only after explicit local opt-in. Apple Mail is local — not connector-based; when it
+is OFF, omit it silently (do not offer a repair or probe the mailbox). Deep mode
 additionally contacts live services (Granola API, Calendar via the configured
 source, enabled integrations). Ask:
 
