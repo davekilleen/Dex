@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import posixpath
 import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Iterable, Mapping
 
 try:
     from core.utils.local_git import git_result
@@ -188,6 +189,12 @@ def _regular_json_mapping(path: Path, *, context: str) -> Mapping[str, object]:
     return _mapping(_strict_json(path, context=context), context=context)
 
 
+def _has_split_release_marker(root: Path) -> bool:
+    return any(
+        path.is_symlink() or path.exists() for path in (root / "System/.dex/topology.json", root / ".dex/brain.git")
+    )
+
+
 def _split_release_identity(
     release_root: Path,
     *,
@@ -202,11 +209,7 @@ def _split_release_identity(
     root = release_root.resolve()
     topology_path = root / "System/.dex/topology.json"
     brain_git = root / ".dex/brain.git"
-    split_signal = any(
-        candidate.is_symlink() or candidate.exists()
-        for candidate in (topology_path, brain_git)
-    )
-    if not split_signal:
+    if not _has_split_release_marker(root):
         return None
 
     for relative in (".git", ".dex", ".dex/brain.git", "System", "System/.dex"):
@@ -322,38 +325,38 @@ def _require_tracked(release_root: Path, relative: str, *, context: str) -> None
     if not (root / ".git").exists():
         return
     try:
-        result = _tracked_ls_files(root, relative)
+        result = _tracked_ls_files(root, "ls-files", "--error-unmatch", "--", relative)
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         raise SkillSourceError(f"cannot prove {context} is tracked: {error}") from error
     if result.returncode != 0:
         raise SkillSourceError(f"{context} is not tracked by the release tree: {relative}")
 
 
-def _tracked_ls_files(root: Path, relative: str):
-    """Prove a path is git-tracked. Retry once if the 3s hang bound times out.
-
-    Under pytest-xdist shards, a single `git ls-files --error-unmatch` can
-    exceed 3s on a loaded runner even though the file is tracked. That is not
-    a missing-file result; retry once before treating it as a source error.
-    """
+def _tracked_ls_files(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
+    """Retry a tracked-file lookup once after a Git timeout."""
     try:
-        return git_result(
-            root,
-            "ls-files",
-            "--error-unmatch",
-            relative,
-            profile="read-only",
-            timeout=3,
-        )
+        return git_result(root, *arguments, profile="read-only", timeout=3)
     except subprocess.TimeoutExpired:
-        return git_result(
-            root,
-            "ls-files",
-            "--error-unmatch",
-            relative,
-            profile="read-only",
-            timeout=3,
-        )
+        return git_result(root, *arguments, profile="read-only", timeout=3)
+
+
+def _require_tracked_room_sources(root: Path, sources: Mapping[str, str]) -> None:
+    if len(sources) < 2 or _has_split_release_marker(root):
+        for relative, context in sources.items():
+            _require_tracked(root, relative, context=context)
+        return
+    if not (root / ".git").exists():
+        return
+    try:
+        result = _tracked_ls_files(root, "--literal-pathspecs", "ls-files", "-z", "--", *sources)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        raise SkillSourceError(f"cannot prove room skill source identity is tracked: {error}") from error
+    if result.returncode != 0:
+        raise SkillSourceError("cannot prove room skill source identity is tracked")
+    tracked_paths = set(result.stdout.split(b"\0"))
+    for relative, context in sources.items():
+        if os.fsencode(relative) not in tracked_paths:
+            raise SkillSourceError(f"{context} is not tracked by the release tree: {relative}")
 
 
 def require_release_file(release_root: Path, relative: str, *, context: str) -> Path:
@@ -367,7 +370,7 @@ def require_release_file(release_root: Path, relative: str, *, context: str) -> 
 def _verify_pin(
     *,
     kind: str,
-    release_root: Path,
+    source: Path,
     source_path: str,
     target_path: str,
     sha256: str,
@@ -376,7 +379,6 @@ def _verify_pin(
     exact_room_directory: bool = False,
     previous_payloads: tuple[SkillPayloadPin, ...] = (),
 ) -> SkillSourcePin:
-    source = require_release_file(release_root, source_path, context=context)
     if exact_room_directory:
         entries = tuple(source.parent.iterdir())
         if len(entries) != 1 or entries[0].name != "SKILL.md" or entries[0] != source:
@@ -420,7 +422,7 @@ def _active_skill(reference: Mapping[str, object], release_root: Path) -> SkillS
         raise SkillSourceError("active-skill path must not be a vendored skill")
     return _verify_pin(
         kind="active-skill",
-        release_root=release_root,
+        source=require_release_file(release_root, path, context="active-skill source"),
         source_path=path,
         target_path=path,
         sha256=_digest(reference.get("sha256"), context="active-skill sha256"),
@@ -506,7 +508,7 @@ def _lifecycle_skill(
         )
     return _verify_pin(
         kind="lifecycle-skill",
-        release_root=release_root,
+        source=require_release_file(release_root, source, context=f"lifecycle item {item_id!r} source"),
         source_path=source,
         target_path=target,
         sha256=_digest(
@@ -521,7 +523,7 @@ def _lifecycle_skill(
     )
 
 
-def _room_authorities(release_root: Path, portable_contract_path: Path) -> dict[tuple[str, str], Mapping[str, object]]:
+def _room_authorities(release_root: Path, portable_contract_path: Path) -> dict[str, dict[str, Mapping[str, object]]]:
     document = _mapping(
         _strict_json(portable_contract_path, context="portable vault contract"),
         context="portable vault contract",
@@ -582,7 +584,7 @@ def _room_authorities(release_root: Path, portable_contract_path: Path) -> dict[
     elif contract_version not in (None, 2):
         raise SkillSourceError("portable vault contract version is unsupported")
 
-    authorities: dict[tuple[str, str], Mapping[str, object]] = {}
+    authorities: dict[str, dict[str, Mapping[str, object]]] = {}
     target_owners: dict[str, tuple[str, str]] = {}
     for room, raw_spec in rooms.items():
         if not isinstance(room, str) or not room:
@@ -597,7 +599,7 @@ def _room_authorities(release_root: Path, portable_contract_path: Path) -> dict[
         if not isinstance(raw_pins, list):
             raise SkillSourceError(f"room {room!r} skill_sources must be an array")
 
-        room_skills: set[str] = set()
+        room_pins: dict[str, Mapping[str, object]] = {}
         for index, raw_pin in enumerate(raw_pins):
             context = f"room {room!r} authority {index}"
             pin = _mapping(raw_pin, context=context)
@@ -618,7 +620,7 @@ def _room_authorities(release_root: Path, portable_contract_path: Path) -> dict[
             if pin.get("room") != room or not isinstance(skill, str) or not skill:
                 raise SkillSourceError(f"room {room!r} authority must declare the same room and a skill")
             key = (room, skill)
-            if key in authorities:
+            if skill in room_pins:
                 raise SkillSourceError(f"room {room!r} authority duplicates skill {skill!r}")
             source = _relative_path(pin.get("source_path"), context=f"{context} source_path")
             target = _relative_path(pin.get("target_path"), context=f"{context} target_path")
@@ -635,11 +637,11 @@ def _room_authorities(release_root: Path, portable_contract_path: Path) -> dict[
                 pin.get("previous_payloads"),
                 context=f"{context} previous_payloads",
             )
-            authorities[key] = pin
-            room_skills.add(skill)
+            room_pins[skill] = pin
 
-        if room_skills != set(raw_skills):
+        if set(room_pins) != set(raw_skills):
             raise SkillSourceError(f"room {room!r} authority skill_sources must exactly match declared skills")
+        authorities[room] = room_pins
     return authorities
 
 
@@ -650,37 +652,52 @@ def resolve_room_skill_sources(
     portable_contract_path: Path | str | None = None,
 ) -> tuple[SkillSourcePin, ...]:
     """Resolve and verify every skill pin belonging to one capability room."""
+    return resolve_rooms_skill_sources((room,), release_root, portable_contract_path=portable_contract_path)[room]
+
+
+def resolve_rooms_skill_sources(
+    rooms: Iterable[str],
+    release_root: Path | str,
+    *,
+    portable_contract_path: Path | str | None = None,
+) -> dict[str, tuple[SkillSourcePin, ...]]:
+    """Resolve room pins from one tracking snapshot of a release checkout."""
     root = Path(release_root).resolve()
     contract = _authority_path(root, portable_contract_path, DEFAULT_PORTABLE_CONTRACT)
     authorities = _room_authorities(root, contract)
-    selected = [(skill, raw) for (authority_room, skill), raw in authorities.items() if authority_room == room]
-    if not selected:
-        document = _mapping(
-            _strict_json(contract, context="portable vault contract"),
-            context="portable vault contract",
-        )
-        capabilities = document.get("capabilities")
-        if not isinstance(capabilities, Mapping) or room not in capabilities:
+    selected = {}
+    contexts = {}
+    files = {}
+    for room in rooms:
+        if room not in authorities:
             raise SkillSourceError(f"room {room!r} was not found")
-    result = []
-    for skill, raw in sorted(selected):
-        result.append(
+        selected[room] = sorted(authorities[room].items())
+        for skill, raw in selected[room]:
+            relative = str(raw["source_path"])
+            context = f"room {room!r} skill {skill!r} source identity"
+            contexts[relative] = context
+            files[relative] = _release_file(root, relative, context=context)
+    _require_tracked_room_sources(root, contexts)
+    return {
+        room: tuple(
             _verify_pin(
                 kind="room-skill",
-                release_root=root,
+                source=files[str(raw["source_path"])],
                 source_path=str(raw["source_path"]),
                 target_path=str(raw["target_path"]),
                 sha256=str(raw["sha256"]),
                 byte_size=int(raw["byte_size"]),
-                context=f"room {room!r} skill {skill!r} source identity",
+                context=contexts[str(raw["source_path"])],
                 exact_room_directory=True,
                 previous_payloads=_previous_payloads(
                     raw.get("previous_payloads"),
                     context=f"room {room!r} skill {skill!r} previous_payloads",
                 ),
             )
+            for _, raw in pins
         )
-    return tuple(result)
+        for room, pins in selected.items()
+    }
 
 
 def _room_skill(

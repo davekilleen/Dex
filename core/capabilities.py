@@ -25,6 +25,7 @@ try:
         SkillSourceError,
         SkillSourcePin,
         resolve_room_skill_sources,
+        resolve_rooms_skill_sources,
     )
 except ModuleNotFoundError as error:  # direct ``python core/capabilities.py`` entrypoint
     if error.name != "core":
@@ -33,6 +34,7 @@ except ModuleNotFoundError as error:  # direct ``python core/capabilities.py`` e
         SkillSourceError,
         SkillSourcePin,
         resolve_room_skill_sources,
+        resolve_rooms_skill_sources,
     )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -517,20 +519,22 @@ def _preflight_room_assets(
     surfaces: Mapping[str, Any],
     *,
     contract_path: Path | str | None = None,
+    pins: tuple[SkillSourcePin, ...] | None = None,
 ) -> tuple[
     Path,
     dict[str, SkillSourcePin],
     dict[str, _ActiveRoomSkill],
 ]:
     dormant = _dormant_root(room, root)
-    try:
-        pins = resolve_room_skill_sources(
-            room,
-            _room_release_root(room, root),
-            portable_contract_path=contract_path,
-        )
-    except SkillSourceError as error:
-        raise CapabilityError(f"Dormant skill source identity failed for {room}: {error}") from error
+    if pins is None:
+        try:
+            pins = resolve_room_skill_sources(
+                room,
+                _room_release_root(room, root),
+                portable_contract_path=contract_path,
+            )
+        except SkillSourceError as error:
+            raise CapabilityError(f"Dormant skill source identity failed for {room}: {error}") from error
     by_skill = {Path(pin.target_path).parent.name: pin for pin in pins}
     expected = tuple(str(skill) for skill in surfaces.get("skills", []))
     if set(by_skill) != set(expected):
@@ -859,14 +863,27 @@ def preflight_skill_targets(
 ) -> dict[str, list[dict[str, str]]]:
     """Return the already-validated active payload state for dry-run consumers."""
     root = Path(vault_root).resolve()
+    rooms = room_ids(contract_path=contract_path)
+    rooms_by_release_root: dict[Path, list[str]] = {}
+    for room in rooms:
+        rooms_by_release_root.setdefault(_room_release_root(room, root), []).append(room)
+    sources: dict[str, tuple[SkillSourcePin, ...]] = {}
+    for release_root, release_rooms in rooms_by_release_root.items():
+        try:
+            sources.update(
+                resolve_rooms_skill_sources(release_rooms, release_root, portable_contract_path=contract_path)
+            )
+        except SkillSourceError as error:
+            raise CapabilityError(f"Dormant skill source identity failed: {error}") from error
+
     report: dict[str, list[dict[str, str]]] = {}
-    for room in room_ids(contract_path=contract_path):
+    for room in rooms:
         surfaces = surfaces_for(room, contract_path=contract_path)
         _, pins, active = _preflight_room_assets(
             root,
             room,
             surfaces,
-            contract_path=contract_path,
+            pins=sources[room],
         )
         report[room] = [
             {
