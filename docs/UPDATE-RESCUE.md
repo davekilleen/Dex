@@ -15,7 +15,8 @@ than at a moving target.
 So a full rescue is two runs:
 
 1. **The bridge** (this page) gets the install to v1.81.16 and gives it a working
-   update route again. Expect up to three approval prompts.
+   update route again. A fresh run can ask for up to four approvals. The extra
+   prompt appears only if the split report changes after the backup step.
 2. **`/dex-update`** then takes it from v1.81.16 to the current release. This is
    the ordinary update everybody else uses, and it can be repeated any time.
 
@@ -215,12 +216,12 @@ curl -fL \
 python3 "$BRIDGE_DIR/dex-update-bridge-v1.97.37.py" --vault "$PWD"
 ```
 
-It shows up to three independent previews and requires `APPLY` for each: the
-one-time separation of Dex code from the user's notes (skipped when the vault
-is already split), the exact files for the verified foundation release, and the
-one-line registration of Dex's update-support tool. The foundation preview
-lists every overwrite, every delete, and every file Dex will keep with its
-new version saved beside it as `.dex-new`. It never overwrites a file you
+It requires `APPLY` for each preview it shows. You may see the one-time split,
+the exact files for the verified foundation release, and the registration of
+Dex's update-support tool. If the split report changes after the backup step,
+Dex shows the updated report and waits for a fresh `APPLY` before splitting.
+The foundation preview lists every overwrite, every delete, and every file Dex
+will keep with its new version saved beside it as `.dex-new`. It never overwrites a file you
 changed, never deletes `.agents/skills` or other user skill folders, never
 pushes, never uses a branch, and stops before a user-file change if either
 proof or approval is missing. Only a published bridge whose historical fixture

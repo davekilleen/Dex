@@ -4863,6 +4863,7 @@ def _approved_preview(
     *,
     input_fn: Callable[[str], str],
     output_fn: Callable[[str], None],
+    upon_refusal: str = "no change was made",
 ) -> tuple[Mapping[str, Any], str]:
     if not isinstance(approval_token, str) or not approval_token:
         raise BridgeError("lifecycle preview did not return an approval token")
@@ -4874,12 +4875,12 @@ def _approved_preview(
         # dry run, and every other refusal here is one plain sentence. Without
         # this, the designed gate raised a traceback instead.
         raise BridgeError(
-            "no change was made because no approval could be read — "
+            f"{upon_refusal} because no approval could be read — "
             "this run had no answer available on standard input, so the "
             f"gate that asks you to type {_APPROVAL_WORD} could not be answered"
         ) from error
     if answer != _APPROVAL_WORD:
-        raise BridgeError("no change was made because the displayed preview was not approved")
+        raise BridgeError(f"{upon_refusal} because the displayed preview was not approved")
     return preview, approval_token
 
 
@@ -6170,7 +6171,7 @@ def run_bridge(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> Mapping[str, Any]:
-    """Run up to three fresh approval boundaries through the foundation service."""
+    """Run the approved rescue steps through the foundation service."""
     root = _validate_vault(vault_root)
     # Before the read-only notice below, because a vault that has moved gets one
     # line of local runtime state put right and says so. Idempotent, silent, and
@@ -6262,6 +6263,24 @@ def run_bridge(
             output_fn=output_fn,
         )
         ensure_backup()
+        # Older converters include backup-derived details in their report.
+        # Only a report the person has seen and approved may reach execution.
+        refreshed = service.build_and_preview_topology_migration(root)
+        refreshed_preview = refreshed.get("preview")
+        refreshed_token = refreshed.get("approval_token")
+        if not isinstance(refreshed_preview, Mapping) or not isinstance(refreshed_token, str) or not refreshed_token:
+            raise BridgeError("Dex could not verify the split report after the backup step")
+        if refreshed_preview != preview:
+            preview, token = _approved_preview(
+                "The split report changed after the backup step. Review the updated report before continuing.",
+                refreshed_preview,
+                refreshed_token,
+                input_fn=input_fn,
+                output_fn=output_fn,
+                upon_refusal="the split did not start",
+            )
+        elif refreshed_token != token:
+            raise BridgeError("the split approval no longer matches the displayed report; the split did not start")
         try:
             topology_receipt = service.execute_approved_topology_migration(root, preview, token)
         except BridgeError as error:

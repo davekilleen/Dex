@@ -1649,6 +1649,7 @@ def test_bridge_requires_three_new_approvals_and_routes_writes_through_foundatio
     assert result["foundation"] == bridge.FOUNDATION.identity()
     assert service.calls == [
         "topology-preview",
+        "topology-preview",
         "topology-execute:topology-token",
         "release-preview",
         "release-execute:release-token",
@@ -1671,6 +1672,64 @@ def test_bridge_stops_before_any_release_fetch_when_topology_preview_is_not_appr
         )
 
     assert service.calls == ["topology-preview"]
+
+
+@pytest.mark.parametrize("answer", ["APPLY", "no"])
+def test_bridge_requires_fresh_approval_for_the_report_changed_by_backup(tmp_path, monkeypatch, answer) -> None:
+    backed_up = False
+    prompts: list[str] = []
+    output: list[str] = []
+
+    class ChangedReportService(_Service):
+        def build_and_preview_topology_migration(self, vault_root):
+            self.calls.append("topology-preview")
+            return {
+                "preview": {"report": "After backup" if backed_up else "Before backup"},
+                "approval_token": "after" if backed_up else "before",
+            }
+
+        def execute_approved_topology_migration(self, vault_root, preview, approved_token):
+            assert preview == {"report": "After backup"}
+            assert approved_token == "after"
+            self.calls.append("topology-executed")
+            return {"receipt": "topology"}
+
+    def backup(_root, _output_fn):
+        nonlocal backed_up
+        assert len(prompts) == 1
+        backed_up = True
+
+    def approve(prompt):
+        prompts.append(prompt)
+        if len(prompts) == 2:
+            assert '"report": "After backup"' in output[-1]
+            return answer
+        return "APPLY"
+
+    service = ChangedReportService()
+    monkeypatch.setattr(bridge, "_backup_vault_before_write", backup)
+    fetched = []
+
+    def run():
+        return bridge.run_bridge(
+            _vault(tmp_path),
+            service,
+            fetch_foundation=lambda root, _pin: fetched.append(root),
+            input_fn=approve,
+            output_fn=output.append,
+        )
+
+    if answer == "APPLY":
+        assert run()["topology_receipt"] == {"receipt": "topology"}
+        assert len(prompts) == 4
+        assert len(fetched) == 1
+        assert service.calls[:3] == ["topology-preview", "topology-preview", "topology-executed"]
+    else:
+        with pytest.raises(bridge.BridgeError, match="displayed preview was not approved"):
+            run()
+        assert len(prompts) == 2
+        assert service.calls == ["topology-preview", "topology-preview"]
+        assert fetched == []
 
 
 def test_bridge_rejects_a_symlinked_vault_before_calling_the_service_or_fetching(tmp_path: Path) -> None:
@@ -1741,7 +1800,12 @@ def test_bridge_stops_before_delivered_release_execution_when_second_preview_is_
             output_fn=lambda _line: None,
         )
 
-    assert service.calls == ["topology-preview", "topology-execute:topology-token", "release-preview"]
+    assert service.calls == [
+        "topology-preview",
+        "topology-preview",
+        "topology-execute:topology-token",
+        "release-preview",
+    ]
 
 
 def test_bridge_stops_before_mcp_registration_when_third_preview_is_not_approved(
@@ -1760,6 +1824,7 @@ def test_bridge_stops_before_mcp_registration_when_third_preview_is_not_approved
         )
 
     assert service.calls == [
+        "topology-preview",
         "topology-preview",
         "topology-execute:topology-token",
         "release-preview",
@@ -1795,6 +1860,7 @@ def test_bridge_does_not_request_mcp_approval_when_registration_is_current(
         "skipped": "mcp-already-registered"
     }
     assert service.calls == [
+        "topology-preview",
         "topology-preview",
         "topology-execute:topology-token",
         "release-preview",
@@ -2753,6 +2819,7 @@ def test_bridge_rolls_back_p2_starting_state_behind_apply(tmp_path: Path) -> Non
     assert result["foundation"] == bridge.FOUNDATION.identity()
     assert "restore" not in service.calls
     assert service.calls == [
+        "topology-preview",
         "topology-preview",
         "topology-execute:topology-token",
         "release-preview",
