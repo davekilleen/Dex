@@ -21,6 +21,7 @@ SETTINGS = REPO_ROOT / ".claude/settings.json"
 
 pytestmark = [
     pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX"),
+    pytest.mark.serial_sensitive,
     # These tests scan and reap real connector pairs. CI's --dist loadgroup
     # otherwise runs them on different workers, so one SessionEnd sweep can
     # take down another test's pair.
@@ -45,6 +46,17 @@ def _read_pair(marker: Path) -> tuple[int, int]:
 
 def _alive(pid: int) -> bool:
     return lifecycle._pid_is_alive(pid)
+
+
+def _pair_has_exited(reader: int) -> bool:
+    # A nonblocking FIFO read distinguishes a live writer (EAGAIN) from
+    # EOF, without relying on POLLHUP-only registration (which failed on Darwin).
+    try:
+        data = os.read(reader, 1)
+    except BlockingIOError:
+        return False
+    assert data == b"", "the lifetime FIFO must not carry data"
+    return True
 
 
 def _child_command(marker: Path) -> str:
@@ -134,24 +146,21 @@ def test_sigterm_on_wrapper_reaps_the_process_pair(isolated_lifecycle: Path) -> 
 
 def test_parent_death_reaps_the_process_pair(isolated_lifecycle: Path) -> None:
     marker = isolated_lifecycle / "dying.pair"
+    exit_fifo = isolated_lifecycle / "pair-exit"
+    os.mkfifo(exit_fifo)
     env = _serve_env(isolated_lifecycle, marker, "dying-parent")
+    env["DEX_TEST_PAIR_EXIT_FIFO"] = str(exit_fifo)
+    reader = os.open(exit_fifo, os.O_RDONLY | os.O_NONBLOCK)
     grandparent = subprocess.Popen(
         [
             sys.executable,
             "-c",
             (
-                "import os, subprocess, sys, time\n"
-                "from pathlib import Path\n"
-                "marker = Path(sys.argv[1])\n"
-                "cmd = sys.argv[2:]\n"
-                "subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)\n"
-                "deadline = time.time() + 5\n"
-                "while time.time() < deadline and not marker.exists():\n"
-                "    time.sleep(0.05)\n"
-                "time.sleep(0.2)\n"
+                "import os, subprocess, sys\n"
+                "subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)\n"
+                "sys.stdin.buffer.read(1)\n"
                 "os._exit(0)\n"
             ),
-            str(marker),
             sys.executable,
             str(MODULE),
             "serve",
@@ -160,13 +169,51 @@ def test_parent_death_reaps_the_process_pair(isolated_lifecycle: Path) -> None:
             "--session-id",
             "dying-parent",
         ],
+        stdin=subprocess.PIPE,
         env=env,
     )
-    parent_pid, child_pid = _read_pair(marker)
-    grandparent.wait(timeout=5)
-    assert _wait_until(lambda: not _alive(parent_pid) and not _alive(child_pid), timeout=8)
-    assert not _alive(parent_pid)
-    assert not _alive(child_pid)
+    try:
+        parent_pid, child_pid = _read_pair(marker)
+        assert parent_pid != child_pid
+        assert not _pair_has_exited(reader), "the process pair exited before parent death"
+        assert grandparent.stdin is not None
+        grandparent.stdin.write(b"1")
+        grandparent.stdin.close()
+        assert grandparent.wait(timeout=5) == 0
+        assert _wait_until(lambda: _pair_has_exited(reader), timeout=8)
+    finally:
+        os.close(reader)
+        if grandparent.stdin is not None:
+            grandparent.stdin.close()
+        _stop_wrapper(grandparent)
+
+
+def test_pair_exit_event_requires_both_processes_to_exit(isolated_lifecycle: Path) -> None:
+    marker = isolated_lifecycle / "event-control.pair"
+    exit_fifo = isolated_lifecycle / "event-control-exit"
+    os.mkfifo(exit_fifo)
+    env = {**os.environ, "DEX_TEST_PAIR_EXIT_FIFO": str(exit_fifo)}
+    reader = os.open(exit_fifo, os.O_RDONLY | os.O_NONBLOCK)
+    process = subprocess.Popen(
+        [sys.executable, str(PAIR_FIXTURE), str(marker)],
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        parent_pid, child_pid = _read_pair(marker)
+        assert process.pid == parent_pid
+        os.kill(parent_pid, signal.SIGKILL)
+        process.wait(timeout=5)
+        assert not _pair_has_exited(reader), "the surviving child still owns the writer"
+        os.kill(child_pid, signal.SIGKILL)
+        assert _wait_until(lambda: _pair_has_exited(reader), timeout=8)
+    finally:
+        os.close(reader)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=5)
 
 
 def test_session_end_reaps_only_that_session_pair(isolated_lifecycle: Path) -> None:
