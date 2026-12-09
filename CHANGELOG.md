@@ -19,6 +19,15 @@ Mail search could appear empty when its local index was missing or unusable.
 * **Mail context is honest.** When enabled, Doctor and your plans and reviews refuse missing, stale or unusable search indexes instead of treating them as no matching mail. The focused check does not run a whole-system scan.
 * **Turning Mail off preserves your data.** Ask Dex to disable the local feature and stop the registered watcher; your index and messages stay on your Mac.
 
+### Dex knows which version you actually installed
+
+After a successful update, Dex could still tell you that you were several releases behind if your customised package.json held the old version.
+
+**What this fixes for you:**
+
+* **Update notices use the release you actually installed.** You won't be prompted to repeat an update just because that local file is out of date.
+* **Your additions to package.json stay, and Dex's own settings move forward.** Doctor also tells you if the version in that file disagrees with the installed release.
+
 ### Doctor finds the old GitHub sync hook
 
 An outdated start-up hook could survive updates, show a confusing GitHub sync failure every session, and cause JSON errors in newer Claude Code on Mac.
