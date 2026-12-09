@@ -612,29 +612,29 @@ def _compose_json_settings(template: bytes, vault_root: Path, relative: str) -> 
     return (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def _compose_package_json(release_blob: bytes, vault_root: Path) -> bytes:
+def _compose_package_json(release_blob: bytes, vault_root: Path, *, preserve_invalid: bool = False) -> bytes:
     """Keep user additions but let the release own every key it defines."""
     live = vault_root / "package.json"
     if not live.is_file() or live.is_symlink():
         return release_blob
     try:
         existing = json.loads(live.read_text(encoding="utf-8"))
-        release = json.loads(release_blob)
-    except (UnicodeError, json.JSONDecodeError) as error:
-        raise CompositionError("package.json is not JSON") from error
-    if not isinstance(existing, dict) or not isinstance(release, dict):
-        raise CompositionError("package.json is not an object")
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        if preserve_invalid:
+            raise CompositionError("package.json is not JSON") from error
+        return release_blob
+    if not isinstance(existing, dict):
+        if preserve_invalid:
+            raise CompositionError("package.json is not an object")
+        return release_blob
+    release = json.loads(release_blob)
     extra = False
     for key, value in existing.items():
         if key not in release:
             release[key] = value
             extra = True
         elif isinstance(value, dict) and isinstance(release[key], dict):
-            nested = {
-                name: extra_value
-                for name, extra_value in value.items()
-                if name not in release[key]
-            }
+            nested = {name: extra_value for name, extra_value in value.items() if name not in release[key]}
             if nested:
                 release[key].update(nested)
                 extra = True
@@ -1046,7 +1046,10 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
         composer = COMPOSERS.get(entry.path)
         if composer is not None:
             try:
-                content = composer(content, root)
+                if composer is _compose_package_json:
+                    content = _compose_package_json(content, root, preserve_invalid=True)
+                else:
+                    content = composer(content, root)
             except CompositionError as error:
                 kept.append(entry.path)
                 kept_reasons.append((entry.path, str(error)))

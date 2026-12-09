@@ -81,6 +81,64 @@ def _installed_vault(path: Path, version: str = "1.61.0") -> Path:
     return path
 
 
+def test_installed_version_prefers_release_marker(tmp_path, monkeypatch):
+    from core.utils import dex_logger
+    from core.utils.installed_version import installed_dex_version
+
+    vault = _installed_vault(tmp_path / "vault", "1.62.0")
+    brain = vault / ".dex/brain.git"
+    brain.parent.mkdir()
+    _git(vault, "clone", "--bare", str(vault), str(brain))
+    commit = _git(vault, "rev-parse", "HEAD")
+    _write(vault / "System/.dex/topology.json", _canonical({"installedRelease": commit}))
+    _write(vault / "package.json", _canonical({"version": "1.61.0"}))
+
+    assert installed_dex_version(vault) == "1.62.0"
+    monkeypatch.setenv("VAULT_PATH", str(vault))
+    assert dex_logger._installed_dex_version() == "1.62.0"
+    verifier = _verifier(vault, tmp_path / "remote", tmp_path / "state")
+    assert verifier._current_version() == "1.62.0"
+    _write(vault / PROFILE_PATH, legacy_profile_bytes("1.61.0"))
+    with pytest.raises(EvidenceError):
+        verifier._current_version()
+
+
+def test_installed_version_falls_back_if_marker_commit_is_unreadable(tmp_path):
+    from core.utils.installed_version import installed_dex_version
+
+    vault = _installed_vault(tmp_path / "vault")
+    brain = vault / ".dex/brain.git"
+    brain.parent.mkdir()
+    _git(vault, "clone", "--bare", str(vault), str(brain))
+    marker = vault / "System/.dex/topology.json"
+    _write(marker, _canonical({"installedRelease": "0" * 40}))
+    assert installed_dex_version(vault) == "1.61.0"
+
+    _git(vault, "rm", "package.json")
+    _git(vault, "commit", "-m", "commit without package")
+    commit = _git(vault, "rev-parse", "HEAD")
+    _git(brain, "fetch", str(vault), "HEAD:refs/dex/installed")
+    _write(marker, _canonical({"installedRelease": commit}))
+    _write(vault / "package.json", b'{"version":"1.61.0"}')
+    assert installed_dex_version(vault) == "1.61.0"
+
+
+@pytest.mark.parametrize("marker", [None, b"[", b"[]", b'{"installedRelease":"HEAD"}',
+                                    b'{"installedRelease":"' + b"0" * 40 + b'"}'])
+def test_installed_version_falls_back_to_live_package(tmp_path, marker):
+    from core.utils.installed_version import installed_dex_version
+
+    if marker is not None:
+        _write(tmp_path / "System/.dex/topology.json", marker)
+    _write(tmp_path / "package.json", b'{"version":"1.61.0"}')
+    assert installed_dex_version(tmp_path) == "1.61.0"
+    for invalid in (b"[", b"[]", b'{"version":42}', b'{"version":"1.0.0","version":"2.0.0"}'):
+        _write(tmp_path / "package.json", invalid)
+        assert installed_dex_version(tmp_path) is None
+    (tmp_path / "package.json").unlink()
+    assert installed_dex_version(tmp_path) is None
+
+
 def _release(
     repo: Path,
     version: str,

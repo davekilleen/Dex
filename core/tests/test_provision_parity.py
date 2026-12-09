@@ -26,6 +26,8 @@ from core.tests.test_adoption_transaction import _document
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATH = REPO_ROOT / "packages/dex-contracts/dist/portable-vault.contract.json"
 
+pytestmark = pytest.mark.serial_sensitive
+
 
 def _prepare_provision_vault(
     tmp_path: Path,

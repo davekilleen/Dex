@@ -79,7 +79,7 @@ def _refresh_manifest(release: Path) -> None:
 
 def _commit_release(release: Path, version: str) -> tuple[str, str, str, str]:
     package = release / "package.json"
-    package.write_text(json.dumps({"name": "dex-test", "version": version}) + "\n")
+    package.write_text(json.dumps({"name": "dex-test", "version": version}, indent=2) + "\n")
     _git(release, "add", "-A")
     tracked = {path for path in _git(release, "ls-files").splitlines() if path}
     manifest_relative = "System/.installed-files.manifest"
@@ -304,9 +304,14 @@ def test_apply_update_replaces_brain_prunes_unchanged_and_preserves_user_owned_p
     vault = split_release_fixture["vault"]
     release = _verified(split_release_fixture)
 
+    _write(vault, "package.json", b'{"version":"1.0.0","scripts":{"mine":"custom"}}\n')
+
     result = apply_update.apply_verified_release(vault, release)
 
     assert result["committed"] is True
+    assert json.loads((vault / "package.json").read_text()) == {
+        "name": "dex-test", "version": release.version, "scripts": {"mine": "custom"}
+    }
     assert (vault / "README.md").read_bytes() == b"new brain\n"
     assert (vault / "core/new.py").read_bytes() == b"NEW = True\n"
     assert not (vault / "core/obsolete.py").exists()
@@ -1513,6 +1518,42 @@ _TEMPLATE_DEFAULT_PROFILE = (
 
 def _write_profile(vault: Path, content: str) -> None:
     _write(vault, "System/user-profile.yaml", content.encode("utf-8"))
+
+
+def test_package_composer_preserves_user_additions_and_release_wins(tmp_path):
+    release = {"name": "dex", "version": "2.0.0",
+               "scripts": {"check": "new"}, "dependencies": {"dex": "2"}}
+    live = {"version": "1.0.0", "name": "custom", "private": True,
+            "scripts": {"check": "old", "mine": "custom"},
+            "dependencies": {"dex": "1", "extra": "3"}}
+    _write(tmp_path, "package.json", json.dumps(live).encode())
+    composer = apply_update.COMPOSERS["package.json"]
+    expected = {**release, "private": True,
+                "scripts": {"check": "new", "mine": "custom"},
+                "dependencies": {"dex": "2", "extra": "3"}}
+    result = composer(json.dumps(release).encode(), tmp_path)
+    assert json.loads(result) == expected
+    assert result == (json.dumps(json.loads(result), indent=2) + "\n").encode()
+
+
+@pytest.mark.parametrize("live", [None, b"[]", b"{malformed", b"null"])
+def test_package_composer_returns_release_for_missing_or_invalid_live_file(tmp_path, live):
+    release = b'{"version":"2.0.0"}\n'
+    if live is not None:
+        _write(tmp_path, "package.json", live)
+    assert apply_update.COMPOSERS["package.json"](release, tmp_path) == release
+
+
+def test_update_plan_keeps_invalid_local_package_metadata(split_release_fixture) -> None:
+    vault = split_release_fixture["vault"]
+    release = _verified(split_release_fixture)
+    _write(vault, "package.json", b"{malformed")
+
+    result = apply_update.apply_verified_release(vault, release)
+
+    assert result["committed"] is True
+    assert result["kept_reasons"]["package.json"] == "package.json is not JSON"
+    assert (vault / "package.json").read_bytes() == b"{malformed"
 
 
 def test_compose_claude_rewrites_user_profile_on_the_shipped_template(

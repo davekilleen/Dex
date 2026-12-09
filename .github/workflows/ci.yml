@@ -307,11 +307,9 @@ jobs:
 
   # The Python suite, dealt across three runners by recorded test durations
   # (.ci/test-durations.json, regenerated from CI's own junit output when balance
-  # drifts). Within each runner, pytest-xdist spreads tests across cores and
-  # --dist loadgroup keeps the xdist_group("serial_sensitive") tests on one worker
-  # (they share release-build git state; grouping serializes them against EACH
-  # OTHER only — load-sensitive tests carry generous margins in their own
-  # assertions). Cross-runner isolation is inherent: separate checkouts.
+  # drifts). Each runner runs its serial-sensitive selection before starting
+  # the parallel workers, so release builds and short subprocess deadlines
+  # do not compete with other tests on that runner.
   # Coverage thresholds are NOT enforced per shard — a shard only sees a third of
   # the suite, so per-shard totals are meaningless; test-results combines the
   # shards and enforces every coverage gate on the whole.
@@ -353,12 +351,26 @@ jobs:
       - name: Test shard ${{ matrix.shard }} of 3
         run: |
           echo "Runner cores: $(sysctl -n hw.ncpu)"
-          pytest core/tests/ core/mcp/tests/ core/migrations/tests/ -v -m "not fuzz" \
-            --splits 3 --group ${{ matrix.shard }} --durations-path .ci/test-durations.json \
-            --splitting-algorithm least_duration \
-            -n auto --dist loadgroup \
-            --junitxml=.logs/pytest-report-shard-${{ matrix.shard }}.xml \
-            --cov=core
+          mkdir -p .logs
+          timing_file="$PWD/.logs/dex-process-timing-shard-${{ matrix.shard }}.jsonl"
+          : > "$timing_file"
+          common=(core/tests/ core/mcp/tests/ core/migrations/tests/ -v --cov=core --cov-report=
+            --splits 3 --group ${{ matrix.shard }} --durations-path .ci/test-durations.json
+            --splitting-algorithm least_duration)
+          export DEX_CI_PROCESS_TIMING="$timing_file"
+          export PYTHONPATH="$PWD/core/tests/ci-process-timing${PYTHONPATH:+:$PYTHONPATH}"
+          serial_result=0
+          DEX_CI_PROCESS_PHASE=serial pytest "${common[@]}" -m "not fuzz and serial_sensitive" \
+            --junitxml=.logs/pytest-report-serial.xml || serial_result=$?
+          parallel_result=0
+          DEX_CI_PROCESS_PHASE=parallel pytest "${common[@]}" -m "not fuzz and not serial_sensitive" \
+            -n auto --dist loadgroup --cov-append \
+            --junitxml=.logs/pytest-report-parallel.xml || parallel_result=$?
+          unset DEX_CI_PROCESS_TIMING
+          python core/tests/ci-process-timing/report.py "$timing_file"
+          python scripts/merge-junit.py .logs/pytest-report-serial.xml .logs/pytest-report-parallel.xml \
+            --output .logs/pytest-report-shard-${{ matrix.shard }}.xml
+          [ "$serial_result" -eq 0 ] && [ "$parallel_result" -eq 0 ]
       # Backstop for the conftest sessionfinish check: that check fires on the xdist
       # controller today (verified empirically), but it rides on unpinned pytest/xdist
       # hook internals. This shell gate cannot be version-drifted away.
@@ -376,6 +388,7 @@ jobs:
           path: |
             coverage-shard-${{ matrix.shard }}.data
             .logs/pytest-report-shard-${{ matrix.shard }}.xml
+            .logs/dex-process-timing-shard-${{ matrix.shard }}.jsonl
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1

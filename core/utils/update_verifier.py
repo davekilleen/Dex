@@ -28,6 +28,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from core.transaction.fsync import fsync_directory
+from core.utils.installed_version import installed_dex_version
 
 CANONICAL_REMOTE_URL = "https://github.com/davekilleen/Dex.git"
 CANONICAL_RELEASE_PAGE = "https://github.com/davekilleen/Dex/releases/tag/v{version}"
@@ -774,16 +775,9 @@ class UpdateVerifier:
         return raw
 
     def _current_version(self) -> str:
-        try:
-            package_raw = self._bounded_regular_file(
-                self.vault_root / "package.json",
-                max_bytes=MAX_PACKAGE_BYTES,
-                description="installed package.json",
-            )
-            package = json.loads(package_raw.decode("utf-8"), object_pairs_hook=_json_pairs)
-        except (UnicodeError, json.JSONDecodeError, EvidenceError) as error:
-            raise EvidenceError("installed package version is unreadable") from error
-        version = package.get("version") if isinstance(package, dict) else None
+        version = installed_dex_version(self.vault_root)
+        if version is None:
+            raise EvidenceError("installed package version is unreadable")
         installed_version = SemVer.parse(version)
         profile_path = self.vault_root / PROFILE_PATH
         try:
