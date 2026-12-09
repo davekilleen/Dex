@@ -2883,12 +2883,17 @@ def _real_v18116_lifecycle_service(tmp_path: Path, *, patch_keep_policy: bool = 
 
 
 @pytest.mark.parametrize("customise", [False, True])
+@pytest.mark.parametrize("native", [False, True], ids=["missing-converter", "native-transport"])
 def test_real_historic_split_preview_stays_valid_after_backup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, customise: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, customise: bool, native: bool
 ) -> None:
     if bridge._trusted_executable("node") is None:
         pytest.skip("trusted system Node.js is required for the foundation topology migrator")
-    pin = next(pin for pin in bridge.MANIFESTLESS_SEMANTIC_RELEASES if pin.tag == "v1.51.0")
+    pin = (
+        bridge.NATIVE_MIGRATOR_TRANSPORT_RELEASES[0]
+        if native
+        else next(pin for pin in bridge.MANIFESTLESS_SEMANTIC_RELEASES if pin.tag == "v1.51.0")
+    )
     vault = _historic_checkout(tmp_path, pin)
     _git(vault, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
     _git(vault, "update-ref", "refs/remotes/origin/release", pin.commit)

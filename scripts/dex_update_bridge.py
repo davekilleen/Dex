@@ -3989,21 +3989,13 @@ class _FoundationLifecycleService:
         self._verify_compatibility_runtime()
         return preload
 
-    def _bind_migrator_inputs(self, vault_root: Path) -> None:
-        """Point the pinned migrator at Dex-owned and customised path lists."""
+    def _bind_migrator_inputs(self, vault_root: Path, pin: HistoricReleasePin) -> None:
+        """Point the pinned migrator at the proved release's path lists."""
 
-        authorization = _legacy_topology_authorization(vault_root)
-        if authorization is None or not isinstance(
-            authorization.release, HistoricReleasePin
-        ):
-            return
-        pin = authorization.release
         payload_dir = self._preload.parent
         release_paths = list(_historic_release_paths(vault_root, pin))
         customised = [
-            item.relative
-            for item in _classify_historic_files(vault_root, pin)
-            if item.status == "customised"
+            item.relative for item in _classify_historic_files(vault_root, pin) if item.status == "customised"
         ]
         release_file = payload_dir / "release-paths.json"
         custom_file = payload_dir / "customised-paths.json"
@@ -4022,23 +4014,20 @@ class _FoundationLifecycleService:
         original_state = self._engine.topology_state
         original_command = self._engine._migrator_command
         authorized_roots: dict[Path, LegacyTopologyAuthorization] = {}
-        transport_roots: set[Path] = set()
+        transport_roots: dict[Path, HistoricReleasePin] = {}
         previous_input_env = {
-            key: os.environ.get(key)
-            for key in ("DEX_RELEASE_PATHS_FILE", "DEX_CUSTOMISED_PATHS_FILE")
+            key: os.environ.get(key) for key in ("DEX_RELEASE_PATHS_FILE", "DEX_CUSTOMISED_PATHS_FILE")
         }
 
         def topology_state(vault_root: Path) -> str:
             state = original_state(vault_root)
             root = Path(vault_root).resolve()
             candidate = root / _TOPOLOGY_MIGRATOR_RELATIVE
-            if state == "combined" and _native_transport_release(root) is not None:
-                transport_roots.add(root)
-            if (
-                state == "invalid-combined"
-                and not candidate.exists()
-                and not candidate.is_symlink()
-            ):
+            if state == "combined":
+                native = _native_transport_release(root)
+                if native is not None:
+                    transport_roots[root] = native
+            if state == "invalid-combined" and not candidate.exists() and not candidate.is_symlink():
                 authorization = _legacy_topology_authorization(root)
                 if authorization is not None:
                     authorized_roots[root] = authorization
@@ -4061,7 +4050,6 @@ class _FoundationLifecycleService:
             root = Path(vault_root).resolve()
             candidate = root / _TOPOLOGY_MIGRATOR_RELATIVE
             authorization = authorized_roots.get(root)
-            self._bind_migrator_inputs(root)
             if authorization is not None:
                 if (
                     candidate.exists()
@@ -4070,6 +4058,8 @@ class _FoundationLifecycleService:
                     or _legacy_topology_authorization(root) != authorization
                 ):
                     raise BridgeError("pinned legacy topology identity changed after authorization")
+                if isinstance(authorization.release, HistoricReleasePin):
+                    self._bind_migrator_inputs(root, authorization.release)
                 self._verify_compatibility_runtime()
                 node = _trusted_executable("node")
                 if node is None:
@@ -4083,11 +4073,12 @@ class _FoundationLifecycleService:
                     mode,
                 ]
             command = original_command(vault_root, mode)
-            if root not in transport_roots:
+            native = transport_roots.get(root)
+            if native is None:
                 return command
             if (
                 mode not in {"--dry-run", "--auto", "--resume", "--restore"}
-                or _native_transport_release(root) is None
+                or _native_transport_release(root) != native
                 or len(command) != 3
                 or Path(command[1]).resolve() != candidate.resolve()
                 or command[2] != mode
@@ -4097,6 +4088,7 @@ class _FoundationLifecycleService:
             if trusted_node is None or Path(command[0]).resolve() != trusted_node:
                 raise BridgeError("pinned native migrator selected an untrusted Node.js")
             self._verify_compatibility_runtime()
+            self._bind_migrator_inputs(root, native)
             return [
                 command[0],
                 "--require",
