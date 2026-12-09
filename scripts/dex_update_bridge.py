@@ -2803,16 +2803,17 @@ _MIGRATOR_SKIPPED_TREES_PATCH = """  skippedPaths.push(...entries.embeddedReposi
 _MIGRATOR_REPORT_NEEDLE = (
     "    `- ${modified.length} shipped ${modified.length === 1 ? 'file has' : 'files have'} your own edits. Dex only listed them; it did not replace them.`,"
 )
-_MIGRATOR_REPORT_PATCH = """    modified.length === 0 && !report.mergeBase
+_MIGRATOR_REPORT_PATCH = """    modified.length === 0 && !report.mergeBase && loadPathListFromEnv('DEX_CUSTOMISED_PATHS_FILE') === null
       ? '- This copy does not share Dex Git history, so this report cannot count edited shipped files from Git. Customised Dex files are listed in the rescue preview, and any listed below came from that comparison.'
       : `- ${modified.length} shipped ${modified.length === 1 ? 'file has' : 'files have'} your own edits. Dex only listed them; it did not replace them.`,"""
-_MIGRATOR_MODIFIED_NEEDLE = """  if (mergeBaseResult.status !== 0) return { backupTag, mergeBase: null, paths: [] };
-  const mergeBase = mergeBaseResult.stdout.trim();"""
-_MIGRATOR_MODIFIED_PATCH = """  if (mergeBaseResult.status !== 0) {
-    const fromEnv = loadPathListFromEnv('DEX_CUSTOMISED_PATHS_FILE');
-    return { backupTag, mergeBase: null, paths: fromEnv || [] };
+_MIGRATOR_MODIFIED_NEEDLE = """  if (tags.length === 0) return { backupTag: null, mergeBase: null, paths: [] };"""
+_MIGRATOR_MODIFIED_PATCH = """  // The bridge compares the live files against the verified installed release.
+  // Take the same comparison before and after it creates the backup tag.
+  const fromEnv = loadPathListFromEnv('DEX_CUSTOMISED_PATHS_FILE');
+  if (fromEnv !== null) {
+    return { backupTag: tags[0] || null, mergeBase: null, paths: fromEnv };
   }
-  const mergeBase = mergeBaseResult.stdout.trim();"""
+  if (tags.length === 0) return { backupTag: null, mergeBase: null, paths: [] };"""
 _MIGRATOR_ANALYZE_CALLS = (
     (
         "...analyzeMigrationPlan(root),",

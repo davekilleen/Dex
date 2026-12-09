@@ -2882,6 +2882,36 @@ def _real_v18116_lifecycle_service(tmp_path: Path, *, patch_keep_policy: bool = 
         sys.modules.update(saved_modules)
 
 
+@pytest.mark.parametrize("customise", [False, True])
+def test_real_historic_split_preview_stays_valid_after_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, customise: bool
+) -> None:
+    if bridge._trusted_executable("node") is None:
+        pytest.skip("trusted system Node.js is required for the foundation topology migrator")
+    pin = next(pin for pin in bridge.MANIFESTLESS_SEMANTIC_RELEASES if pin.tag == "v1.51.0")
+    vault = _historic_checkout(tmp_path, pin)
+    _git(vault, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(vault, "update-ref", "refs/remotes/origin/release", pin.commit)
+    relative = "core/mcp/work_server.py"
+    work_server = vault / relative
+    if customise:
+        work_server.write_bytes(work_server.read_bytes() + b"\n# custom note\n")
+    with _real_v18116_lifecycle_service(tmp_path) as service:
+        for key, value in bridge._bridge_environment().items():
+            monkeypatch.setenv(key, value)
+        first = service.build_and_preview_topology_migration(vault)
+        assert first["approval_token"]
+        assert _git(vault, "tag", "--list", "backup-before-*") == ""
+        assert bridge._backup_vault_before_write(vault, lambda _line: None)
+        second = service.build_and_preview_topology_migration(vault)
+        assert first == second
+        another = vault / ".scripts" / "auto-link-people.cjs"
+        another.write_bytes(another.read_bytes() + b"\n// custom note\n")
+        with pytest.raises(RuntimeError, match="the dry-run report changed since approval"):
+            service.execute_approved_topology_migration(vault, first["preview"], first["approval_token"])
+        assert not (vault / ".dex/brain.git").exists()
+
+
 def test_leftover_p2_undo_then_real_v18116_split_preview(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
