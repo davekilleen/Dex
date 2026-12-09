@@ -26,6 +26,7 @@ except ModuleNotFoundError:  # Script entrypoints execute with core/ on sys.path
 
 DEFAULT_LIFECYCLE_CATALOG = Path("core/lifecycle/catalog/official-capabilities.json")
 DEFAULT_PORTABLE_CONTRACT = Path("packages/dex-contracts/dist/portable-vault.contract.json")
+TRACKED_SOURCE_TIMEOUT_SECONDS = 8
 HEX_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 HEX_COMMIT = re.compile(r"^[0-9a-f]{40}$")
 RELEASE_VERSION = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
@@ -335,9 +336,9 @@ def _require_tracked(release_root: Path, relative: str, *, context: str) -> None
 def _tracked_ls_files(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
     """Retry a tracked-file lookup once after a Git timeout."""
     try:
-        return git_result(root, *arguments, profile="read-only", timeout=3)
+        return git_result(root, *arguments, profile="read-only", timeout=TRACKED_SOURCE_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
-        return git_result(root, *arguments, profile="read-only", timeout=3)
+        return git_result(root, *arguments, profile="read-only", timeout=TRACKED_SOURCE_TIMEOUT_SECONDS)
 
 
 def _require_tracked_room_sources(root: Path, sources: Mapping[str, str]) -> None:
