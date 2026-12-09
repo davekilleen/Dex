@@ -511,8 +511,29 @@ def _compose_obsidian_app_json(template: bytes, vault_root: Path) -> bytes:
     return merge_obsidian_json(existing, template, filename="app.json")
 
 
+def _compose_package_json(release_blob: bytes, vault_root: Path) -> bytes:
+    """Keep user additions but let the release own every key it defines."""
+    live = vault_root / "package.json"
+    if not live.is_file() or live.is_symlink():
+        return release_blob
+    try:
+        existing = json.loads(live.read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return release_blob
+    if not isinstance(existing, dict):
+        return release_blob
+    release = json.loads(release_blob)
+    for key, value in existing.items():
+        if key not in release:
+            release[key] = value
+        elif isinstance(value, dict) and isinstance(release[key], dict):
+            release[key].update({name: extra for name, extra in value.items() if name not in release[key]})
+    return (json.dumps(release, indent=2) + "\n").encode("utf-8")
+
+
 COMPOSERS: dict[str, Callable[[bytes, Path], bytes]] = {
     "CLAUDE.md": _compose_claude,
+    "package.json": _compose_package_json,
     ".gitignore": _compose_gitignore,
     ".obsidian/app.json": _compose_obsidian_app_json,
 }

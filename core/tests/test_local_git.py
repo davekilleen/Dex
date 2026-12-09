@@ -185,6 +185,9 @@ def test_local_git_command_policy_disables_execution_surfaces(tmp_path, monkeypa
     _hooks_setting(joined)
     assert observed["kwargs"]["timeout"] == local_git.DEFAULT_TIMEOUT
     assert observed["kwargs"]["env"]["GIT_CONFIG_GLOBAL"] == os.devnull
+    local_git.git_output(tmp_path, "cat-file", "blob", "HEAD:package.json",
+                         profile="read-only", local_only=True)
+    assert observed["kwargs"]["env"]["GIT_ALLOW_PROTOCOL"] == ""
 
 
 def test_git_result_resolves_trusted_git_once_for_command_and_path(tmp_path, monkeypatch):

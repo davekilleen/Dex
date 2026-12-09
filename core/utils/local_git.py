@@ -489,6 +489,7 @@ def git_result(
     pass_fds: tuple[int, ...] = (),
     timeout: float = DEFAULT_TIMEOUT,
     max_output: int = DEFAULT_MAX_OUTPUT,
+    local_only: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run local Git with disabled hooks/helpers/prompts and bounded output."""
     if profile not in {"read-only", "mutation"}:
@@ -512,6 +513,10 @@ def git_result(
         "core.fsmonitor=false",
         *args,
     ]
+    env = git_env(git=git, index_path=index_path)
+    if local_only:
+        # Override even per-protocol configuration (including lazy fetches).
+        env["GIT_ALLOW_PROTOCOL"] = ""
     result = subprocess.run(
         command,
         cwd=root,
@@ -520,7 +525,7 @@ def git_result(
         stderr=subprocess.PIPE,
         check=False,
         timeout=timeout,
-        env=git_env(git=git, index_path=index_path),
+        env=env,
         pass_fds=pass_fds,
     )
     if len(result.stdout) > max_output or len(result.stderr) > max_output:
@@ -537,6 +542,7 @@ def git_output(
     pass_fds: tuple[int, ...] = (),
     timeout: float = DEFAULT_TIMEOUT,
     max_output: int = DEFAULT_MAX_OUTPUT,
+    local_only: bool = False,
 ) -> bytes:
     """Return bounded stdout or a redacted failure."""
     result = git_result(
@@ -548,6 +554,7 @@ def git_output(
         pass_fds=pass_fds,
         timeout=timeout,
         max_output=max_output,
+        local_only=local_only,
     )
     if result.returncode:
         raise RuntimeError("sanitized local Git operation failed")

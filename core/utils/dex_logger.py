@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from core.utils.file_lock import LOCK_EX, LOCK_SH, locked
+from core.utils.installed_version import installed_dex_version
 
 STALE_ERROR_DAYS = 30
 MAX_ERROR_ENTRIES = 50
@@ -67,11 +68,7 @@ def _get_health_path() -> Path:
 def _installed_dex_version() -> Optional[str]:
     """Read the installed version without ever disrupting error reporting."""
     try:
-        package_path = Path(_get_vault_path()) / "package.json"
-        if package_path.is_symlink() or not package_path.is_file():
-            return None
-        package = json.loads(package_path.read_text())
-        version = package.get("version") if isinstance(package, dict) else None
+        version = installed_dex_version(Path(_get_vault_path()))
         if not isinstance(version, str) or _SEMVER_RE.fullmatch(version) is None:
             return None
         return version

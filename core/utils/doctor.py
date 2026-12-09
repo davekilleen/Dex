@@ -50,6 +50,7 @@ from core.utils import (
     release_channel,
     text_io,
 )
+from core.utils.installed_version import installed_dex_version
 
 VERDICTS = frozenset({"OK", "OFF", "BROKEN", "UNKNOWN"})
 DOCTOR_GIT_CANDIDATES = (Path("/usr/bin/git"), Path("/bin/git"))
@@ -93,6 +94,19 @@ INSTALLER_STRIPPED_PACKAGE_SCRIPTS = {
         "core/integrations/connection-manager/connections-contract.test.cjs"
     ),
 }
+RETAINED_PACKAGE_METADATA_KEYS = frozenset(
+    {
+        "author",
+        "bugs",
+        "contributors",
+        "description",
+        "funding",
+        "homepage",
+        "keywords",
+        "license",
+        "repository",
+    }
+)
 
 
 def _validate_authority_item(item_id: object, item_version: object) -> None:
@@ -4544,6 +4558,13 @@ def _probe_brain_git(context: DoctorContext) -> ProbeResult:
             "BROKEN",
             "The Dex brain Git store failed its integrity check — stop updating and repair it",
         )
+    live_version = _package_json_version(context)
+    installed_version = installed_dex_version(context.vault_root)
+    if live_version and installed_version and live_version != installed_version.strip():
+        return ProbeResult(
+            "BROKEN",
+            f"package.json says {live_version}, but Dex has installed {installed_version}.",
+        )
     archive = context.vault_root / ".dex/pre-split-archive.git"
     archive_note = (
         " The pre-split restore archive is still present."
@@ -4661,11 +4682,11 @@ def _upstream_release_ref(context: DoctorContext, channel: str | None = None) ->
 def _installed_release_treeish(context: DoctorContext) -> str | None:
     """Resolve the git identity of the release this vault actually runs.
 
-    package.json carries the installed release version and releases are
-    tagged, so the matching tag names the exact installed tree — regardless
+    Releases are tagged with the installed version, so the matching tag
+    names the exact installed tree — regardless
     of how far ahead the fetched release tip has moved since.
     """
-    version = _package_json_version(context)
+    version = installed_dex_version(context.vault_root)
     if version is None:
         return None
     for tag in (f"v{version}", version):
@@ -4721,7 +4742,7 @@ def _install_is_ahead_of_published_release(
     drift. Compare versions first; if this install is ahead, Doctor should
     judge the working tree against HEAD, not the older published tip.
     """
-    current = _package_json_version(context)
+    current = installed_dex_version(context.vault_root)
     current_tuple = _semver_tuple(current) if current else None
     published = _published_release_version(context, release_ref)
     if current_tuple is None or published is None:
@@ -5123,7 +5144,7 @@ def _installer_normalized_package_metadata(
     baseline: str,
     brain: Path,
 ) -> bool:
-    """Recognize only npm/release-builder changes that cannot alter runtime deps."""
+    """Recognize installer normalization and retained non-runtime metadata."""
 
     if relative not in {"package.json", "package-lock.json"}:
         return False
@@ -5157,13 +5178,20 @@ def _installer_normalized_package_metadata(
             if current_scripts.get(name) != command:
                 return False
         extra_names = set(current_scripts) - set(baseline_scripts)
-        if not extra_names or any(
+        retained_keys = (current_value.keys() - baseline_value.keys()) & RETAINED_PACKAGE_METADATA_KEYS
+        if not (extra_names or retained_keys) or any(
             name not in INSTALLER_STRIPPED_PACKAGE_SCRIPTS
             or current_scripts[name] != INSTALLER_STRIPPED_PACKAGE_SCRIPTS[name]
             for name in extra_names
         ):
             return False
-        normalized = dict(current_value)
+        # The updater preserves additional descriptive metadata. Do not
+        # hide additions that can change script execution or dependencies.
+        normalized = {
+            key: value
+            for key, value in current_value.items()
+            if key not in retained_keys
+        }
         normalized["scripts"] = dict(baseline_scripts)
         return normalized == baseline_value
 

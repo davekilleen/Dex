@@ -1186,7 +1186,8 @@ def _write_split_topology(context, *, installed: str = "a" * 40) -> Path:
     _git(context.vault_root, "config", "user.name", "Doctor Test")
     _git(context.vault_root, "config", "user.email", "doctor@example.com")
     (context.vault_root / "README.md").write_text("brain\n")
-    _git(context.vault_root, "add", "README.md")
+    (context.vault_root / "package.json").write_text('{"version":"1.97.37"}\n')
+    _git(context.vault_root, "add", "README.md", "package.json")
     _git(context.vault_root, "commit", "--quiet", "-m", "brain")
     commit = _git(context.vault_root, "rev-parse", "HEAD").stdout.strip()
     subprocess.run(
@@ -1354,6 +1355,16 @@ def test_split_brain_install_probe_checks_ref_markers_origin_and_integrity(conte
     broken = doctor._probe_brain_git(context)
     assert broken.verdict == "BROKEN"
     assert "disagrees" in broken.detail
+
+
+def test_split_brain_probe_reports_stale_live_package_version(context):
+    _write_split_topology(context)
+    (context.vault_root / "package.json").write_text('{"version":"1.97.36"}\n')
+
+    result = doctor._probe_brain_git(context)
+
+    assert result.verdict == "BROKEN"
+    assert result.detail == "package.json says 1.97.36, but Dex has installed 1.97.37."
 
 
 def _smoke_entry(timestamp, *, broken=0, version="1.47.0"):
@@ -4212,6 +4223,55 @@ def test_post_split_core_drift_accepts_only_installer_normalized_package_metadat
     result = doctor._probe_core_drift(context)
     assert result.verdict == "UNKNOWN"
     assert "package.json" in result.detail
+
+
+def test_post_split_core_drift_accepts_retained_package_metadata(context) -> None:
+    from core.update import apply_update
+
+    brain = _write_split_topology(context)
+    package_path = context.vault_root / "package.json"
+    baseline_package = {
+        "name": "dex-pkm",
+        "version": "1.97.37",
+        "scripts": {"meeting-sync": "node sync.cjs"},
+        "dependencies": {"js-yaml": "^4.1.0"},
+    }
+    release_blob = (json.dumps(baseline_package, indent=2) + "\n").encode()
+    package_path.write_bytes(release_blob)
+    (context.vault_root / "System/.installed-files.manifest").write_text(
+        "package.json\n", encoding="utf-8"
+    )
+    _git(context.vault_root, "add", "package.json", "System/.installed-files.manifest")
+    _git(context.vault_root, "commit", "-m", "release package metadata")
+    installed = _git(context.vault_root, "rev-parse", "HEAD").stdout.strip()
+    subprocess.run(
+        [
+            "git",
+            f"--git-dir={brain}",
+            "fetch",
+            "--quiet",
+            str(context.vault_root),
+            f"+{installed}:refs/dex/installed",
+        ],
+        check=True,
+    )
+    package_path.write_text(
+        json.dumps({**baseline_package, "keywords": ["notes"], "license": "UNLICENSED"}),
+        encoding="utf-8",
+    )
+    package_path.write_bytes(
+        apply_update.COMPOSERS["package.json"](release_blob, context.vault_root)
+    )
+    assert json.loads(package_path.read_text()) == {
+        **baseline_package,
+        "keywords": ["notes"],
+        "license": "UNLICENSED",
+    }
+
+    result = doctor._probe_core_drift(context)
+
+    assert result.verdict == "OK"
+    assert "package.json" not in result.detail
 
 
 def test_post_split_core_drift_accepts_the_composed_vault_mode_gitignore(
