@@ -45,6 +45,9 @@ is the normal shape of a real notes folder.
 * **The preview no longer contradicts itself.** If Git cannot compare your copy
   against Dex history, it says so instead of claiming that zero shipped files
   have your edits while also listing the files you customised.
+* **If the backup changes the split report, Dex shows it again.** Review
+  the updated report and type APPLY before the split begins. An unchanged
+  report needs no second approval.
 * **A conversion that stopped halfway can continue or be undone.** Run the
   rescue again to resume, or run with `--rollback --dry-run` to list the
   leftover files. `--rollback` then requires APPLY before deleting the

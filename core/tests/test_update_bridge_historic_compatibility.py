@@ -2613,6 +2613,7 @@ def test_rewrite_pinned_migrator_keeps_shortcuts_and_excluded_trees() -> None:
     assert b".claude/worktrees" in patched
     assert b"DEX_CUSTOMISED_PATHS_FILE" in patched
     assert b"does not share Dex Git history" in patched
+    assert b"paths: fromEnv" in patched
 
 
 def test_split_preview_keeps_shortcuts_and_puts_user_extensions_on_the_user_side() -> None:
@@ -2914,6 +2915,32 @@ def test_real_historic_split_preview_stays_valid_after_backup(
         another.write_bytes(another.read_bytes() + b"\n// custom note\n")
         with pytest.raises(RuntimeError, match="the dry-run report changed since approval"):
             service.execute_approved_topology_migration(vault, first["preview"], first["approval_token"])
+        assert not (vault / ".dex/brain.git").exists()
+
+
+def test_native_transport_binds_its_report_inputs_without_an_inherited_path_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if bridge._trusted_executable("node") is None:
+        pytest.skip("trusted system Node.js is required for the foundation topology migrator")
+    pin = bridge.NATIVE_MIGRATOR_TRANSPORT_RELEASES[0]
+    vault = _historic_checkout(tmp_path, pin)
+    _git(vault, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(vault, "update-ref", "refs/remotes/origin/release", pin.commit)
+    assert (vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE).is_file()
+    assert bridge._legacy_topology_authorization(vault) is None
+    assert bridge._native_transport_release(vault) == pin
+    with _real_v18116_lifecycle_service(tmp_path) as service:
+        for key, value in bridge._bridge_environment().items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.delenv("DEX_CUSTOMISED_PATHS_FILE", raising=False)
+        first = service.build_and_preview_topology_migration(vault)
+        assert first["approval_token"]
+        assert _git(vault, "tag", "--list", "backup-before-*") == ""
+        assert bridge._backup_vault_before_write(vault, lambda _line: None)
+        assert _git(vault, "tag", "--list", "backup-before-*") != ""
+        second = service.build_and_preview_topology_migration(vault)
+        assert first == second
         assert not (vault / ".dex/brain.git").exists()
 
 

@@ -1001,6 +1001,37 @@ def test_foundation_service_uses_verified_migrator_for_exact_legacy_topology_onl
     assert engine._migrator_command is original_command
 
 
+def test_combined_copy_outside_the_native_transport_pins_keeps_the_standard_command(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, engine, vault, _foundation_migrator = _foundation_topology_adapter(tmp_path)
+    shipped = vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE
+    shipped.parent.mkdir(parents=True, exist_ok=True)
+    shipped.write_text("'use strict';\n", encoding="utf-8")
+    node = Path("/trusted/node")
+    monkeypatch.setattr(
+        bridge,
+        "_trusted_executable",
+        lambda name: node if name == "node" else None,
+    )
+    monkeypatch.setattr(bridge, "_legacy_topology_authorization", lambda _root: None)
+    monkeypatch.setattr(bridge, "_native_transport_release", lambda _root: None)
+    engine.topology_state = lambda _root: "combined"
+    engine._migrator_command = lambda vault_root, mode: [
+        str(node),
+        str((Path(vault_root) / bridge._TOPOLOGY_MIGRATOR_RELATIVE).resolve()),
+        mode,
+    ]
+
+    preview = service.build_and_preview_topology_migration(vault)
+
+    assert preview == {
+        "topology": "combined",
+        "command": [str(node), str(shipped.resolve()), "--dry-run"],
+    }
+
+
 def test_verified_legacy_migrator_gets_only_scoped_local_git_transport(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
