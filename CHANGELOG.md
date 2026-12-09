@@ -9,6 +9,24 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Dex knows which version you actually installed
+
+After a successful update, Dex could still tell you that you were several releases behind if your customised package.json held the old version.
+
+**What this fixes for you:**
+
+* **Update notices use the release you actually installed.** You won't be prompted to repeat an update just because that local file is out of date.
+* **Your additions to package.json stay, and Dex's own settings move forward.** Doctor also tells you if the version in that file disagrees with the installed release.
+
+### Doctor finds the old GitHub sync hook
+
+An outdated start-up hook could survive updates, show a confusing GitHub sync failure every session, and cause JSON errors in newer Claude Code on Mac.
+
+**What this fixes for you:**
+
+* **Doctor spots the retired hook in either settings file.** With your approval, it saves a dated backup and removes only that hook, leaving your own settings and hooks alone.
+* **Doctor warns about similar JSON output problems in your own start-up hooks.** It leaves those hooks untouched.
+
 ### Doctor reports real problems instead of old alarms
 
 Doctor could report unchecked servers after an update, keep undated errors around forever, and show confusing numbers when a background job failed.

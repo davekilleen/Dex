@@ -1186,7 +1186,8 @@ def _write_split_topology(context, *, installed: str = "a" * 40) -> Path:
     _git(context.vault_root, "config", "user.name", "Doctor Test")
     _git(context.vault_root, "config", "user.email", "doctor@example.com")
     (context.vault_root / "README.md").write_text("brain\n")
-    _git(context.vault_root, "add", "README.md")
+    (context.vault_root / "package.json").write_text('{"version":"1.97.37"}\n')
+    _git(context.vault_root, "add", "README.md", "package.json")
     _git(context.vault_root, "commit", "--quiet", "-m", "brain")
     commit = _git(context.vault_root, "rev-parse", "HEAD").stdout.strip()
     subprocess.run(
@@ -1354,6 +1355,16 @@ def test_split_brain_install_probe_checks_ref_markers_origin_and_integrity(conte
     broken = doctor._probe_brain_git(context)
     assert broken.verdict == "BROKEN"
     assert "disagrees" in broken.detail
+
+
+def test_split_brain_probe_reports_stale_live_package_version(context):
+    _write_split_topology(context)
+    (context.vault_root / "package.json").write_text('{"version":"1.97.36"}\n')
+
+    result = doctor._probe_brain_git(context)
+
+    assert result.verdict == "BROKEN"
+    assert result.detail == "package.json says 1.97.36, but Dex has installed 1.97.37."
 
 
 def _smoke_entry(timestamp, *, broken=0, version="1.47.0"):
@@ -2501,6 +2512,95 @@ def test_hooks_wired_detects_missing_bare_executable(monkeypatch, context):
 
     assert result.verdict == "BROKEN"
     assert "node" in result.detail
+
+
+RETIRED_GIT_PULL = (
+    r"""git pull --quiet 2>/dev/null && echo '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"\n✅ Synced with GitHub (pulled latest changes)\n"}}' || echo '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"\n⚠️  Could not sync with GitHub (check your connection)\n"}}'"""
+)
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "settings.local.json"])
+def test_hooks_retired_git_pull_detection_and_heal(context, filename):
+    _write_valid_configs(context)
+    path = context.vault_root / ".claude" / filename
+    retired = {"type": "command", "command": RETIRED_GIT_PULL}
+    custom = {"type": "command", "command": "git pull --ff-only"}
+    other_event = [{"hooks": [retired]}]
+    settings = {
+        "permissions": {"allow": ["Read"]},
+        "hooks": {
+            "SessionStart": [
+                {"matcher": "startup", "hooks": [retired, custom]},
+                {"hooks": [{"type": "command", "command": RETIRED_GIT_PULL.replace("git pull", "git  pull").replace("Synced with GitHub", "Synced  with GitHub")}]},
+            ],
+            "SessionEnd": other_event,
+        },
+    }
+    raw = json.dumps(settings, ensure_ascii=False).encode("utf-8")
+    path.write_bytes(raw)
+    result = doctor._probe_hooks_wired(context)
+    assert result.verdict == "BROKEN"
+    assert f".claude/{filename}" in result.detail
+    assert "retired Dex start-up hook" in result.detail
+    assert result.heal.tier == 2 and not result.heal.applied
+    assert path.read_bytes() == raw
+
+    assert doctor.main(["--remove-retired-git-pull"], context=context) == 0
+    backups = list(path.parent.glob(f"{filename}.bak-*"))
+    assert len(backups) == 1 and backups[0].read_bytes() == raw
+    settings["hooks"]["SessionStart"] = [{"matcher": "startup", "hooks": [custom]}]
+    assert path.read_text() == json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
+    assert doctor._probe_hooks_wired(context).verdict == "OK"
+    assert doctor._heal_retired_git_pull(context) == []
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "settings.local.json"])
+def test_hooks_unsafe_echo_warns_without_heal(context, filename):
+    _write_valid_configs(context)
+    path = context.vault_root / ".claude" / filename
+    commands = [
+        r"""echo '{"additionalContext":"hello\nworld"}'""",
+        "git pull --quiet",
+    ]
+    path.write_text(json.dumps({"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": cmd} for cmd in commands]}
+    ]}}))
+    result = doctor._probe_hooks_wired(context)
+    assert result.verdict == "OK"
+    assert "WARNING" in result.detail and filename in result.detail and "zsh" in result.detail
+    assert result.heal is None
+    raw = path.read_bytes()
+    assert doctor._heal_retired_git_pull(context) == []
+    assert path.read_bytes() == raw
+    assert not list(path.parent.glob("*.bak-*"))
+
+
+@pytest.mark.parametrize("command", [
+    r"""printf '%s' '{"additionalContext":"hello\nworld"}'""",
+    r"""echo 'plain text\n'""",
+    r"""echo '{"additionalContext":"hello"}'""",
+    r"""jq -n '{"additionalContext":"hello\nworld"}'""",
+])
+def test_hooks_safe_json_output_not_warned(command):
+    assert not doctor._echo_json_newline(command)
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "settings.local.json"])
+def test_retired_hook_heal_refuses_unparseable_settings(monkeypatch, context, filename):
+    _write_valid_configs(context)
+    parent = context.vault_root / ".claude"
+    other = "settings.local.json" if filename == "settings.json" else "settings.json"
+    (parent / other).write_text(json.dumps({"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": RETIRED_GIT_PULL}]}
+    ]}}))
+    (parent / filename).write_text("{invalid\n")
+    before = {p.name: p.read_bytes() for p in parent.iterdir()}
+    _stub_probes(monkeypatch, exclude={"hooks.wired"})
+    result = _check(doctor.collect(context=context), "hooks.wired")
+    assert result["verdict"] == "UNKNOWN"
+    assert filename in result["detail"]
+    assert doctor.main(["--remove-retired-git-pull"], context=context) == 1
+    assert {p.name: p.read_bytes() for p in parent.iterdir()} == before
 
 
 def test_hooks_invalid_settings_becomes_unknown_in_the_runner(monkeypatch, context):
@@ -4123,6 +4223,55 @@ def test_post_split_core_drift_accepts_only_installer_normalized_package_metadat
     result = doctor._probe_core_drift(context)
     assert result.verdict == "UNKNOWN"
     assert "package.json" in result.detail
+
+
+def test_post_split_core_drift_accepts_retained_package_metadata(context) -> None:
+    from core.update import apply_update
+
+    brain = _write_split_topology(context)
+    package_path = context.vault_root / "package.json"
+    baseline_package = {
+        "name": "dex-pkm",
+        "version": "1.97.37",
+        "scripts": {"meeting-sync": "node sync.cjs"},
+        "dependencies": {"js-yaml": "^4.1.0"},
+    }
+    release_blob = (json.dumps(baseline_package, indent=2) + "\n").encode()
+    package_path.write_bytes(release_blob)
+    (context.vault_root / "System/.installed-files.manifest").write_text(
+        "package.json\n", encoding="utf-8"
+    )
+    _git(context.vault_root, "add", "package.json", "System/.installed-files.manifest")
+    _git(context.vault_root, "commit", "-m", "release package metadata")
+    installed = _git(context.vault_root, "rev-parse", "HEAD").stdout.strip()
+    subprocess.run(
+        [
+            "git",
+            f"--git-dir={brain}",
+            "fetch",
+            "--quiet",
+            str(context.vault_root),
+            f"+{installed}:refs/dex/installed",
+        ],
+        check=True,
+    )
+    package_path.write_text(
+        json.dumps({**baseline_package, "keywords": ["notes"], "license": "UNLICENSED"}),
+        encoding="utf-8",
+    )
+    package_path.write_bytes(
+        apply_update.COMPOSERS["package.json"](release_blob, context.vault_root)
+    )
+    assert json.loads(package_path.read_text()) == {
+        **baseline_package,
+        "keywords": ["notes"],
+        "license": "UNLICENSED",
+    }
+
+    result = doctor._probe_core_drift(context)
+
+    assert result.verdict == "OK"
+    assert "package.json" not in result.detail
 
 
 def test_post_split_core_drift_accepts_the_composed_vault_mode_gitignore(
