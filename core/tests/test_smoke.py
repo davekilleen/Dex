@@ -1363,6 +1363,7 @@ def test_all_journeys_share_one_runner_generation(monkeypatch, tmp_path: Path) -
     assert [journey["verdict"] for journey in run.report["journeys"]] == ["OK", "OK"]
 
 
+@pytest.mark.serial_sensitive
 @pytest.mark.xdist_group("serial_sensitive")
 def test_hanging_journey_is_killed_and_returns_exit_two(monkeypatch, tmp_path: Path) -> None:
     vault = _write_valid_vault(tmp_path)
@@ -1397,6 +1398,7 @@ def test_hanging_journey_is_killed_and_returns_exit_two(monkeypatch, tmp_path: P
     assert "timed out" in run.report["journeys"][0]["detail"]
 
 
+@pytest.mark.serial_sensitive
 @pytest.mark.xdist_group("serial_sensitive")
 def test_hanging_journey_timeout_survives_killpg_permission_error(
     monkeypatch, tmp_path: Path
@@ -1426,6 +1428,7 @@ def test_hanging_journey_timeout_survives_killpg_permission_error(
     assert "Operation not permitted" not in result["detail"]
 
 
+@pytest.mark.serial_sensitive
 def test_timed_out_journey_kills_delayed_descendants(monkeypatch, tmp_path: Path) -> None:
     sentinel = tmp_path / "timed-out-descendant-survived"
     spawned = tmp_path / "descendant-was-spawned"
@@ -1480,6 +1483,7 @@ def test_timed_out_journey_kills_delayed_descendants(monkeypatch, tmp_path: Path
     assert not sentinel.exists()
 
 
+@pytest.mark.serial_sensitive
 @pytest.mark.xdist_group("serial_sensitive")
 def test_hanging_preparation_is_killed_within_the_journey_budget(monkeypatch, tmp_path: Path) -> None:
     vault = _write_valid_vault(tmp_path)

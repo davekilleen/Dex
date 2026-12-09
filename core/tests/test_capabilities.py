@@ -140,10 +140,12 @@ def test_capability_cli_starts_from_its_shipped_script_entrypoint() -> None:
     }
 
 
-def test_capability_cli_preflight_checks_each_shipped_skill_once(
+@pytest.mark.parametrize("untracked_skill", [False, True])
+def test_capability_cli_preflight_checks_shipped_skills_together(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    untracked_skill: bool,
 ) -> None:
     from core import lens_catalog_sources
 
@@ -152,12 +154,20 @@ def test_capability_cli_preflight_checks_each_shipped_skill_once(
     monkeypatch.setattr(capabilities, "REPO_ROOT", vault)
     subprocess.run(["git", "init", "-q", str(vault)], check=True)
     subprocess.run(["git", "-C", str(vault), "add", ".claude"], check=True)
+    expected_sources = {
+        f".claude/skills/_available/capabilities/{room}/skills/{skill}/SKILL.md"
+        for room, skills in ROOM_SKILLS.items()
+        for skill in skills
+    }
+    missing = min(expected_sources)
+    if untracked_skill:
+        subprocess.run(["git", "-C", str(vault), "rm", "--cached", "--", missing], check=True)
     git_result = lens_catalog_sources.git_result
     tracked_checks = []
 
     def count_git(root, *args, **kwargs):
-        if args[0] == "ls-files":
-            tracked_checks.append(args[-1])
+        if "ls-files" in args:
+            tracked_checks.append(args)
         return git_result(root, *args, **kwargs)
 
     monkeypatch.setattr(lens_catalog_sources, "git_result", count_git)
@@ -176,6 +186,14 @@ def test_capability_cli_preflight_checks_each_shipped_skill_once(
             json.dumps(mutation_targets),
         ],
     )
+    if untracked_skill:
+        with pytest.raises(capabilities.CapabilityError, match="not tracked") as error:
+            capabilities._main()
+        assert missing in str(error.value)
+        assert len(tracked_checks) == 1
+        assert not (vault / "System/user-profile.yaml").exists()
+        return
+
     assert capabilities._main() == 0
     report = json.loads(capsys.readouterr().out)
     assert report["preflight"] == "passed"
@@ -188,11 +206,9 @@ def test_capability_cli_preflight_checks_each_shipped_skill_once(
         ]
         for room, skills in ROOM_SKILLS.items()
     }
-    assert sorted(tracked_checks) == sorted(
-        f".claude/skills/_available/capabilities/{room}/skills/{skill}/SKILL.md"
-        for room, skills in ROOM_SKILLS.items()
-        for skill in skills
-    )
+    assert len(tracked_checks) == 1
+    args = tracked_checks[0]
+    assert set(args[args.index("--") + 1 :]) == expected_sources
     assert not (vault / "System/user-profile.yaml").exists()
 
 

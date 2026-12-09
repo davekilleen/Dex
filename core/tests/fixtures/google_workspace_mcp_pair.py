@@ -23,6 +23,11 @@ def main() -> int:
     if len(sys.argv) < 2:
         return 2
     marker = Path(sys.argv[1])
+    exit_fifo = os.environ.get("DEX_TEST_PAIR_EXIT_FIFO")
+    if exit_fifo:
+        # Both processes inherit this writer and hold it for their lifetime.
+        # EOF on the test's reader is an OS event proving both have exited.
+        os.open(exit_fifo, os.O_WRONLY)
     signal.signal(signal.SIGTERM, _ignore_stop)
     child_pid = os.fork()
     if child_pid == 0:
