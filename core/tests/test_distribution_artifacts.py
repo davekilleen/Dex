@@ -28,10 +28,12 @@ import pytest
 import yaml
 
 # These tests build release trees from the shared repository checkout; two of them
-# running at once corrupt each other's git state. Under pytest-xdist the group name
-# pins the whole module to a single worker (serial among themselves, parallel to
-# everything else). Harmless no-op without xdist.
-pytestmark = pytest.mark.xdist_group("serial_sensitive")
+# running at once corrupt each other's git state. The hosted suite runs this
+# module before parallel workers start. Other xdist runs keep it on one worker.
+pytestmark = [
+    pytest.mark.serial_sensitive,
+    pytest.mark.xdist_group("serial_sensitive"),
+]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

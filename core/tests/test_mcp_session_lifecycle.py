@@ -21,6 +21,7 @@ SETTINGS = REPO_ROOT / ".claude/settings.json"
 
 pytestmark = [
     pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX"),
+    pytest.mark.serial_sensitive,
     # These tests scan and reap real connector pairs. CI's --dist loadgroup
     # otherwise runs them on different workers, so one SessionEnd sweep can
     # take down another test's pair.
