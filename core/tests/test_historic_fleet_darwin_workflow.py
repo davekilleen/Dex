@@ -33,7 +33,6 @@ def test_formal_workflow_is_manual_read_only_and_pinned() -> None:
     assert workflow["permissions"] == {"contents": "read"}
 
     for job in workflow["jobs"].values():
-        assert job["runs-on"] == "macos-14"
         assert 1 <= job["timeout-minutes"] <= 360
         for step in job["steps"]:
             if "uses" in step:
@@ -42,6 +41,7 @@ def test_formal_workflow_is_manual_read_only_and_pinned() -> None:
                 assert step["with"]["persist-credentials"] is False
 
     formal = workflow["jobs"]["historic-fleet-darwin"]
+    assert formal["runs-on"] == "macos-14"
     assert formal["name"] == "historic-fleet-darwin"
     assert formal["if"] == "github.event_name == 'workflow_dispatch'"
     assert any(
@@ -79,6 +79,7 @@ def test_twelve_start_pr_canary_is_release_shaped_and_cannot_publish() -> None:
     workflow = _workflow()
     triggers = workflow.get("on", workflow.get(True))
     canary = workflow["jobs"]["historic-fleet-darwin-pr-canary"]
+    assert canary["runs-on"] == "macos-15"
     assert canary["if"] == "github.event_name == 'pull_request'"
     assert any(
         step.get("name") == "Run twelve release-shaped macOS journeys"

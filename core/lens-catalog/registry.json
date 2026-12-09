@@ -4940,8 +4940,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/dex-update/SKILL.md",
-        "sha256": "feaa106cc58f9a94363e6c3e07c29637419792c16c48b66999374047b36a13cd",
-        "byte_size": 25549
+        "sha256": "c64db5de4cbc511c6ba7d2c93731c73e640871d27f5cd1aa224592d42ff82525",
+        "byte_size": 25645
       },
       "value": "Preview and safely adopt a Dex update through the receipt-backed lifecycle (look \u2192 back up \u2192 apply \u2192 verify \u2192 rewindable).",
       "jobs_served": [

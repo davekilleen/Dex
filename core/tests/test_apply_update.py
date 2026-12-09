@@ -1544,6 +1544,18 @@ def test_package_composer_returns_release_for_missing_or_invalid_live_file(tmp_p
     assert apply_update.COMPOSERS["package.json"](release, tmp_path) == release
 
 
+def test_update_plan_keeps_invalid_local_package_metadata(split_release_fixture) -> None:
+    vault = split_release_fixture["vault"]
+    release = _verified(split_release_fixture)
+    _write(vault, "package.json", b"{malformed")
+
+    result = apply_update.apply_verified_release(vault, release)
+
+    assert result["committed"] is True
+    assert result["kept_reasons"]["package.json"] == "package.json is not JSON"
+    assert (vault / "package.json").read_bytes() == b"{malformed"
+
+
 def test_compose_claude_rewrites_user_profile_on_the_shipped_template(
     tmp_path: Path,
 ) -> None:
@@ -1891,6 +1903,236 @@ def test_update_plan_skips_release_entries_that_already_match_bytes_and_mode(
 
     assert "README.md" not in {entry.relative for entry in plan.entries}
     assert "README.md" not in plan.replaced
+
+
+def test_update_plan_keeps_customised_and_missing_brain_files(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    (vault / "README.md").write_bytes(b"user edited this Dex file\n")
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert "README.md" not in relatives
+    assert "README.md" in plan.kept
+
+
+def test_update_plan_keeps_user_hook_occupying_a_new_dex_path(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    relative = ".claude/hooks/user-keep.cjs"
+    _write(vault, relative, b"module.exports = { keep: true };\n")
+    _retarget_release(
+        split_release_fixture,
+        relative,
+        b"module.exports = { dex: true };\n",
+    )
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative: entry.content for entry in plan.entries}
+    assert relative not in relatives
+    sidecar = f"{relative}.dex-new"
+    assert sidecar in relatives
+    assert relatives[sidecar] == b"module.exports = { dex: true };\n"
+    assert relative in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "not in the installed Dex release" in reasons[relative]
+    assert sidecar in reasons[relative]
+
+
+def test_update_plan_keeps_shipped_file_under_user_symlink_parent(
+    split_release_fixture: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    vault = split_release_fixture["vault"]
+    outside = tmp_path / "product" / "calendar-setup"
+    outside.mkdir(parents=True)
+    skill = outside / "SKILL.md"
+    skill.write_bytes(b"# user's product copy\n")
+    live_parent = vault / ".claude" / "skills" / "calendar-setup"
+    live_parent.parent.mkdir(parents=True, exist_ok=True)
+    live_parent.symlink_to(outside)
+    _retarget_release(
+        split_release_fixture,
+        ".claude/skills/calendar-setup/SKILL.md",
+        b"# shipped Dex skill\n",
+    )
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relative = ".claude/skills/calendar-setup/SKILL.md"
+    relatives = {entry.relative for entry in plan.entries}
+    assert relative not in relatives
+    assert relative in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "symlinked parent" in reasons[relative]
+    assert live_parent.is_symlink()
+    assert skill.read_bytes() == b"# user's product copy\n"
+
+
+def test_update_plan_does_not_replace_or_delete_user_skill_outside_the_release(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    extra = vault / ".claude" / "skills" / "user-keep" / "SKILL.md"
+    extra.parent.mkdir(parents=True, exist_ok=True)
+    extra.write_bytes(b"# keep this skill\n")
+    worktree = vault / ".claude" / "worktrees" / "snapshot" / "cloned-core.js"
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    worktree.write_bytes(b"must stay\n")
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert extra.relative_to(vault).as_posix() not in relatives
+    assert worktree.relative_to(vault).as_posix() not in relatives
+    assert extra.read_bytes() == b"# keep this skill\n"
+    assert worktree.read_bytes() == b"must stay\n"
+
+
+def test_update_plan_does_not_prune_user_agents_skills(
+    split_release_fixture: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    vault = split_release_fixture["vault"]
+    brain = split_release_fixture["brain"]
+    release = split_release_fixture["release"]
+    old_commit = split_release_fixture["old"][2]
+    relative = ".agents/skills/anthropic-xlsx/SKILL.md"
+    content = b"# user anthropic skill\n"
+    work = tmp_path / "installed-edit"
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(release),
+            "worktree",
+            "add",
+            "--detach",
+            str(work),
+            old_commit,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    _write(work, relative, content)
+    _refresh_manifest(work)
+    _git(work, "add", "-A")
+    _git(work, "commit", "--quiet", "-m", "user agents skill in installed tree")
+    installed = _git(work, "rev-parse", "HEAD")
+    subprocess.run(
+        [
+            "git",
+            f"--git-dir={brain}",
+            "fetch",
+            "--quiet",
+            str(release),
+            f"+{installed}:refs/dex/installed",
+        ],
+        check=True,
+    )
+    _write(vault, relative, content)
+    verified = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, verified)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert relative not in relatives
+    assert relative in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "not deleted" in reasons[relative]
+    assert (vault / relative).read_bytes() == content
+
+
+def test_update_plan_keeps_user_file_occupying_a_new_agents_md(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    relative = "AGENTS.md"
+    current = b"# Dave's Vault\n"
+    _write(vault, relative, current)
+    _retarget_release(split_release_fixture, relative, b"# Dex product bootstrap\n")
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative: entry.content for entry in plan.entries}
+    assert relative not in relatives
+    assert relative in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "not in the installed Dex release" in reasons[relative]
+    assert (vault / relative).read_bytes() == current
+
+
+def test_update_plan_keeps_customised_generated_file_when_composer_succeeds(
+    split_release_fixture: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A customised generated file stays when no composer is rewriting it.
+
+    The current CLAUDE.md composer regenerates from the template when that
+    would not drop unique lines. This test removes that composer to cover
+    the keep rule the v1.81.16 hop uses for generated files such as
+    ``packages/dex-contracts/dist/paths.contract.json``.
+    """
+
+    monkeypatch.setattr(
+        apply_update,
+        "COMPOSERS",
+        {key: value for key, value in apply_update.COMPOSERS.items() if key != "CLAUDE.md"},
+    )
+    vault = split_release_fixture["vault"]
+    current = b"# Dave's short CLAUDE.md\nKeep this.\n"
+    _write(vault, "CLAUDE.md", current)
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert "CLAUDE.md" not in relatives
+    assert "CLAUDE.md" in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "customised relative to the installed release" in reasons["CLAUDE.md"]
+    assert (vault / "CLAUDE.md").read_bytes() == current
+
+
+def test_update_plan_overwrites_catalog_bookkeeping_even_when_live_bytes_differ(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    relative = "System/.installed-files.manifest"
+    _write(vault, relative, b"# stale user-side installed-files list\n")
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative: entry.content for entry in plan.entries}
+    assert relative in relatives
+    assert relatives[relative] is not None
+    assert relative not in plan.kept
+
+
+def test_update_plan_does_not_recreate_deleted_brain_files(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    (vault / "README.md").unlink()
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+
+    relatives = {entry.relative for entry in plan.entries}
+    assert "README.md" not in relatives
+    assert "README.md" in plan.kept
+    reasons = dict(plan.kept_reasons)
+    assert "missing from the live install" in reasons["README.md"]
 
 
 def test_apply_update_can_finalize_when_every_release_mutation_already_matches(
@@ -2460,3 +2702,27 @@ def test_compose_claude_refuses_a_malformed_pillars_yaml(tmp_path: Path) -> None
 
     with pytest.raises(apply_update.CompositionError):
         apply_update._compose_claude(_PROFILE_TEMPLATE, vault)
+
+
+def test_deliver_latest_release_refuses_system_python_when_vault_venv_exists(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    interpreter = vault / ".venv" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("#!/bin/sh\n", encoding="utf-8")
+    result = apply_update.deliver_latest_release(vault)
+    assert result["status"] == "not-delivered"
+    assert result["evidence"]["reason"] == "python-not-vault-venv"
+    assert ".venv/bin/python" in result["evidence"]["detail"]
+
+
+def test_inventory_plan_refuses_system_python_when_vault_venv_exists(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    interpreter = vault / ".venv" / "bin" / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("#!/bin/sh\n", encoding="utf-8")
+    with pytest.raises(PlanRejected, match="notes folder's own Python"):
+        service.build_inventory_and_plan(vault)

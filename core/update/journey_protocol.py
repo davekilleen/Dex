@@ -19,6 +19,7 @@ CONTROLLER = "release-fleet-v1"
 SUPPORTED_PLATFORMS = ("darwin",)
 BRIDGE_ADAPTER = "pinned-foundation-bridge-v1"
 BRIDGE_SOURCE = "scripts/dex_update_bridge.py"
+BRIDGE_APPROVAL_MAX = 4
 RUNNER_SOURCE = "scripts/release_fleet.py"
 EXECUTOR_SOURCE = "scripts/release_fleet_executor.py"
 FOLLOW_UP_ADAPTER = "lifecycle-delivered-release-v1"
@@ -234,7 +235,7 @@ def load_update_journey_protocol(source: bytes | str) -> UpdateJourneyProtocol:
         raise JourneyProtocolError("journey protocol historic hop uses an unsupported adapter")
     bridge_word, bridge_count = _approval(
         bridge_document["approval"],
-        expected_count=(2, 3),
+        expected_count=(2, 3, BRIDGE_APPROVAL_MAX),
         context="journey protocol historic approval",
     )
     bridge = BridgeHop(

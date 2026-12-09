@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from core.lifecycle.catalog import HASH_TABLE_PATH
 from core.lifecycle.customizations import load_release_baseline
 from core.lifecycle.inventory import build_inventory, canonical_inventory_bytes
@@ -214,3 +216,71 @@ def test_remapped_folder_is_canonicalized_before_contract_resolution(tmp_path: P
     assert entries["Work/Projects/Client/notes.md"].canonical_path == "04-Projects/Client/notes.md"
     assert entries["Work/Projects/Client/notes.md"].ownership_class == "vault"
     assert "Work/Projects/Client/notes.md" not in report.unknown_paths
+
+
+def test_inventory_entry_bound_covers_a_large_notes_folder() -> None:
+    from core.lifecycle.filesystem import DEFAULT_MAX_ENTRIES
+
+    assert DEFAULT_MAX_ENTRIES >= 2_000_000
+
+
+def test_delivered_release_preview_refuses_an_incomplete_inventory() -> None:
+    import inspect
+
+    from core.lifecycle import service
+
+    source = inspect.getsource(service._delivered_release_preview)
+    assert "_refuse_incomplete_inventory" in source
+
+
+def test_truncated_inventory_is_incomplete_and_not_applyable(tmp_path: Path) -> None:
+    from core.lifecycle.service import _refuse_incomplete_inventory
+    from core.transaction.engine import PlanRejected
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    for index in range(8):
+        write_file(vault, f"04-Projects/note-{index}.md", b"note\n")
+    write_manifest(vault, [])
+    report = build_inventory(vault, max_entries=3)
+    assert report.complete is False
+    assert any("entry bound" in error for error in report.errors)
+    with pytest.raises(PlanRejected, match="partial list"):
+        _refuse_incomplete_inventory(report)
+
+
+def test_unknown_folder_map_does_not_block_apply(tmp_path: Path) -> None:
+    from core.lifecycle.service import _refuse_incomplete_inventory
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    write_file(vault, "System/folder-paths.yaml", b"projects: [not-a-flat-path]\n")
+    write_file(vault, "04-Projects/note.md", b"note\n")
+    write_manifest(vault, [])
+    report = build_inventory(vault)
+    assert report.complete is False
+    assert report.folder_map.state == "UNKNOWN"
+    assert not any("entry bound" in error for error in report.errors)
+    _refuse_incomplete_inventory(report)
+
+
+def test_compact_inventory_omits_vault_note_files() -> None:
+    from core.lifecycle.service import _compact_inventory_document
+
+    class _FakeInventory:
+        def to_dict(self) -> dict[str, object]:
+            return {
+                "complete": True,
+                "entries": [
+                    {"path": "core/x.py", "ownership_class": "brain", "kind": "file"},
+                    {"path": "00-Inbox/n.md", "ownership_class": "vault", "kind": "file"},
+                    {"path": "00-Inbox", "ownership_class": "vault", "kind": "directory"},
+                ],
+            }
+
+    document = _compact_inventory_document(_FakeInventory())
+    paths = [entry["path"] for entry in document["entries"]]
+    assert "core/x.py" in paths
+    assert "00-Inbox" in paths
+    assert "00-Inbox/n.md" not in paths
+    assert document["vault_file_entries_omitted"] == 1

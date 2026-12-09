@@ -1,6 +1,6 @@
 <!-- GENERATED FILE — DO NOT EDIT BY HAND. -->
 <!-- Generator: scripts/generate-architecture-inventory.py -->
-<!-- Content SHA-256: fc334f9a080c5e5f1cbde5d49f7f20196182dc906070949234ecb9a32b5c3bf2 -->
+<!-- Content SHA-256: ff34524f4a2ba8b371b62fe055bf6cb7dc6e0182f0a69fd99de696a91740a47b -->
 
 # Architecture Inventory
 
@@ -157,7 +157,7 @@ Derived from `core/portable_contract.py` `RULES` and `MUTATION_POLICY`.
 | `seed` | 42 | `write-if-absent` |
 | `generated` | 10 | `regenerate` |
 | `vault` | 19 | `never` |
-| `runtime` | 15 | `never` |
+| `runtime` | 17 | `never` |
 
 <details><summary><code>brain</code> declared paths (47)</summary>
 
@@ -297,9 +297,11 @@ Derived from `core/portable_contract.py` `RULES` and `MUTATION_POLICY`.
 
 </details>
 
-<details><summary><code>runtime</code> declared paths (15)</summary>
+<details><summary><code>runtime</code> declared paths (17)</summary>
 
+- `.claude/worktrees` (dir; `runtime-claude-worktrees`)
 - `.logs` (dir; `runtime-logs`)
+- `.tmp` (dir; `runtime-tmp`)
 - `System/.dex` (dir; `runtime-dex-dir`)
 - `System/.dex/adoptions` (dir; `runtime-adoption-receipts`)
 - `System/.dex/automation-ownership.json` (file; `runtime-automation-ownership`)

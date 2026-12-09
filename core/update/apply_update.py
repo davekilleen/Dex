@@ -15,16 +15,18 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic as _monotonic
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from core import portable_contract
 from core.daily_plans_location import skip_default_daily_plans_seed
 from core.obsidian.preserve_config import backup_relative, merge_obsidian_json
+from core.path_safety import unsafe_existing_parent
 from core.transaction.engine import PlanEntry, Transaction
 from core.transaction.fsync import fsync_directory
 from core.utils import release_channel
@@ -45,6 +47,23 @@ RELEASE_TAG = re.compile(
     r"^dist/release/v(?P<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\."
     r"(?:0|[1-9][0-9]*))-(?P<short>[0-9a-f]{7,64})$"
 )
+USER_EXTENSION_BRAIN_PREFIXES = (
+    ".agents/skills/",
+    ".claude/skills/",
+    ".claude/hooks/",
+    ".claude/worktrees/",
+)
+# Catalog-bound Dex files. An update always writes the shipped copy; they are
+# never treated as a user customisation even when the live bytes differ.
+BOOKKEEPING_RELATIVES = frozenset(
+    {
+        "System/.installed-files.manifest",
+        "System/.release-catalog.json",
+        "core/lifecycle/catalog/bridge-release.json",
+        "core/lifecycle/catalog/release-hashes.json",
+    }
+)
+DEX_NEW_SUFFIX = ".dex-new"
 FINAL_FETCH_ATTEMPT_BUDGET_SECONDS = 5.0
 FINAL_FETCH_RETRY_BACKOFF_SECONDS = 0.1
 PRE_DELIVERY_PROOF_RETRY_BACKOFF_SECONDS = 0.1
@@ -511,31 +530,134 @@ def _compose_obsidian_app_json(template: bytes, vault_root: Path) -> bytes:
     return merge_obsidian_json(existing, template, filename="app.json")
 
 
-def _compose_package_json(release_blob: bytes, vault_root: Path) -> bytes:
+def _merge_json_value(historic: object, user: object, foundation: object) -> object:
+    if isinstance(historic, dict) and isinstance(user, dict) and isinstance(foundation, dict):
+        return _merge_json_objects(historic, user, foundation)
+    if isinstance(historic, list) and isinstance(user, list):
+        extras = [item for item in user if item not in historic]
+        base = list(foundation) if isinstance(foundation, list) else list(user)
+        for item in extras:
+            if item not in base:
+                base.append(item)
+        return base
+    return foundation if user == historic else user
+
+
+def _merge_json_objects(
+    historic: Mapping[str, object],
+    user: Mapping[str, object],
+    foundation: Mapping[str, object],
+) -> dict[str, object]:
+    merged = dict(foundation)
+    for key, user_value in user.items():
+        if key == "version":
+            continue
+        if key not in historic:
+            merged[key] = user_value
+            continue
+        if user_value == historic[key]:
+            continue
+        merged[key] = _merge_json_value(historic[key], user_value, foundation.get(key))
+    return merged
+
+
+def _installed_blob(vault_root: Path, relative: str) -> bytes | None:
+    """Return the currently installed release bytes for ``relative``, if any."""
+
+    try:
+        brain_git, _topology_value, _marker = _topology(Path(vault_root).resolve())
+        installed = _brain_text(
+            Path(vault_root).resolve(),
+            brain_git,
+            "rev-parse",
+            "--verify",
+            "refs/dex/installed^{commit}",
+        )
+        return _brain_output(
+            Path(vault_root).resolve(),
+            brain_git,
+            "show",
+            f"{installed}:{relative}",
+        )
+    except (OSError, RuntimeError, UpdateError):
+        return None
+
+
+def _compose_json_settings(template: bytes, vault_root: Path, relative: str) -> bytes:
+    """Keep user additions in a JSON settings file across a Dex update."""
+
+    live = Path(vault_root) / relative
+    if live.is_symlink() or not live.is_file():
+        return template
+    try:
+        foundation_payload = json.loads(template.decode("utf-8"))
+        user_payload = json.loads(live.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise CompositionError(f"{relative} is not JSON") from error
+    historic_bytes = _installed_blob(vault_root, relative)
+    try:
+        historic_payload = (
+            json.loads(historic_bytes.decode("utf-8")) if historic_bytes is not None else {}
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        historic_payload = {}
+    if not all(
+        isinstance(payload, dict)
+        for payload in (foundation_payload, user_payload, historic_payload)
+    ):
+        raise CompositionError(f"{relative} is not an object")
+    merged = _merge_json_objects(historic_payload, user_payload, foundation_payload)
+    if merged == foundation_payload:
+        return template
+    return (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _compose_package_json(release_blob: bytes, vault_root: Path, *, preserve_invalid: bool = False) -> bytes:
     """Keep user additions but let the release own every key it defines."""
     live = vault_root / "package.json"
     if not live.is_file() or live.is_symlink():
         return release_blob
     try:
         existing = json.loads(live.read_text(encoding="utf-8"))
-    except (UnicodeError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        if preserve_invalid:
+            raise CompositionError("package.json is not JSON") from error
         return release_blob
     if not isinstance(existing, dict):
+        if preserve_invalid:
+            raise CompositionError("package.json is not an object")
         return release_blob
     release = json.loads(release_blob)
+    extra = False
     for key, value in existing.items():
         if key not in release:
             release[key] = value
+            extra = True
         elif isinstance(value, dict) and isinstance(release[key], dict):
-            release[key].update({name: extra for name, extra in value.items() if name not in release[key]})
+            nested = {name: extra_value for name, extra_value in value.items() if name not in release[key]}
+            if nested:
+                release[key].update(nested)
+                extra = True
+    if not extra:
+        return release_blob
     return (json.dumps(release, indent=2) + "\n").encode("utf-8")
+
+
+def _compose_claude_settings(template: bytes, vault_root: Path) -> bytes:
+    return _compose_json_settings(template, vault_root, ".claude/settings.json")
+
+
+def _compose_mcp_json(template: bytes, vault_root: Path) -> bytes:
+    return _compose_json_settings(template, vault_root, ".mcp.json")
 
 
 COMPOSERS: dict[str, Callable[[bytes, Path], bytes]] = {
     "CLAUDE.md": _compose_claude,
-    "package.json": _compose_package_json,
     ".gitignore": _compose_gitignore,
     ".obsidian/app.json": _compose_obsidian_app_json,
+    "package.json": _compose_package_json,
+    ".claude/settings.json": _compose_claude_settings,
+    ".mcp.json": _compose_mcp_json,
 }
 
 
@@ -836,12 +958,66 @@ def _matches_entry(vault_root: Path, entry: TreeEntry, expected: bytes) -> bool:
         return False
 
 
+def _keep_existing_with_new_version(
+    root: Path,
+    relative: str,
+    content: bytes,
+    mode: int,
+    planned: list[PlanEntry],
+    kept: list[str],
+    kept_reasons: list[tuple[str, str]],
+    reason: str,
+) -> None:
+    """Keep a live file and, when allowed, save Dex's new bytes as ``.dex-new``."""
+
+    sidecar = _maybe_plan_dex_new(root, relative, content, mode, planned)
+    kept.append(relative)
+    kept_reasons.append(
+        (
+            relative,
+            reason + (f"; new version at {sidecar}" if sidecar is not None else ""),
+        )
+    )
+
+
+def _maybe_plan_dex_new(
+    root: Path,
+    relative: str,
+    content: bytes,
+    mode: int,
+    planned: list[PlanEntry],
+) -> str | None:
+    """Write Dex's new bytes beside a kept file when the contract allows it."""
+
+    sidecar = f"{relative}{DEX_NEW_SUFFIX}"
+    candidate = Path(sidecar)
+    if (
+        not sidecar
+        or candidate.is_absolute()
+        or candidate.as_posix() != sidecar
+        or any(part in {"", ".", ".."} for part in candidate.parts)
+    ):
+        return None
+    target = root / sidecar
+    if target.exists() or target.is_symlink():
+        return None
+    unsafe = unsafe_existing_parent(root, sidecar)
+    if unsafe is not None:
+        return None
+    verdict = portable_contract.update_write_verdict(sidecar, exists=False)
+    if not verdict.allowed:
+        return None
+    planned.append(PlanEntry(sidecar, content, mode, expected_absent=True))
+    return sidecar
+
+
 def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePlan:
     """Build a fail-closed release mutation plan from contract verdicts."""
     root = Path(vault_root).resolve()
     installed = _brain_text(root, release.brain_git, "rev-parse", "--verify", "refs/dex/installed^{commit}")
     previous_entries = _tree_entries(root, release.brain_git, installed)
     _verify_manifest(root, release.brain_git, previous_entries)
+    previous_by_path = {item.path: item for item in previous_entries}
     target_brain: set[str] = set()
     planned: list[PlanEntry] = []
     replaced: list[str] = []
@@ -870,14 +1046,75 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
         composer = COMPOSERS.get(entry.path)
         if composer is not None:
             try:
-                content = composer(content, root)
+                if composer is _compose_package_json:
+                    content = _compose_package_json(content, root, preserve_invalid=True)
+                else:
+                    content = composer(content, root)
             except CompositionError as error:
                 kept.append(entry.path)
                 kept_reasons.append((entry.path, str(error)))
                 continue
+        if target.is_symlink():
+            kept.append(entry.path)
+            kept_reasons.append(
+                (entry.path, "symlink kept; Dex will not follow or write through it")
+            )
+            continue
+        unsafe_parent = unsafe_existing_parent(root, entry.path)
+        if unsafe_parent is not None and unsafe_parent.startswith("symlinked parent "):
+            kept.append(entry.path)
+            kept_reasons.append(
+                (
+                    entry.path,
+                    f"{unsafe_parent}; Dex will not follow or write through it",
+                )
+            )
+            continue
         if _matches_entry(root, entry, content):
             untouched.append(entry.path)
             continue
+        previous_entry = previous_by_path.get(entry.path)
+        if entry.path not in BOOKKEEPING_RELATIVES:
+            if previous_entry is None and target.exists() and composer is None:
+                _keep_existing_with_new_version(
+                    root,
+                    entry.path,
+                    content,
+                    entry.mode,
+                    planned,
+                    kept,
+                    kept_reasons,
+                    "not in the installed Dex release; left in place",
+                )
+                continue
+            if previous_entry is not None:
+                previous_bytes = _blob(
+                    root, release.brain_git, previous_entry.object_id
+                )
+                if not target.exists() and verdict.ownership == "brain":
+                    kept.append(entry.path)
+                    kept_reasons.append(
+                        (entry.path, "missing from the live install; not recreated")
+                    )
+                    continue
+                if (
+                    target.exists()
+                    and composer is None
+                    and target.is_file()
+                    and not target.is_symlink()
+                    and target.read_bytes() != previous_bytes
+                ):
+                    _keep_existing_with_new_version(
+                        root,
+                        entry.path,
+                        content,
+                        entry.mode,
+                        planned,
+                        kept,
+                        kept_reasons,
+                        "customised relative to the installed release",
+                    )
+                    continue
         if entry.path == ".obsidian/app.json":
             live = target
             if live.is_file():
@@ -913,6 +1150,25 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
             continue
         target = root / previous.path
         if not target.exists():
+            continue
+        unsafe_parent = unsafe_existing_parent(root, previous.path)
+        if unsafe_parent is not None and unsafe_parent.startswith("symlinked parent "):
+            kept.append(previous.path)
+            kept_reasons.append(
+                (
+                    previous.path,
+                    f"{unsafe_parent}; Dex will not follow or write through it",
+                )
+            )
+            continue
+        if previous.path.startswith(USER_EXTENSION_BRAIN_PREFIXES):
+            kept.append(previous.path)
+            kept_reasons.append(
+                (
+                    previous.path,
+                    "user skill, hook, or worktree; not deleted",
+                )
+            )
             continue
         previous_content = _blob(root, release.brain_git, previous.object_id)
         if _matches_entry(root, previous, previous_content):
@@ -1161,6 +1417,37 @@ def _prove_latest_release_with_bounded_retry(
     raise AssertionError("bounded proof retry loop did not return")
 
 
+def vault_python_mismatch_message(vault_root: Path) -> str | None:
+    """Return a refusal when this vault has a venv this process is not using.
+
+    A system ``python3`` lacks Dex's packages (PyYAML). That used to surface
+    as ``channel-invalid``. If the notes folder has no ``.venv`` interpreter,
+    this returns None and the rest of the update path continues.
+    """
+    root = Path(vault_root)
+    venv = root / ".venv"
+    posix = venv / "bin" / "python"
+    windows = venv / "Scripts" / "python.exe"
+    if posix.exists():
+        interpreter = posix
+    elif windows.exists():
+        interpreter = windows
+    else:
+        return None
+    try:
+        if Path(sys.prefix).resolve() == venv.resolve():
+            return None
+    except OSError:
+        pass
+    return (
+        "This update must use the notes folder's own Python at "
+        + interpreter.as_posix()
+        + f". The Python running now is {sys.executable}, which is missing "
+        "Dex's packages. That is why the update channel can look invalid. "
+        "Run the same command with that vault Python."
+    )
+
+
 def deliver_latest_release(
     vault_root: Path,
     *,
@@ -1187,6 +1474,16 @@ def deliver_latest_release(
     )
 
     root = Path(vault_root).resolve()
+    mismatch = vault_python_mismatch_message(root)
+    if mismatch is not None:
+        return {
+            "status": "not-delivered",
+            "evidence": {
+                "status": "UNKNOWN",
+                "reason": "python-not-vault-venv",
+                "detail": mismatch,
+            },
+        }
     channel = release_channel.read_channel(root)
     effective_remote = remote_url or CANONICAL_REMOTE_URL
     evidence = _prove_latest_release_with_bounded_retry(
@@ -1212,6 +1509,20 @@ def deliver_latest_release(
     _verify_official_origin(root, brain_git)
     branch = release_channel.release_branch(channel)
     if branch is None:
+        if channel == "missing-dependency":
+            return {
+                "status": "not-delivered",
+                "evidence": {
+                    "status": "UNKNOWN",
+                    "reason": "missing-dependency",
+                    "detail": vault_python_mismatch_message(root)
+                    or (
+                        "This Python is missing PyYAML, so Dex cannot read the "
+                        "update channel. Use the notes folder's own Python at "
+                        ".venv/bin/python (Windows: .venv\\Scripts\\python.exe)."
+                    ),
+                },
+            }
         return {"status": "not-delivered", "evidence": {"status": "UNKNOWN", "reason": "channel-invalid"}}
     transport = git_runner or GitRunner(allowed_protocol="file" if allow_test_transport else "https")
     for attempt in (1, 2):

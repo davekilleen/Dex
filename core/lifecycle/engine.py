@@ -26,7 +26,7 @@ from core.lifecycle.conflict import (
     canonical_conflict_resolution_preview_bytes,
     sidecar_path,
 )
-from core.lifecycle.inventory import build_inventory
+from core.lifecycle.inventory import build_inventory, truncated_by_entry_bound
 from core.lifecycle.model import FULL_COMMIT, HEX_SHA256, ITEM_ID, SEMVER, ReleaseCatalog
 from core.lifecycle.plan import (
     PLAN_VERSION,
@@ -1256,6 +1256,15 @@ def execute_adoption(
         root,
         catalog=_catalog_inventory_scope(current_catalog, requested),
     )
+    if truncated_by_entry_bound(current_inventory):
+        detail = "; ".join(current_inventory.errors) or (
+            "the filesystem inventory is incomplete"
+        )
+        raise _refuse(
+            "this notes folder has more files than Dex can list in one pass, "
+            "so Dex will not apply an update from a partial list. "
+            f"({detail})"
+        )
     current_plan = _rebuild_requested_plan(current_catalog, current_inventory, requested)
     payload_cache: dict[str, bytes] = {}
 

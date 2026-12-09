@@ -1001,6 +1001,37 @@ def test_foundation_service_uses_verified_migrator_for_exact_legacy_topology_onl
     assert engine._migrator_command is original_command
 
 
+def test_combined_copy_outside_the_native_transport_pins_keeps_the_standard_command(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, engine, vault, _foundation_migrator = _foundation_topology_adapter(tmp_path)
+    shipped = vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE
+    shipped.parent.mkdir(parents=True, exist_ok=True)
+    shipped.write_text("'use strict';\n", encoding="utf-8")
+    node = Path("/trusted/node")
+    monkeypatch.setattr(
+        bridge,
+        "_trusted_executable",
+        lambda name: node if name == "node" else None,
+    )
+    monkeypatch.setattr(bridge, "_legacy_topology_authorization", lambda _root: None)
+    monkeypatch.setattr(bridge, "_native_transport_release", lambda _root: None)
+    engine.topology_state = lambda _root: "combined"
+    engine._migrator_command = lambda vault_root, mode: [
+        str(node),
+        str((Path(vault_root) / bridge._TOPOLOGY_MIGRATOR_RELATIVE).resolve()),
+        mode,
+    ]
+
+    preview = service.build_and_preview_topology_migration(vault)
+
+    assert preview == {
+        "topology": "combined",
+        "command": [str(node), str(shipped.resolve()), "--dry-run"],
+    }
+
+
 def test_verified_legacy_migrator_gets_only_scoped_local_git_transport(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1148,6 +1179,25 @@ def test_foundation_service_refuses_migrator_changed_after_verification(
 
     with pytest.raises(bridge.BridgeError, match="changed after verification"):
         service.build_and_preview_topology_migration(vault)
+
+
+def test_foundation_restore_does_not_pass_restore_to_the_engine(
+    tmp_path: Path,
+) -> None:
+    service, engine, vault, _migrator = _foundation_topology_adapter(tmp_path)
+    called: list[str] = []
+
+    def capture(_vault_root: Path, mode: str) -> list[str]:
+        called.append(mode)
+        raise AssertionError("engine must not run --restore")
+
+    engine._migrator_command = capture
+    engine._run_topology_migrator = capture
+
+    with pytest.raises(bridge.BridgeError, match="rolls back to the Git backup tag"):
+        service.restore_topology_migration(vault)
+
+    assert called == []
 
 
 def test_legacy_preload_supplies_absent_read_only_inputs_without_vault_writes(
@@ -1630,6 +1680,7 @@ def test_bridge_requires_three_new_approvals_and_routes_writes_through_foundatio
     assert result["foundation"] == bridge.FOUNDATION.identity()
     assert service.calls == [
         "topology-preview",
+        "topology-preview",
         "topology-execute:topology-token",
         "release-preview",
         "release-execute:release-token",
@@ -1652,6 +1703,64 @@ def test_bridge_stops_before_any_release_fetch_when_topology_preview_is_not_appr
         )
 
     assert service.calls == ["topology-preview"]
+
+
+@pytest.mark.parametrize("answer", ["APPLY", "no"])
+def test_bridge_requires_fresh_approval_for_the_report_changed_by_backup(tmp_path, monkeypatch, answer) -> None:
+    backed_up = False
+    prompts: list[str] = []
+    output: list[str] = []
+
+    class ChangedReportService(_Service):
+        def build_and_preview_topology_migration(self, vault_root):
+            self.calls.append("topology-preview")
+            return {
+                "preview": {"report": "After backup" if backed_up else "Before backup"},
+                "approval_token": "after" if backed_up else "before",
+            }
+
+        def execute_approved_topology_migration(self, vault_root, preview, approved_token):
+            assert preview == {"report": "After backup"}
+            assert approved_token == "after"
+            self.calls.append("topology-executed")
+            return {"receipt": "topology"}
+
+    def backup(_root, _output_fn):
+        nonlocal backed_up
+        assert len(prompts) == 1
+        backed_up = True
+
+    def approve(prompt):
+        prompts.append(prompt)
+        if len(prompts) == 2:
+            assert '"report": "After backup"' in output[-1]
+            return answer
+        return "APPLY"
+
+    service = ChangedReportService()
+    monkeypatch.setattr(bridge, "_backup_vault_before_write", backup)
+    fetched = []
+
+    def run():
+        return bridge.run_bridge(
+            _vault(tmp_path),
+            service,
+            fetch_foundation=lambda root, _pin: fetched.append(root),
+            input_fn=approve,
+            output_fn=output.append,
+        )
+
+    if answer == "APPLY":
+        assert run()["topology_receipt"] == {"receipt": "topology"}
+        assert len(prompts) == 4
+        assert len(fetched) == 1
+        assert service.calls[:3] == ["topology-preview", "topology-preview", "topology-executed"]
+    else:
+        with pytest.raises(bridge.BridgeError, match="displayed preview was not approved"):
+            run()
+        assert len(prompts) == 2
+        assert service.calls == ["topology-preview", "topology-preview"]
+        assert fetched == []
 
 
 def test_bridge_rejects_a_symlinked_vault_before_calling_the_service_or_fetching(tmp_path: Path) -> None:
@@ -1722,7 +1831,12 @@ def test_bridge_stops_before_delivered_release_execution_when_second_preview_is_
             output_fn=lambda _line: None,
         )
 
-    assert service.calls == ["topology-preview", "topology-execute:topology-token", "release-preview"]
+    assert service.calls == [
+        "topology-preview",
+        "topology-preview",
+        "topology-execute:topology-token",
+        "release-preview",
+    ]
 
 
 def test_bridge_stops_before_mcp_registration_when_third_preview_is_not_approved(
@@ -1741,6 +1855,7 @@ def test_bridge_stops_before_mcp_registration_when_third_preview_is_not_approved
         )
 
     assert service.calls == [
+        "topology-preview",
         "topology-preview",
         "topology-execute:topology-token",
         "release-preview",
@@ -1776,6 +1891,7 @@ def test_bridge_does_not_request_mcp_approval_when_registration_is_current(
         "skipped": "mcp-already-registered"
     }
     assert service.calls == [
+        "topology-preview",
         "topology-preview",
         "topology-execute:topology-token",
         "release-preview",
@@ -1821,6 +1937,14 @@ def test_bridge_resumes_offline_without_fetching_or_revalidating_an_advanced_cha
 
     service = CurrentMcpService()
     monkeypatch.setattr(bridge, "_foundation_is_installed", lambda _vault, _pin: True)
+    monkeypatch.setattr(
+        bridge,
+        "_repair_foundation_bookkeeping",
+        lambda *_args, **_kwargs: {
+            "repair": "already-current",
+            "preview": {"overwrites": [], "tx_aside": []},
+        },
+    )
 
     result = bridge.run_bridge(
         _vault(tmp_path),
@@ -1843,6 +1967,14 @@ def test_bridge_retry_finishes_missing_mcp_registration_without_repeating_update
 ) -> None:
     service = _SplitService()
     monkeypatch.setattr(bridge, "_foundation_is_installed", lambda _vault, _pin: True)
+    monkeypatch.setattr(
+        bridge,
+        "_repair_foundation_bookkeeping",
+        lambda *_args, **_kwargs: {
+            "repair": "already-current",
+            "preview": {"overwrites": [], "tx_aside": []},
+        },
+    )
 
     result = bridge.run_bridge(
         _vault(tmp_path),
@@ -1899,6 +2031,14 @@ def test_main_resumes_completed_foundation_from_installed_service_without_downlo
         lambda: pytest.fail("completed bridge must not download source"),
     )
     monkeypatch.setattr(bridge, "_load_lifecycle_service", lambda source: service)
+    monkeypatch.setattr(
+        bridge,
+        "_repair_foundation_bookkeeping",
+        lambda *_args, **_kwargs: {
+            "repair": "already-current",
+            "preview": {"overwrites": [], "tx_aside": []},
+        },
+    )
 
     assert bridge.main(["--vault", str(vault)]) == 0
     output = capsys.readouterr().out
@@ -2307,6 +2447,26 @@ def test_repair_rewires_a_relocated_split_and_leaves_everything_else_alone(
     assert bridge._repair_relocated_split(duplicate) is False
 
 
+def test_repair_does_not_write_through_system_dex_parent_shortcut(
+    tmp_path: Path,
+) -> None:
+    """A System/.dex shortcut must not be followed when re-recording location."""
+
+    duplicate = _relocated_completed_vault(tmp_path)
+    outside = tmp_path / "outside-system-dex"
+    shutil.copytree(duplicate / "System" / ".dex", outside, symlinks=True)
+    shutil.rmtree(duplicate / "System" / ".dex")
+    (duplicate / "System" / ".dex").symlink_to(outside)
+    before = (outside / "topology.json").read_bytes()
+    recorded = json.loads(before.decode("utf-8"))["environment"]["DEX_VAULT"]
+
+    assert bridge._repair_relocated_split(duplicate) is False
+    after = (outside / "topology.json").read_bytes()
+    assert after == before
+    assert json.loads(after.decode("utf-8"))["environment"]["DEX_VAULT"] == recorded
+    assert (duplicate / "System" / ".dex").is_symlink()
+
+
 def test_repair_is_a_no_op_for_a_vault_that_never_moved(tmp_path: Path) -> None:
     vault = _completed_vault(tmp_path)
     marker = vault / "System" / ".dex" / "topology.json"
@@ -2414,6 +2574,20 @@ _BRIDGE_BREAKS: tuple[tuple[str, object, str, str], ...] = (
         ),
         ".dex/brain.git is a symbolic link, which Dex refuses to follow",
         "unsafe .dex/brain.git directory",
+    ),
+    (
+        "symlinked-system-dex",
+        lambda vault: (
+            shutil.copytree(
+                vault / "System" / ".dex",
+                vault / "outside-system-dex",
+                symlinks=True,
+            ),
+            shutil.rmtree(vault / "System" / ".dex"),
+            (vault / "System" / ".dex").symlink_to(vault / "outside-system-dex"),
+        ),
+        "System/.dex is a symbolic link, which Dex refuses to follow",
+        "unsafe System/.dex directory",
     ),
     (
         "missing-brain-git",
@@ -2550,3 +2724,528 @@ def test_the_bridge_names_the_condition_that_made_a_split_invalid(
     message = str(refusal.value)
     assert "dex-brain-v2 is missing or unreadable" in message
     assert "nothing was changed" in message
+
+
+# Exact leftover journal from the real 1.18 rescue that typed APPLY, made a
+# backup tag, finished P1, and stopped at P2 with status starting.
+_P2_STARTING_JOURNAL = {
+    "schemaVersion": 1,
+    "mode": "auto",
+    "status": "starting",
+    "phase": "P2",
+    "lastCompleted": "P1",
+    "nextPhase": 2,
+}
+
+
+def _p2_starting_vault(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    """Combined notes folder matching the stuck 1.18 copy: no brain.git."""
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "user.name", "Dex Tests"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "user.email", "update@example.com"],
+        check=True,
+    )
+    inbox = vault / "00-Inbox"
+    inbox.mkdir()
+    note = inbox / "keep-me.md"
+    note.write_text("keep me\n", encoding="utf-8")
+    skill = vault / ".claude" / "skills" / "user-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("user skill stays\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "commit", "--quiet", "-m", "notes"],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(vault),
+            "tag",
+            "backup-before-dex-update-20261207-120000",
+        ],
+        check=True,
+    )
+    journal = vault / "System" / ".dex" / "migration-v2-state.json"
+    journal.parent.mkdir(parents=True)
+    journal.write_text(
+        json.dumps(_P2_STARTING_JOURNAL, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    snapshot = vault / "System" / "backups" / "pre-split"
+    snapshot.mkdir(parents=True)
+    (snapshot / "CLAUDE.md").write_text("p1 snapshot\n", encoding="utf-8")
+    return vault, note, skill, journal
+
+
+def test_interrupted_p2_starting_state_matches_the_real_journal_shape(
+    tmp_path: Path,
+) -> None:
+    vault, _note, _skill, _journal = _p2_starting_vault(tmp_path)
+    state = bridge._interrupted_p2_starting_state(vault)
+    assert state == {
+        "status": "starting",
+        "phase": "P2",
+        "lastCompleted": "P1",
+        "backup_tag": "backup-before-dex-update-20261207-120000",
+    }
+
+
+def test_interrupted_p2_starting_state_ignores_other_leftovers(tmp_path: Path) -> None:
+    vault, _note, _skill, journal = _p2_starting_vault(tmp_path)
+    payload = dict(_P2_STARTING_JOURNAL)
+    payload["status"] = "staging"
+    journal.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    assert bridge._interrupted_p2_starting_state(vault) is None
+    assert bridge._leftover_p2_journal_shape(vault) is None
+
+
+def test_interrupted_p2_starting_state_ignores_changed_notes(tmp_path: Path) -> None:
+    vault, note, _skill, _journal = _p2_starting_vault(tmp_path)
+    note.write_text("worked after the backup\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "commit", "--quiet", "-m", "after backup"],
+        check=True,
+    )
+    assert bridge._leftover_p2_journal_shape(vault) is not None
+    assert bridge._interrupted_p2_starting_state(vault) is None
+
+
+def test_bridge_rolls_back_p2_starting_state_behind_apply(tmp_path: Path) -> None:
+    vault, note, skill, journal = _p2_starting_vault(tmp_path)
+    snapshot = vault / "System" / "backups" / "pre-split" / "CLAUDE.md"
+    outputs: list[str] = []
+
+    class RecoveringService(_Service):
+        def restore_topology_migration(self, root: Path) -> dict[str, object]:
+            self.calls.append("restore")
+            raise RuntimeError(
+                "topology migration refused: unsupported migrator mode --restore"
+            )
+
+        def build_and_preview_topology_migration(self, vault_root: Path):
+            assert not (Path(vault_root) / "System/.dex/migration-v2-state.json").exists()
+            return super().build_and_preview_topology_migration(vault_root)
+
+    service = RecoveringService()
+    answers = iter(("APPLY", "APPLY", "APPLY", "APPLY"))
+
+    result = bridge.run_bridge(
+        vault,
+        service,
+        fetch_foundation=lambda _vault, _pin: None,
+        input_fn=lambda _prompt: next(answers),
+        output_fn=outputs.append,
+    )
+
+    assert result["foundation"] == bridge.FOUNDATION.identity()
+    assert "restore" not in service.calls
+    assert service.calls == [
+        "topology-preview",
+        "topology-preview",
+        "topology-execute:topology-token",
+        "release-preview",
+        "release-execute:release-token",
+        "mcp-preview",
+        "mcp-execute:mcp-token",
+    ]
+    assert not journal.exists()
+    assert not snapshot.exists()
+    assert note.read_text(encoding="utf-8") == "keep me\n"
+    assert skill.read_text(encoding="utf-8") == "user skill stays\n"
+    preview = "\n".join(outputs)
+    assert "recover-interrupted-split" in preview
+    assert "backup-before-dex-update-20261207-120000" in preview
+    assert "Shortcuts stay in place" in preview
+    assert ".claude/worktrees stay on the user side" in preview
+
+
+def test_cli_rollback_refuses_completed_split(tmp_path: Path, capsys) -> None:
+    vault, note, _skill, journal = _p2_starting_vault(tmp_path)
+    journal.write_text('{"status":"complete","phase":"P9","lastCompleted":"P9"}')
+    archive = vault / ".dex/pre-split-archive.git"
+    archive.mkdir(parents=True)
+    (archive / "saved").write_text("keep history")
+    note.write_text("recent note")
+    subprocess.run(["git", "-C", str(vault), "commit", "-am", "recent note"], check=True)
+
+    assert bridge.main(["--vault", str(vault), "--rollback"]) == 1
+    assert "only for a split interrupted at P2" in capsys.readouterr().err
+    assert note.read_text() == "recent note"
+    assert (archive / "saved").read_text() == "keep history"
+    assert journal.exists()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_cli_rollback_refuses_changed_notes(tmp_path: Path, committed: bool, capsys) -> None:
+    vault, note, _skill, journal = _p2_starting_vault(tmp_path)
+    snapshot = vault / "System/backups/pre-split/CLAUDE.md"
+    note.write_text("recent note")
+    if committed:
+        subprocess.run(["git", "-C", str(vault), "commit", "-am", "recent note"], check=True)
+    assert bridge.main(["--vault", str(vault), "--rollback", "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["allowed"] is False
+    assert "00-Inbox/keep-me.md" in preview["changed_tracked_paths"]
+    assert "System/backups/pre-split" in preview["delete_paths_and_all_their_contents"]
+    assert bridge.main(["--vault", str(vault), "--rollback"]) == 1
+    assert note.read_text() == "recent note"
+    assert snapshot.exists() and journal.exists()
+
+
+def test_cli_rollback_lists_cleanup_and_requires_apply(tmp_path: Path, monkeypatch, capsys) -> None:
+    vault, note, _skill, journal = _p2_starting_vault(tmp_path)
+    snapshot = vault / "System/backups/pre-split/CLAUDE.md"
+    archive = vault / ".dex/pre-split-archive.git"
+    archive.mkdir(parents=True)
+    (archive / "saved").write_text("keep history")
+    untracked = vault / "00-Inbox/new.md"
+    untracked.write_text("new note")
+    args = ["--vault", str(vault), "--rollback"]
+    assert bridge.main([*args, "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["allowed"] is True
+    assert set(preview["delete_paths_and_all_their_contents"]) == {
+        "System/.dex/migration-v2-state.json",
+        "System/backups/pre-split",
+        ".dex/pre-split-archive.git",
+    }
+    assert snapshot.exists() and archive.exists() and journal.exists()
+    monkeypatch.setattr("builtins.input", lambda _prompt: "no")
+    assert bridge.main(args) == 1
+    assert snapshot.exists() and archive.exists() and journal.exists()
+    assert "pre-split-archive.git" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda _prompt: "APPLY")
+    assert bridge.main(args) == 0
+    assert not snapshot.exists() and not archive.exists() and not journal.exists()
+    assert note.read_text() == "keep me\n"
+    assert untracked.read_text() == "new note"
+
+
+def test_cli_rollback_refuses_changes_during_confirmation(tmp_path: Path, monkeypatch, capsys) -> None:
+    vault, note, _skill, journal = _p2_starting_vault(tmp_path)
+
+    def answer(_prompt):
+        note.write_text("typed while preview was open")
+        return "APPLY"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert bridge.main(["--vault", str(vault), "--rollback"]) == 1
+    assert "preview changed" in capsys.readouterr().err
+    assert journal.exists()
+    assert note.read_text() == "typed while preview was open"
+
+
+def test_run_bridge_refuses_dirty_leftover_scan_without_apply(tmp_path: Path) -> None:
+    vault, note, skill, journal = _p2_starting_vault(tmp_path)
+    note.write_text("worked after the backup\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "commit", "-am", "after backup"], check=True)
+    snapshot = vault / "System" / "backups" / "pre-split" / "CLAUDE.md"
+    service = _Service()
+
+    with pytest.raises(bridge.BridgeError, match="changed since the backup"):
+        bridge.run_bridge(
+            vault,
+            service,
+            fetch_foundation=lambda _vault, _pin: pytest.fail(
+                "release fetch must not happen"
+            ),
+            input_fn=lambda _prompt: pytest.fail("APPLY must not be requested"),
+            output_fn=lambda _line: None,
+        )
+
+    assert service.calls == []
+    assert json.loads(journal.read_text(encoding="utf-8")) == _P2_STARTING_JOURNAL
+    assert snapshot.exists()
+    assert note.read_text(encoding="utf-8") == "worked after the backup\n"
+    assert skill.read_text(encoding="utf-8") == "user skill stays\n"
+
+
+def test_rollback_does_not_call_unsupported_restore(tmp_path: Path) -> None:
+    vault, note, skill, journal = _p2_starting_vault(tmp_path)
+    snapshot = vault / "System" / "backups" / "pre-split" / "CLAUDE.md"
+
+    class RefusingRestore:
+        def restore_topology_migration(self, root: Path) -> dict[str, object]:
+            raise RuntimeError(
+                "topology migration refused: unsupported migrator mode --restore"
+            )
+
+    result = bridge._rollback_incomplete_update(
+        vault,
+        RefusingRestore(),  # type: ignore[arg-type]
+        output_fn=lambda _message: None,
+    )
+
+    assert result["rolled_back_to"] == "backup-before-dex-update-20261207-120000"
+    assert not journal.exists()
+    assert not snapshot.exists()
+    assert note.read_text(encoding="utf-8") == "keep me\n"
+    assert skill.read_text(encoding="utf-8") == "user skill stays\n"
+
+
+def test_leftover_undo_does_not_follow_parent_shortcuts(tmp_path: Path) -> None:
+    """A parent shortcut must not be followed on leftover-scan undo."""
+
+    vault, note, _skill, journal = _p2_starting_vault(tmp_path)
+    extra = vault / "00-Inbox" / "after-backup.md"
+    extra.write_text("added after the backup tag\n", encoding="utf-8")
+
+    outside_backups = tmp_path / "outside-backups"
+    shutil.copytree(vault / "System" / "backups", outside_backups, symlinks=True)
+    shutil.rmtree(vault / "System" / "backups")
+    (vault / "System" / "backups").symlink_to(outside_backups)
+    far_snapshot = outside_backups / "pre-split"
+    live_backups = vault / "System" / "backups"
+
+    class RefusingRestore:
+        def restore_topology_migration(self, root: Path) -> dict[str, object]:
+            raise RuntimeError(
+                "topology migration refused: unsupported migrator mode --restore"
+            )
+
+    result = bridge._rollback_incomplete_update(
+        vault,
+        RefusingRestore(),  # type: ignore[arg-type]
+        output_fn=lambda _message: None,
+    )
+
+    assert result["rolled_back_to"] == "backup-before-dex-update-20261207-120000"
+    assert not journal.exists()
+    assert live_backups.is_symlink()
+    assert far_snapshot.is_dir()
+    assert (far_snapshot / "CLAUDE.md").read_text(encoding="utf-8") == "p1 snapshot\n"
+    assert note.read_text(encoding="utf-8") == "keep me\n"
+    assert extra.read_text(encoding="utf-8") == "added after the backup tag\n"
+
+
+def test_leftover_undo_refuses_inbox_parent_shortcut(tmp_path: Path) -> None:
+    """A notes-folder shortcut is treated as a dirty tree, so leftover undo stops."""
+
+    vault, _note, _skill, journal = _p2_starting_vault(tmp_path)
+    extra = vault / "00-Inbox" / "after-backup.md"
+    extra.write_text("added after the backup tag\n", encoding="utf-8")
+    snapshot = vault / "System" / "backups" / "pre-split" / "CLAUDE.md"
+    outside_inbox = tmp_path / "outside-inbox"
+    shutil.copytree(vault / "00-Inbox", outside_inbox, symlinks=True)
+    shutil.rmtree(vault / "00-Inbox")
+    (vault / "00-Inbox").symlink_to(outside_inbox)
+    far_note = outside_inbox / "keep-me.md"
+    extra = outside_inbox / "after-backup.md"
+
+    class RefusingRestore:
+        def restore_topology_migration(self, root: Path) -> dict[str, object]:
+            raise RuntimeError(
+                "topology migration refused: unsupported migrator mode --restore"
+            )
+
+    with pytest.raises(bridge.BridgeError, match="changed since the backup"):
+        bridge._rollback_incomplete_update(
+            vault,
+            RefusingRestore(),  # type: ignore[arg-type]
+            output_fn=lambda _message: None,
+        )
+
+    assert journal.exists()
+    assert snapshot.exists()
+    assert (vault / "00-Inbox").is_symlink()
+    assert far_note.read_text(encoding="utf-8") == "keep me\n"
+    assert extra.read_text(encoding="utf-8") == "added after the backup tag\n"
+
+
+def test_declining_p2_starting_recovery_changes_nothing(tmp_path: Path) -> None:
+    vault, note, skill, journal = _p2_starting_vault(tmp_path)
+    service = _Service()
+
+    with pytest.raises(bridge.BridgeError, match="no change"):
+        bridge.run_bridge(
+            vault,
+            service,
+            fetch_foundation=lambda _vault, _pin: pytest.fail(
+                "release fetch must not happen"
+            ),
+            input_fn=lambda _prompt: "no",
+            output_fn=lambda _line: None,
+        )
+
+    assert service.calls == []
+    assert json.loads(journal.read_text(encoding="utf-8")) == _P2_STARTING_JOURNAL
+    assert note.read_text(encoding="utf-8") == "keep me\n"
+    assert skill.read_text(encoding="utf-8") == "user skill stays\n"
+
+
+def _trap_vault(tmp_path: Path) -> Path:
+    """Notes folder whose Git attributes would run a command on hash or add."""
+
+    vault = tmp_path / "trap-vault"
+    vault.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "user.name", "Dex Tests"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "user.email", "update@example.com"],
+        check=True,
+    )
+    (vault / "CLAUDE.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "add", "CLAUDE.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "commit", "--quiet", "-m", "base"],
+        check=True,
+    )
+    (vault / ".gitattributes").write_text("* filter=trap\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "filter.trap.clean", "touch TRAP_RAN; cat"],
+        check=True,
+    )
+    return vault
+
+
+def _assert_trap_is_live(vault: Path) -> None:
+    marker = vault / "TRAP_RAN"
+    marker.unlink(missing_ok=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "hash-object", "--", "CLAUDE.md"],
+        check=True,
+        capture_output=True,
+    )
+    assert marker.is_file()
+    marker.unlink()
+
+
+def test_working_blob_id_does_not_run_clean_filters_before_apply(
+    tmp_path: Path,
+) -> None:
+    vault = _trap_vault(tmp_path)
+    expected = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(vault),
+            "hash-object",
+            "--no-filters",
+            "--",
+            "CLAUDE.md",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    got = bridge._working_blob_id(vault, "CLAUDE.md")
+
+    assert got == expected
+    assert not (vault / "TRAP_RAN").exists()
+    _assert_trap_is_live(vault)
+
+
+def test_closest_release_scoring_hashes_without_filters(tmp_path: Path, monkeypatch) -> None:
+    vault = _trap_vault(tmp_path)
+    seen: list[tuple[str, ...]] = []
+    original = bridge._run_git
+
+    def wrapped(directory, *arguments, **kwargs):
+        if arguments and arguments[0] == "hash-object":
+            seen.append(arguments)
+        return original(directory, *arguments, **kwargs)
+
+    monkeypatch.setattr(bridge, "_run_git", wrapped)
+    (vault / "core").mkdir()
+    (vault / "core" / "example.py").write_text("print(1)\n", encoding="utf-8")
+
+    assert bridge._working_blob_id(vault, "core/example.py") is not None
+    assert seen
+    for arguments in seen:
+        assert arguments[:3] == ("hash-object", "--no-filters", "--")
+    assert not (vault / "TRAP_RAN").exists()
+
+
+def test_backup_staging_does_not_run_clean_filters(tmp_path: Path) -> None:
+    vault = _trap_vault(tmp_path)
+    (vault / "00-Inbox").mkdir()
+    (vault / "00-Inbox" / "keep-me.md").write_text("keep me\n", encoding="utf-8")
+
+    tag = bridge._backup_vault_before_write(vault, lambda _line: None)
+
+    assert tag is not None
+    assert tag.startswith("backup-before-dex-update-")
+    assert not (vault / "TRAP_RAN").exists()
+    assert (vault / "00-Inbox" / "keep-me.md").read_text(encoding="utf-8") == "keep me\n"
+    listed = subprocess.run(
+        ["git", "-C", str(vault), "ls-tree", "-r", "--name-only", tag],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert "00-Inbox/keep-me.md" in listed
+    _assert_trap_is_live(vault)
+
+
+def _assert_smudge_trap_is_live(vault: Path) -> None:
+    marker = vault / "TRAP_RAN"
+    marker.unlink(missing_ok=True)
+    (vault / "CLAUDE.md").write_text("dirty\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(vault), "reset", "--hard", "HEAD"],
+        check=True,
+        capture_output=True,
+    )
+    assert marker.is_file()
+    marker.unlink()
+
+
+def test_rollback_does_not_run_worktree_filters(tmp_path: Path) -> None:
+    vault = _trap_vault(tmp_path)
+    subprocess.run(
+        ["git", "-C", str(vault), "config", "filter.trap.smudge", "touch TRAP_RAN; cat"],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(vault),
+            "tag",
+            "backup-before-dex-update-20261207-120000",
+        ],
+        check=True,
+    )
+    (vault / "CLAUDE.md").write_text("after the backup\n", encoding="utf-8")
+    extra = vault / "tracked-after.md"
+    extra.write_text("should disappear\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault), "add", "tracked-after.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(vault), "commit", "--quiet", "-m", "after"],
+        check=True,
+    )
+    (vault / "TRAP_RAN").unlink(missing_ok=True)
+    journal = vault / "System" / ".dex" / "migration-v2-state.json"
+    journal.parent.mkdir(parents=True)
+    journal.write_text(
+        json.dumps(_P2_STARTING_JOURNAL, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(bridge.BridgeError, match="changed since the backup"):
+        bridge._rollback_incomplete_update(
+            vault,
+            object(),  # type: ignore[arg-type]
+            output_fn=lambda _message: None,
+        )
+
+    assert (vault / "CLAUDE.md").read_text(encoding="utf-8") == "after the backup\n"
+    assert extra.exists()
+    assert journal.exists()
+    assert not (vault / "TRAP_RAN").exists()
+    _assert_trap_is_live(vault)
+    _assert_smudge_trap_is_live(vault)

@@ -19,7 +19,11 @@ must be proven exact before the bridge can use an in-memory compatibility view.
 from __future__ import annotations
 
 import hashlib
+import json
+import shutil
 import subprocess
+import sys
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -29,6 +33,42 @@ import pytest
 
 from core.update import apply_update
 from scripts import dex_update_bridge as bridge
+
+# Combined trees from before the annotated v1.20.1 tag. Public semantic tags
+# in this era were later deleted, so the ledger records the closed commit and
+# ``tag_object`` is ``None``. These four identities stay a separate table so
+# the original 13-entry v1.20.1–v1.61.0 set cannot grow by accident.
+_PRE_V1201_MANIFESTLESS_MISSING_MIGRATOR = {
+    "v1.0.0": {
+        "tag_object": None,
+        "commit": "2148bf67fa42603c487eb0a5b4b781f52fe04dfe",
+        "tree": "b8181b1e308c0a6534a3125cd8aa997ce577d8e3",
+        "package_blob": "8ec62ecd6951b869fea6c4437628d6aede8f08fa",
+    },
+    "v1.18.1": {
+        "tag_object": None,
+        "commit": "38d7fa49fc54d5bb634667650a7cfe8af8b9000d",
+        "tree": "cc43f7f0b229a90709ee4a6feb796f984688d0f8",
+        "package_blob": "4679a8a1dbf2e67b10d0db31d7433994285a9de7",
+    },
+    "dist/release/v1.18.1-db9382a": {
+        "tag_object": None,
+        "commit": "db9382adaafc23f38ec9f90f0c9e0d2cd9738d36",
+        "tree": "228a064993cba1c33a31e4fb43894d5342cd4f37",
+        "package_blob": "5bf4773e17a43877d6231575f3361ecc2dcd802a",
+    },
+    "v1.20.0": {
+        "tag_object": None,
+        "commit": "9e092f1019f159aa09a014dc2b1a8a65b59afd44",
+        "tree": "e32599cba8125c20517e53f554be6b2776d103ff",
+        "package_blob": "fc1aec814a7c787453a0b423d0be2064c2656600",
+    },
+}
+
+_PRE_V1201_SHIPPED_SYMLINK_TAGS = (
+    "dist/release/v1.18.1-db9382a",
+    "v1.20.0",
+)
 
 # These are independent historical Git identities.  A ``None`` value is part
 # of the identity: it means that the historical tree did *not* ship that
@@ -358,7 +398,10 @@ def _missing_migrator_ledger() -> dict[str, dict[str, object]]:
 
 def _expected_pins() -> dict[str, dict[str, object]]:
     pins: dict[str, dict[str, object]] = {}
-    for tag, identity in _MANIFESTLESS_MISSING_MIGRATOR.items():
+    for tag, identity in {
+        **_PRE_V1201_MANIFESTLESS_MISSING_MIGRATOR,
+        **_MANIFESTLESS_MISSING_MIGRATOR,
+    }.items():
         pins[tag] = {
             "kind": "manifestless-missing-migrator",
             "role": "installed-source",
@@ -370,15 +413,14 @@ def _expected_pins() -> dict[str, dict[str, object]]:
             "migrator_blob": None,
             "unexpected_nonregular_paths": (),
         }
-    pins["v1.20.1"].update(
-        {
-            "shipped_symlink": {
-                "path": ".pi/agent/extensions/dex",
-                "blob": "f1c88c92cea996705f982e902bafb758156aef52",
-                "target": "../../../pi-extensions/dex",
-            },
-        }
-    )
+    shipped_symlink = {
+        "path": ".pi/agent/extensions/dex",
+        "blob": "f1c88c92cea996705f982e902bafb758156aef52",
+        "target": "../../../pi-extensions/dex",
+    }
+    pins["v1.20.1"].update({"shipped_symlink": shipped_symlink})
+    for tag in _PRE_V1201_SHIPPED_SYMLINK_TAGS:
+        pins[tag].update({"shipped_symlink": shipped_symlink})
     pins["dist/release/v1.61.0-774437a"] = {
         "kind": "complete-manifest-retired-paths",
         "role": "installed-source",
@@ -789,6 +831,13 @@ def test_historic_ledger_is_exactly_the_closed_frozen_set() -> None:
 
     assert _ledger() == _expected_pins()
     assert len(_MANIFESTLESS_MISSING_MIGRATOR) == 13
+    assert len(_PRE_V1201_MANIFESTLESS_MISSING_MIGRATOR) == 4
+    assert [pin.tag for pin in bridge.PRE_V1201_MANIFESTLESS_RELEASES] == [
+        "v1.0.0",
+        "v1.18.1",
+        "dist/release/v1.18.1-db9382a",
+        "v1.20.0",
+    ]
     assert len(_V175_OMISSIONS) == 13
     assert len(_NATIVE_MIGRATOR_TRANSPORT) == 4
 
@@ -1833,3 +1882,1838 @@ def test_exact_unbound_journey_source_uses_real_git_identity_and_artifact_blobs(
         ),
     )
     assert bridge.exact_unbound_journey_source(repository, pin.release.tag, catalog_pin) is None
+
+
+_V1181_USER_FILES = {
+    "00-Inbox/Meetings/2026-01-15 - Customer Call.md": (
+        b"# Customer Call\nprivate meeting notes\n"
+    ),
+    "03-Tasks/Tasks.md": b"- [ ] Keep the private task ^task-20260115-001\n",
+    "03-Tasks/Private_Followups.md": b"- [ ] A task that only exists in this vault\n",
+    ".claude/skills-custom/keep-this-skill/SKILL.md": (
+        b"# Keep this skill\nuser-owned custom skill\n"
+    ),
+    ".claude/skills/keep-this-skill/SKILL.md": (
+        b"# Keep this skill\nuser-owned live custom skill\n"
+    ),
+}
+# Historic 1.18.1 still tracked a seed Tasks.md. Personal files added later
+# must stay off the write set; the seed path is asserted on disk instead.
+_V1181_USER_ONLY_PATHS = frozenset(_V1181_USER_FILES) - {"03-Tasks/Tasks.md"}
+
+
+def _write_v1181_user_files(repository: Path) -> dict[str, bytes]:
+    payload = dict(_V1181_USER_FILES)
+    claude = repository / "CLAUDE.md"
+    payload["CLAUDE.md"] = claude.read_bytes() + (
+        b"\n## USER_EXTENSIONS_START\n"
+        b"Do not overwrite my custom instruction.\n"
+        b"## USER_EXTENSIONS_END\n"
+    )
+    for relative, content in payload.items():
+        path = repository / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    return payload
+
+
+def _assert_user_files_unchanged(repository: Path, payload: dict[str, bytes]) -> None:
+    for relative, content in payload.items():
+        assert (repository / relative).read_bytes() == content
+
+
+def test_pre_v1201_pins_authorize_their_real_git_trees(tmp_path: Path) -> None:
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+    for pin in bridge.PRE_V1201_MANIFESTLESS_RELEASES:
+        repository = _historic_checkout(tmp_path / pin.commit, pin)
+        authorization = bridge._legacy_topology_authorization(
+            repository, impossible_fallback
+        )
+        assert authorization is not None
+        assert authorization.release == pin
+        assert authorization.kind == "absent-inputs"
+
+
+def test_v1181_combined_vault_bridges_and_preserves_user_files(tmp_path: Path) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    repository = _historic_checkout(tmp_path, pin)
+    payload = _write_v1181_user_files(repository)
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+
+    authorization = bridge._legacy_topology_authorization(
+        repository, impossible_fallback
+    )
+    assert authorization is not None
+    assert authorization.release.tag == "v1.18.1"
+    assert authorization.release.commit == pin.commit
+    _assert_user_files_unchanged(repository, payload)
+
+    adapter, service = _delivery_adapter(tmp_path, repository)
+    service.commit = pin.commit
+    _git(repository, "update-ref", "refs/dex/installed", pin.commit)
+    entries = adapter.build_and_preview_delivered_release(repository, {})
+    write_paths = {entry.path for entry in entries}
+    assert write_paths.isdisjoint(_V1181_USER_ONLY_PATHS)
+    _assert_user_files_unchanged(repository, payload)
+
+
+def test_v1181_still_matches_after_later_same_package_commits_and_a_retargeted_tag(
+    tmp_path: Path,
+) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    nearby = bridge.PRE_V1201_MANIFESTLESS_RELEASES[2]
+    repository = _historic_checkout(tmp_path, pin)
+    payload = _write_v1181_user_files(repository)
+    tracked = repository / "README.md"
+    tracked.write_bytes(tracked.read_bytes() + b"\nlocal vault note\n")
+    _git(repository, "add", "--", "README.md")
+    _git(repository, "commit", "--quiet", "-m", "user notes on a 1.18.1 vault")
+    head = _git(repository, "rev-parse", "HEAD^{commit}")
+    _git(repository, "update-ref", f"refs/tags/{pin.tag}", head)
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+
+    assert bridge._matches_historic_release(repository, pin) is False
+    assert bridge._matches_historic_package_origin(repository, pin) is True
+    assert bridge._matches_historic_package_origin(repository, nearby) is False
+    authorization = bridge._legacy_topology_authorization(
+        repository, impossible_fallback
+    )
+    assert authorization is not None
+    assert authorization.release == pin
+    _assert_user_files_unchanged(repository, payload)
+
+
+def test_v1181_pin_mutations_and_unknown_combined_layouts_are_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    nearby = bridge.PRE_V1201_MANIFESTLESS_RELEASES[2]
+    repository = _historic_checkout(tmp_path, pin)
+    payload = _write_v1181_user_files(repository)
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+    monkeypatch.setattr(bridge, "MANIFESTLESS_SEMANTIC_RELEASES", ())
+    monkeypatch.setattr(bridge, "MISSING_MIGRATOR_RELEASES", ())
+    monkeypatch.setattr(bridge, "PRE_V1201_MANIFESTLESS_RELEASES", (pin,))
+
+    assert bridge._supported_legacy_topology(repository, impossible_fallback) is True
+
+    mutations = (
+        replace(pin, commit=nearby.commit),
+        replace(pin, tree=nearby.tree),
+    )
+    for mutation in mutations:
+        monkeypatch.setattr(bridge, "PRE_V1201_MANIFESTLESS_RELEASES", (mutation,))
+        assert bridge._supported_legacy_topology(repository, impossible_fallback) is False
+    monkeypatch.setattr(bridge, "PRE_V1201_MANIFESTLESS_RELEASES", (pin,))
+
+    package = repository / bridge._PACKAGE_RELATIVE
+    original_package = package.read_bytes()
+    package.write_text('{"name":"dex-pkm","version":"9.9.9"}\n', encoding="utf-8")
+    assert bridge._supported_legacy_topology(repository, impossible_fallback) is False
+    package.write_bytes(original_package)
+    _assert_user_files_unchanged(repository, payload)
+
+    unknown = tmp_path / "unknown-combined"
+    subprocess.run(["git", "init", "--quiet", str(unknown)], check=True)
+    (unknown / "package.json").write_text(
+        '{"name":"dex-pkm","version":"1.19.99"}\n',
+        encoding="utf-8",
+    )
+    _git(unknown, "add", "--", "package.json")
+    _git(unknown, "commit", "--quiet", "-m", "unknown combined layout")
+    notes = unknown / "00-Inbox" / "private.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_bytes(b"leave this note alone\n")
+    monkeypatch.setattr(bridge, "PRE_V1201_MANIFESTLESS_RELEASES", ())
+    assert bridge._legacy_topology_authorization(unknown, impossible_fallback) is None
+    assert (
+        "not one of the historic layouts this bridge knows how to start from"
+        in bridge._topology_refusal_detail(unknown, "invalid-combined")
+    )
+    assert notes.read_bytes() == b"leave this note alone\n"
+    _assert_user_files_unchanged(repository, payload)
+
+
+@pytest.mark.parametrize(
+    "pin",
+    bridge.PRE_V1201_MANIFESTLESS_RELEASES,
+    ids=lambda pin: pin.tag.replace("/", "-"),
+)
+def test_pre_v1201_delivery_preview_accepts_exact_trees(
+    tmp_path: Path,
+    pin: bridge.HistoricReleasePin,
+) -> None:
+    repository = _historic_checkout(tmp_path, pin)
+    adapter, service = _delivery_adapter(tmp_path, repository)
+    service.commit = pin.commit
+    _git(repository, "update-ref", "refs/dex/installed", pin.commit)
+
+    entries = adapter.build_and_preview_delivered_release(repository, {})
+
+    assert "System/.installed-files.manifest" not in {entry.path for entry in entries}
+    if pin.commit not in bridge._SHIPPED_SYMLINK_COMMITS:
+        assert bridge._LEGACY_SHIPPED_SYMLINK_RELATIVE.as_posix() not in {
+            entry.path for entry in entries
+        }
+    for entry in entries:
+        apply_update.portable_contract.resolve(entry.path)
+
+
+def _customize_v1181_package_json(package: Path) -> bytes:
+    payload = json.loads(package.read_text(encoding="utf-8"))
+    scripts = dict(payload.get("scripts") or {})
+    scripts["keep-this"] = "echo custom"
+    payload["scripts"] = scripts
+    payload["description"] = str(payload.get("description") or "") + " (local vault)"
+    payload["dexLocal"] = {"owner": "vault-owner", "keep": True}
+    payload["homepage"] = "https://example.invalid/my-dex"
+    customized = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    package.write_bytes(customized)
+    return customized
+
+
+def _disconnected_v1181_vault(tmp_path: Path, pin: bridge.HistoricReleasePin) -> Path:
+    """A downloaded copy: 1.18.1 core files, unrelated git, custom package.json."""
+
+    source = _historic_checkout(tmp_path / "source", pin)
+    vault = tmp_path / "downloaded-vault"
+    shutil.copytree(source, vault, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    _customize_v1181_package_json(vault / "package.json")
+    subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
+    _git(vault, "add", "--all")
+    _git(vault, "commit", "--quiet", "-m", "downloaded dex copy with local notes")
+    _git(vault, "remote", "add", "private", "https://example.invalid/private.git")
+    _git(vault, "remote", "add", "upstream", "https://example.invalid/upstream.git")
+    return vault
+
+
+def test_merge_package_json_keeps_user_additions_and_takes_new_version() -> None:
+    historic = (
+        b'{\n  "name": "dex-pkm",\n  "version": "1.18.1",\n'
+        b'  "scripts": {\n    "a": "one"\n  }\n}\n'
+    )
+    user = (
+        b'{\n  "name": "dex-pkm",\n  "version": "1.18.1",\n'
+        b'  "scripts": {\n    "a": "one",\n    "keep-this": "echo custom"\n  },\n'
+        b'  "dexLocal": true\n}\n'
+    )
+    foundation = (
+        b'{\n  "name": "dex-pkm",\n  "version": "1.81.16",\n'
+        b'  "scripts": {\n    "b": "two"\n  }\n}\n'
+    )
+    merged = json.loads(bridge._merge_package_json(foundation, user, historic))
+    assert merged["version"] == "1.81.16"
+    assert merged["scripts"]["b"] == "two"
+    assert merged["scripts"]["keep-this"] == "echo custom"
+    assert merged["dexLocal"] is True
+
+
+def test_package_rule_agrees_across_bridge_and_current_planner(tmp_path: Path) -> None:
+    foundation = b'{"version":"1.97.37","name":"dex-pkm","scripts":{"shared":"dex"}}'
+    user = b'{"version":"1.18.1","name":"custom","scripts":{"shared":"user","extra":"local"},"extra":true}'
+    (tmp_path / "package.json").write_bytes(user)
+    expected = {"version": "1.97.37", "name": "dex-pkm", "scripts": {"shared": "dex", "extra": "local"}, "extra": True}
+    bridged = bridge._merge_package_json(foundation, user, b"{}")
+    current = apply_update._compose_package_json(foundation, tmp_path)
+    assert bridged == current
+    assert json.loads(current) == expected
+
+
+def test_package_compose_keeps_shipped_bytes_when_there_are_no_user_additions(
+    tmp_path: Path,
+) -> None:
+    foundation = b'{\n  "name": "dex-pkm",\n  "version": "1.97.37"\n}'
+    (tmp_path / "package.json").write_bytes(foundation)
+    assert apply_update._compose_package_json(foundation, tmp_path) is foundation
+    assert bridge._merge_package_json(foundation, foundation, b"{}") is foundation
+
+
+def test_v1181_downloaded_copy_with_unrelated_git_and_custom_package_json(
+    tmp_path: Path,
+) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault = _disconnected_v1181_vault(tmp_path, pin)
+    payload = _write_v1181_user_files(vault)
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+
+    assert bridge._matches_historic_package_origin(vault, pin) is False
+    assert bridge._matches_historic_core_files(vault, pin) is True
+    authorization = bridge._legacy_topology_authorization(vault, impossible_fallback)
+    assert authorization is not None
+    assert authorization.release == pin
+    assert authorization.package_digest is None
+    diff = bridge._package_json_diff(vault, pin)
+    assert diff is not None
+    assert "keep-this" in diff
+    assert "dexLocal" in diff
+    _assert_user_files_unchanged(vault, payload)
+
+    historic_package = bridge._historic_package_bytes(vault, pin)
+    assert historic_package is not None
+    foundation = (
+        b'{\n  "name": "dex-pkm",\n  "version": "1.81.16",\n'
+        b'  "scripts": {\n    "meeting-sync": "node replacement"\n  }\n}\n'
+    )
+    merged = json.loads(
+        bridge._merge_package_json(
+            foundation,
+            (vault / "package.json").read_bytes(),
+            historic_package,
+        )
+    )
+    assert merged["version"] == "1.81.16"
+    assert merged["scripts"]["keep-this"] == "echo custom"
+    assert merged["dexLocal"] == {"owner": "vault-owner", "keep": True}
+    core_file = vault / "core" / "mcp" / "work_server.py"
+    original_core = core_file.read_bytes()
+    core_file.write_bytes(original_core + b"\n# tampered core file\n")
+    mixed = bridge._legacy_topology_authorization(vault, impossible_fallback)
+    assert mixed is not None
+    assert mixed.release == pin
+    assert mixed.match_score is not None
+    assert mixed.match_score.different >= 1
+    assert mixed.match_score.is_strong()
+    core_file.write_bytes(original_core)
+    _assert_user_files_unchanged(vault, payload)
+
+
+def test_v1181_delivery_composer_merges_custom_package_json(tmp_path: Path) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    repository = _historic_checkout(tmp_path, pin)
+    _customize_v1181_package_json(repository / "package.json")
+    adapter, _service = _delivery_adapter(tmp_path, repository)
+    _git(repository, "update-ref", "refs/dex/installed", pin.commit)
+    foundation = (
+        b'{\n  "name": "dex-pkm",\n  "version": "1.81.16",\n'
+        b'  "private": true\n}\n'
+    )
+
+    with adapter._legacy_delivery_source():
+        composer = apply_update.COMPOSERS["package.json"]
+        merged = json.loads(composer(foundation, repository))
+
+    assert merged["version"] == "1.81.16"
+    assert merged["scripts"]["keep-this"] == "echo custom"
+    assert merged["dexLocal"] == {"owner": "vault-owner", "keep": True}
+
+
+def test_disconnected_unknown_layout_still_refuses(tmp_path: Path) -> None:
+    vault = tmp_path / "unknown-download"
+    vault.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
+    (vault / "package.json").write_text(
+        '{"name":"dex-pkm","version":"1.18.1","scripts":{}}\n',
+        encoding="utf-8",
+    )
+    notes = vault / "00-Inbox" / "private.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_bytes(b"leave this note alone\n")
+    _git(vault, "add", "--", "package.json")
+    _git(vault, "commit", "--quiet", "-m", "unknown downloaded copy")
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+    assert bridge._legacy_topology_authorization(vault, impossible_fallback) is None
+    refusal = bridge._topology_refusal_detail(vault, "invalid-combined")
+    assert "not one of the historic layouts this bridge knows how to start from" in refusal
+    assert "too weak to start from" in refusal
+    assert notes.read_bytes() == b"leave this note alone\n"
+
+
+def _mixed_custom_v1181_vault(tmp_path: Path, pin: bridge.HistoricReleasePin) -> tuple:
+    """Unrelated git, custom package.json, edited and missing core files, custom hook."""
+
+    vault = _disconnected_v1181_vault(tmp_path, pin)
+    payload = _write_v1181_user_files(vault)
+    core_files = sorted(
+        path
+        for path in vault.rglob("*")
+        if path.is_file()
+        and not path.is_symlink()
+        and path.relative_to(vault).parts[0] in {"core", ".scripts", "scripts"}
+    )
+    edited = core_files[:4]
+    missing = core_files[4:7]
+    for path in edited:
+        path.write_bytes(path.read_bytes() + b"\n# vault-local change\n")
+    for path in missing:
+        path.unlink()
+    hook = vault / ".claude" / "hooks" / "user-keep.cjs"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("module.exports = { keep: true };\n", encoding="utf-8")
+    settings = vault / ".claude" / "settings.json"
+    settings.write_text(
+        json.dumps({"permissions": {"allow": ["Bash(echo custom)"]}, "keep": True})
+        + "\n",
+        encoding="utf-8",
+    )
+    return vault, payload, edited, missing, hook
+
+
+def test_customised_downloaded_copy_authorizes_closest_release_and_classifies(
+    tmp_path: Path,
+) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault, payload, edited, missing, hook = _mixed_custom_v1181_vault(tmp_path, pin)
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+
+    assert bridge._matches_historic_package_origin(vault, pin) is False
+    assert bridge._matches_historic_core_files(vault, pin) is False
+    authorization = bridge._legacy_topology_authorization(vault, impossible_fallback)
+    assert authorization is not None
+    assert authorization.release.commit in {
+        item.commit for item in bridge.PRE_V1201_MANIFESTLESS_RELEASES
+    }
+    assert authorization.match_score is not None
+    assert authorization.match_score.is_strong()
+    assert "of" in authorization.match_score.format()
+    classes = {
+        item.relative: item.status
+        for item in bridge._classify_historic_files(vault, authorization.release)
+    }
+    for path in edited:
+        relative = path.relative_to(vault).as_posix()
+        if relative in classes:
+            assert classes[relative] == "customised"
+    for path in missing:
+        relative = path.relative_to(vault).as_posix()
+        if relative in classes:
+            assert classes[relative] == "missing"
+    assert classes.get("package.json") == "merge"
+    lines: list[str] = []
+    bridge._emit_customisation_register(vault, authorization, lines.append)
+    joined = "\n".join(lines)
+    assert "Closest known Dex:" in joined
+    assert "Files you customised" in joined
+    assert "Settings files Dex will merge" in joined
+    assert "missing here" in joined
+    assert hook.read_text(encoding="utf-8") == "module.exports = { keep: true };\n"
+    _assert_user_files_unchanged(vault, payload)
+
+
+def test_filter_keeps_customised_skips_missing_and_patches_next_planner(
+    tmp_path: Path,
+) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault, payload, edited, missing, hook = _mixed_custom_v1181_vault(tmp_path, pin)
+    foundation_planner = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._APPLY_UPDATE_RELATIVE}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched = bridge._patch_foundation_apply_update(foundation_planner)
+    assert b"customised relative to the installed release" in patched
+    assert b"missing from the live install; not recreated" in patched
+    assert b"not in the installed Dex release; left in place" in patched
+    assert b"symlink kept; Dex will not follow or write through it" in patched
+    assert b"symlinked parent " in patched
+    assert b"System/.installed-files.manifest" in patched
+    assert b".dex-new" in patched
+    foundation_walker = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._FILESYSTEM_RELATIVE}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched_walker = bridge._patch_foundation_filesystem(foundation_walker)
+    assert b"DEFAULT_MAX_ENTRIES = 2_000_000" in patched_walker
+    foundation_service = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._SERVICE_RELATIVE}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched_service = bridge._patch_foundation_service(foundation_service)
+    assert b"so Dex will not apply an update from a partial list" in patched_service
+    assert b"filesystem inventory reached its configured entry bound" in patched_service
+    assert b"vault_file_entries_omitted" in patched_service
+
+    plan = apply_update.UpdatePlan(
+        (
+            apply_update.PlanEntry(edited[0].relative_to(vault).as_posix(), b"new-core\n", 0o644),
+            apply_update.PlanEntry(missing[0].relative_to(vault).as_posix(), b"recreated\n", 0o644),
+            apply_update.PlanEntry("core/brand-new.py", b"NEW = True\n", 0o644),
+            apply_update.PlanEntry(bridge._APPLY_UPDATE_RELATIVE, foundation_planner, 0o644),
+            apply_update.PlanEntry(bridge._FILESYSTEM_RELATIVE, foundation_walker, 0o644),
+            apply_update.PlanEntry(bridge._SERVICE_RELATIVE, foundation_service, 0o644),
+        ),
+        (
+            edited[0].relative_to(vault).as_posix(),
+            missing[0].relative_to(vault).as_posix(),
+            "core/brand-new.py",
+            bridge._APPLY_UPDATE_RELATIVE,
+            bridge._FILESYSTEM_RELATIVE,
+            bridge._SERVICE_RELATIVE,
+        ),
+        (),
+        (),
+        (),
+        (),
+        (),
+        (),
+    )
+    filtered = bridge._filter_customised_delivery_plan(
+        plan, vault, pin, apply_update.UpdatePlan
+    )
+    relatives = {entry.relative: entry.content for entry in filtered.entries}
+    edited_relative = edited[0].relative_to(vault).as_posix()
+    assert edited_relative not in relatives
+    assert f"{edited_relative}.dex-new" in relatives
+    assert relatives[f"{edited_relative}.dex-new"] == b"new-core\n"
+    assert missing[0].relative_to(vault).as_posix() not in relatives
+    assert relatives["core/brand-new.py"] == b"NEW = True\n"
+    assert relatives[bridge._APPLY_UPDATE_RELATIVE] == patched
+    assert relatives[bridge._FILESYSTEM_RELATIVE] == patched_walker
+    assert relatives[bridge._SERVICE_RELATIVE] == patched_service
+    assert edited_relative in filtered.kept
+    assert missing[0].relative_to(vault).as_posix() in filtered.kept
+    assert hook.read_text(encoding="utf-8") == "module.exports = { keep: true };\n"
+    _assert_user_files_unchanged(vault, payload)
+
+
+def test_filter_keeps_shipped_file_under_symlinked_parent(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    outside = tmp_path / "product" / "calendar-setup"
+    outside.mkdir(parents=True)
+    skill = outside / "SKILL.md"
+    skill.write_text("user product skill\n", encoding="utf-8")
+    parent = vault / ".claude" / "skills" / "calendar-setup"
+    parent.parent.mkdir(parents=True)
+    parent.symlink_to(outside)
+    relative = ".claude/skills/calendar-setup/SKILL.md"
+    plan = apply_update.UpdatePlan(
+        (apply_update.PlanEntry(relative, b"# shipped Dex skill\n", 0o644),),
+        (relative,),
+        (),
+        (),
+        (),
+        (),
+        (),
+        (),
+    )
+
+    filtered = bridge._filter_symlinked_parent_delivery_plan(
+        plan, vault, apply_update.UpdatePlan
+    )
+
+    assert relative not in {entry.relative for entry in filtered.entries}
+    assert relative not in filtered.replaced
+    assert relative in filtered.kept
+    reasons = dict(filtered.kept_reasons)
+    assert "symlinked parent" in reasons[relative]
+    assert parent.is_symlink()
+    assert skill.read_text(encoding="utf-8") == "user product skill\n"
+
+
+def test_filter_honours_customised_vault_and_lists_every_write(
+    tmp_path: Path,
+) -> None:
+    """Deletes and overwrites follow the official historic tree, not the live Git history."""
+
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault = _historic_checkout(tmp_path, pin)
+    agents = vault / ".agents" / "skills" / "anthropic-xlsx" / "SKILL.md"
+    agents.parent.mkdir(parents=True)
+    agents.write_text("# user anthropic skill\n", encoding="utf-8")
+    extra_skill = vault / ".claude" / "skills" / "user-keep" / "SKILL.md"
+    extra_skill.parent.mkdir(parents=True, exist_ok=True)
+    extra_skill.write_text("# user skill\n", encoding="utf-8")
+    hook = vault / ".claude" / "hooks" / "session-start.sh"
+    original_hook = hook.read_bytes()
+    hook.write_bytes(original_hook + b"\n# user cron\n")
+    gitignore = vault / ".gitignore"
+    gitignore.write_bytes(gitignore.read_bytes() + b"\n# user ignore\n")
+    untouched = vault / ".claude" / "hooks" / "session-end.sh"
+    untouched_bytes = untouched.read_bytes()
+    occupying = vault / ".claude" / "hooks" / "user-keep.cjs"
+    occupying.write_text("module.exports = { keep: true };\n", encoding="utf-8")
+    manifest = vault / "System" / ".installed-files.manifest"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    stale_manifest = b"# stale user-side installed-files list\n"
+    manifest.write_bytes(stale_manifest)
+    shipped_manifest = b"# shipped foundation installed-files list\n"
+    (vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE).parent.mkdir(parents=True, exist_ok=True)
+    (vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE).write_text(
+        "/* leftover after split */\n", encoding="utf-8"
+    )
+
+    assert bridge._legacy_topology_authorization(vault) is None
+    closest = bridge._closest_historic_release(vault)
+    assert closest is not None
+    assert closest.commit == pin.commit
+
+    agents_relative = agents.relative_to(vault).as_posix()
+    extra_relative = extra_skill.relative_to(vault).as_posix()
+    hook_relative = hook.relative_to(vault).as_posix()
+    gitignore_relative = gitignore.relative_to(vault).as_posix()
+    untouched_relative = untouched.relative_to(vault).as_posix()
+    occupying_relative = occupying.relative_to(vault).as_posix()
+    manifest_relative = manifest.relative_to(vault).as_posix()
+    plan = apply_update.UpdatePlan(
+        (
+            apply_update.PlanEntry(agents_relative, None, 0o644),
+            apply_update.PlanEntry(extra_relative, None, 0o644),
+            apply_update.PlanEntry(hook_relative, b"#!/bin/sh\n# shipped\n", 0o755),
+            apply_update.PlanEntry(gitignore_relative, b"# shipped ignore\n", 0o644),
+            apply_update.PlanEntry(untouched_relative, b"#!/bin/sh\n# new end\n", 0o755),
+            apply_update.PlanEntry(occupying_relative, b"module.exports = { dex: true };\n", 0o644),
+            apply_update.PlanEntry(manifest_relative, shipped_manifest, 0o644),
+        ),
+        (hook_relative, gitignore_relative, untouched_relative, occupying_relative),
+        (),
+        (),
+        (agents_relative, extra_relative),
+        (),
+        (),
+        (),
+    )
+    filtered = bridge._filter_customised_delivery_plan(
+        plan, vault, pin, apply_update.UpdatePlan
+    )
+    relatives = {entry.relative: entry.content for entry in filtered.entries}
+    assert agents_relative not in relatives
+    assert extra_relative not in relatives
+    assert hook_relative not in relatives
+    assert gitignore_relative not in relatives
+    assert occupying_relative not in relatives
+    assert relatives[untouched_relative] == b"#!/bin/sh\n# new end\n"
+    assert relatives[manifest_relative] == shipped_manifest
+    assert f"{manifest_relative}.dex-new" not in relatives
+    assert relatives[f"{hook_relative}.dex-new"] == b"#!/bin/sh\n# shipped\n"
+    assert relatives[f"{occupying_relative}.dex-new"] == (
+        b"module.exports = { dex: true };\n"
+    )
+    assert f"{gitignore_relative}.dex-new" not in relatives
+    assert agents_relative in filtered.kept
+    assert extra_relative in filtered.kept
+    assert hook_relative in filtered.kept
+    assert gitignore_relative in filtered.kept
+    assert occupying_relative in filtered.kept
+    assert agents_relative not in filtered.pruned
+    assert extra_relative not in filtered.pruned
+    assert hook.read_bytes() == original_hook + b"\n# user cron\n"
+    assert gitignore.read_bytes().endswith(b"# user ignore\n")
+    assert untouched.read_bytes() == untouched_bytes
+    assert occupying.read_text(encoding="utf-8") == "module.exports = { keep: true };\n"
+
+    report = bridge._honour_report_from_plan(filtered, vault, pin)
+    lines: list[str] = []
+    bridge._emit_delivery_honour_report(report, lines.append)
+    preview = "\n".join(lines)
+    assert f"This update will overwrite {len(report.overwrites)} files" in preview
+    assert f"This update will delete {len(report.deletes)} Dex files" in preview
+    assert "kept, with Dex's new version saved beside them as .dex-new" in preview
+    assert f"  {untouched_relative}" in preview
+    assert f"  {hook_relative} → {hook_relative}.dex-new" in preview
+    assert f"  {occupying_relative} → {occupying_relative}.dex-new" in preview
+    assert f"  {agents_relative}" in preview
+    assert f"  {extra_relative}" in preview
+    assert f"  {gitignore_relative}" in preview
+    assert agents_relative not in report.deletes
+    assert extra_relative not in report.deletes
+    assert hook_relative not in report.overwrites
+    assert gitignore_relative not in report.overwrites
+    assert occupying_relative not in report.overwrites
+    assert untouched_relative in report.overwrites
+    assert manifest_relative in report.overwrites
+    assert manifest.read_bytes() == stale_manifest
+
+
+def test_weak_core_match_still_refuses_and_prints_score(tmp_path: Path) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault = _disconnected_v1181_vault(tmp_path, pin)
+    core_files = [
+        path
+        for path in vault.rglob("*")
+        if path.is_file()
+        and not path.is_symlink()
+        and path.relative_to(vault).parts[0] in {"core", ".scripts", "scripts"}
+    ]
+    for path in core_files[3:]:
+        path.unlink()
+    for path in core_files[:3]:
+        path.write_bytes(b"not dex\n")
+    impossible_fallback = replace(
+        bridge.LEGACY_TOPOLOGY_FOUNDATION,
+        tag="v9.9.9",
+        commit="0" * 40,
+        tree="0" * 40,
+    )
+    assert bridge._legacy_topology_authorization(vault, impossible_fallback) is None
+    refusal = bridge._topology_refusal_detail(vault, "invalid-combined")
+    assert "too weak to start from" in refusal
+    assert " of " in refusal
+
+
+def test_rewrite_pinned_migrator_keeps_shortcuts_and_excluded_trees() -> None:
+    original = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._TOPOLOGY_MIGRATOR_RELATIVE.as_posix()}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched = bridge._rewrite_pinned_migrator(original)
+    assert b"P2 refused symlinked vault entries" not in patched
+    assert b"symlink kept; Dex will not follow or write through it" in patched
+    assert b".claude/worktrees" in patched
+    assert b"DEX_CUSTOMISED_PATHS_FILE" in patched
+    assert b"does not share Dex Git history" in patched
+    assert b"paths: fromEnv" in patched
+
+
+def test_split_preview_keeps_shortcuts_and_puts_user_extensions_on_the_user_side() -> None:
+    """The split preview must keep the amendment 744 classification rules."""
+
+    assert apply_update.USER_EXTENSION_BRAIN_PREFIXES == (
+        ".agents/skills/",
+        ".claude/skills/",
+        ".claude/hooks/",
+        ".claude/worktrees/",
+    )
+    original = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._TOPOLOGY_MIGRATOR_RELATIVE.as_posix()}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched = bridge._rewrite_pinned_migrator(original)
+    assert b"symlink kept; Dex will not follow or write through it" in patched
+    assert b".claude/worktrees" in patched
+    assert b"does not share Dex Git history" in patched
+    assert b"Customised Dex files are listed in the rescue preview" in patched
+    assert bridge._USER_CONTENT_KEEP_PREFIXES == (
+        ".agents/skills/",
+        ".claude/skills/",
+        ".claude/hooks/",
+        ".claude/worktrees/",
+    )
+    patched_planner = bridge._patch_foundation_apply_update(
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(Path(__file__).resolve().parents[2]),
+                "show",
+                f"{bridge.FOUNDATION.commit}:{bridge._APPLY_UPDATE_RELATIVE}",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+    assert b"customised relative to the installed release" in patched_planner
+    assert b"not in the installed Dex release; left in place" in patched_planner
+
+
+def test_downloaded_bridge_does_not_treat_temp_parent_as_dex_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    download = tmp_path / "dex-update-bridge.abc123"
+    download.mkdir()
+    script = download / "dex-update-bridge.py"
+    script.write_text("# downloaded rescue\n", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    planted = tmp_path / "core" / "migrations" / "v1-to-v2-brain-vault-split.cjs"
+    planted.parent.mkdir(parents=True)
+    planted.write_text(
+        "P2 refused symlinked vault entries\n"
+        "// symlink kept; Dex will not follow or write through it\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bridge, "__file__", str(script))
+    assert bridge._bridge_checkout_root() is None
+
+
+def test_downloaded_bridge_named_scripts_does_not_use_a_planted_migrator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rescue saved as scripts/dex_update_bridge.py under a fake .git is not Dex."""
+
+    root = tmp_path / "plant"
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True)
+    script = scripts / "dex_update_bridge.py"
+    script.write_text("# downloaded rescue\n", encoding="utf-8")
+    (root / ".git").mkdir()
+    planted = root / "core" / "migrations" / "v1-to-v2-brain-vault-split.cjs"
+    planted.parent.mkdir(parents=True)
+    planted.write_text(
+        "P2 refused symlinked vault entries\n"
+        "// symlink kept; Dex will not follow or write through it\n"
+        "process.exit(42);\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bridge, "__file__", str(script))
+    assert bridge._bridge_checkout_root() is None
+    original = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(Path(__file__).resolve().parents[2]),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._TOPOLOGY_MIGRATOR_RELATIVE.as_posix()}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched = bridge._patch_foundation_migrator(original)
+    assert b"process.exit(42);" not in patched
+    assert b"symlink kept; Dex will not follow or write through it" in patched
+
+
+def test_downloaded_bridge_named_scripts_does_not_use_working_tree_migrator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real v1.81.16 Git store still cannot supply a planted working-tree converter."""
+
+    source = Path(__file__).resolve().parents[2]
+    plant = tmp_path / "plant"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--shared", "--no-checkout", str(source), str(plant)],
+        check=True,
+    )
+    scripts = plant / "scripts"
+    scripts.mkdir(parents=True)
+    script = scripts / "dex_update_bridge.py"
+    script.write_text("# downloaded rescue\n", encoding="utf-8")
+    planted = plant / "core" / "migrations" / "v1-to-v2-brain-vault-split.cjs"
+    planted.parent.mkdir(parents=True)
+    planted.write_text(
+        "P2 refused symlinked vault entries\n"
+        "// symlink kept; Dex will not follow or write through it\n"
+        "process.exit(42);\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bridge, "__file__", str(script))
+    root = bridge._bridge_checkout_root()
+    assert root == plant.resolve()
+    original = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(source),
+            "show",
+            f"{bridge.FOUNDATION.commit}:{bridge._TOPOLOGY_MIGRATOR_RELATIVE.as_posix()}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    patched = bridge._patch_foundation_migrator(original)
+    assert b"process.exit(42);" not in patched
+    assert b"symlink kept; Dex will not follow or write through it" in patched
+
+
+def test_in_repo_bridge_still_finds_the_dex_checkout() -> None:
+    root = bridge._bridge_checkout_root()
+    assert root is not None
+    assert (root / "scripts" / "dex_update_bridge.py").is_file()
+    assert (root / bridge._TOPOLOGY_MIGRATOR_RELATIVE).is_file()
+
+
+def test_rollback_incomplete_update_refuses_changed_notes(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(vault)], check=True)
+    _git(vault, "config", "user.name", "Dex Tests")
+    _git(vault, "config", "user.email", "update@example.com")
+    note = vault / "note.md"
+    note.write_text("before\n", encoding="utf-8")
+    _git(vault, "add", "--", "note.md")
+    _git(vault, "commit", "--quiet", "-m", "before")
+    _git(vault, "tag", "backup-before-dex-update-20260101-010101")
+    note.write_text("after\n", encoding="utf-8")
+    _git(vault, "add", "--", "note.md")
+    _git(vault, "commit", "--quiet", "-m", "after")
+    journal = vault / "System" / ".dex" / "migration-v2-state.json"
+    journal.parent.mkdir(parents=True)
+    journal.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "mode": "auto",
+                "status": "starting",
+                "phase": "P2",
+                "lastCompleted": "P1",
+                "nextPhase": 2,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    class _Service:
+        def restore_topology_migration(self, root: Path) -> dict[str, object]:
+            raise RuntimeError(
+                "topology migration refused: unsupported migrator mode --restore"
+            )
+
+    with pytest.raises(bridge.BridgeError, match="changed since the backup"):
+        bridge._rollback_incomplete_update(
+            vault,
+            _Service(),  # type: ignore[arg-type]
+            output_fn=lambda _message: None,
+        )
+    assert note.read_text(encoding="utf-8") == "after\n"
+    assert journal.exists()
+
+
+def test_historic_release_paths_are_the_closed_tree(tmp_path: Path) -> None:
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault = _historic_checkout(tmp_path, pin)
+    paths = bridge._historic_release_paths(vault, pin)
+    assert "core/mcp/work_server.py" in paths
+    assert ".claude/worktrees/snapshot/cloned-core.js" not in paths
+    assert ".claude/skills/keep-this-skill/SKILL.md" not in paths
+
+
+_P2_STARTING_JOURNAL = {
+    "schemaVersion": 1,
+    "mode": "auto",
+    "status": "starting",
+    "phase": "P2",
+    "lastCompleted": "P1",
+    "nextPhase": 2,
+}
+
+
+@contextmanager
+def _real_v18116_lifecycle_service(tmp_path: Path, *, patch_keep_policy: bool = False):
+    """Load the pinned v1.81.16 lifecycle for one test, then restore this process's core."""
+
+    source = tmp_path / "foundation-v18116"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--no-checkout",
+            str(Path(__file__).resolve().parents[2]),
+            str(source),
+        ],
+        check=True,
+    )
+    _git(source, "checkout", "--quiet", "--detach", bridge.FOUNDATION.commit)
+    if patch_keep_policy:
+        apply_path = source / bridge._APPLY_UPDATE_RELATIVE
+        apply_path.write_bytes(
+            bridge._patch_foundation_apply_update(apply_path.read_bytes())
+        )
+        walker_path = source / bridge._FILESYSTEM_RELATIVE
+        walker_path.write_bytes(
+            bridge._patch_foundation_filesystem(walker_path.read_bytes())
+        )
+        service_path = source / bridge._SERVICE_RELATIVE
+        service_path.write_bytes(
+            bridge._patch_foundation_service(service_path.read_bytes())
+        )
+    saved_modules = {
+        name: module
+        for name, module in sys.modules.items()
+        if name == "core" or name.startswith("core.")
+    }
+    saved_path = list(sys.path)
+    try:
+        yield bridge._load_lifecycle_service(source)
+    finally:
+        for name in tuple(sys.modules):
+            if name == "core" or name.startswith("core."):
+                del sys.modules[name]
+        sys.path[:] = saved_path
+        sys.modules.update(saved_modules)
+
+
+@pytest.mark.parametrize("customise", [False, True])
+@pytest.mark.parametrize("native", [False, True], ids=["missing-converter", "native-transport"])
+def test_real_historic_split_preview_stays_valid_after_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, customise: bool, native: bool
+) -> None:
+    if bridge._trusted_executable("node") is None:
+        pytest.skip("trusted system Node.js is required for the foundation topology migrator")
+    pin = (
+        bridge.NATIVE_MIGRATOR_TRANSPORT_RELEASES[0]
+        if native
+        else next(pin for pin in bridge.MANIFESTLESS_SEMANTIC_RELEASES if pin.tag == "v1.51.0")
+    )
+    vault = _historic_checkout(tmp_path, pin)
+    _git(vault, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(vault, "update-ref", "refs/remotes/origin/release", pin.commit)
+    relative = "core/mcp/work_server.py"
+    work_server = vault / relative
+    if customise:
+        work_server.write_bytes(work_server.read_bytes() + b"\n# custom note\n")
+    with _real_v18116_lifecycle_service(tmp_path) as service:
+        for key, value in bridge._bridge_environment().items():
+            monkeypatch.setenv(key, value)
+        first = service.build_and_preview_topology_migration(vault)
+        assert first["approval_token"]
+        assert _git(vault, "tag", "--list", "backup-before-*") == ""
+        assert bridge._backup_vault_before_write(vault, lambda _line: None)
+        second = service.build_and_preview_topology_migration(vault)
+        assert first == second
+        another = vault / ".scripts" / "auto-link-people.cjs"
+        another.write_bytes(another.read_bytes() + b"\n// custom note\n")
+        with pytest.raises(RuntimeError, match="the dry-run report changed since approval"):
+            service.execute_approved_topology_migration(vault, first["preview"], first["approval_token"])
+        assert not (vault / ".dex/brain.git").exists()
+
+
+def test_native_transport_binds_its_report_inputs_without_an_inherited_path_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if bridge._trusted_executable("node") is None:
+        pytest.skip("trusted system Node.js is required for the foundation topology migrator")
+    pin = bridge.NATIVE_MIGRATOR_TRANSPORT_RELEASES[0]
+    vault = _historic_checkout(tmp_path, pin)
+    _git(vault, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(vault, "update-ref", "refs/remotes/origin/release", pin.commit)
+    assert (vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE).is_file()
+    assert bridge._legacy_topology_authorization(vault) is None
+    assert bridge._native_transport_release(vault) == pin
+    with _real_v18116_lifecycle_service(tmp_path) as service:
+        for key, value in bridge._bridge_environment().items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.delenv("DEX_CUSTOMISED_PATHS_FILE", raising=False)
+        first = service.build_and_preview_topology_migration(vault)
+        assert first["approval_token"]
+        assert _git(vault, "tag", "--list", "backup-before-*") == ""
+        assert bridge._backup_vault_before_write(vault, lambda _line: None)
+        assert _git(vault, "tag", "--list", "backup-before-*") != ""
+        second = service.build_and_preview_topology_migration(vault)
+        assert first == second
+        assert not (vault / ".dex/brain.git").exists()
+
+
+def test_leftover_p2_undo_then_real_v18116_split_preview(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Undo leftover starting/P2 with the real v1.81.16 engine, then dry-run.
+
+    The delivered 1.81.16 lifecycle refuses ``--restore``. The bridge must
+    still clear the leftover scan and continue into a fresh split preview
+    by running the pinned migrator itself.
+    """
+
+    if bridge._trusted_executable("node") is None:
+        pytest.skip("trusted system Node.js is required for the foundation topology migrator")
+
+    pin = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault = _historic_checkout(tmp_path, pin)
+    _git(vault, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(vault, "update-ref", "refs/remotes/origin/release", pin.commit)
+    inbox = vault / "00-Inbox"
+    inbox.mkdir(exist_ok=True)
+    note = inbox / "keep-me.md"
+    note.write_text("keep me\n", encoding="utf-8")
+    skill = vault / ".claude" / "skills" / "user-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text("user skill stays\n", encoding="utf-8")
+    _git(vault, "add", "-A")
+    _git(vault, "commit", "--quiet", "-m", "user notes before the backup tag")
+    _git(vault, "tag", "backup-before-dex-update-20261207-120000")
+
+    journal = vault / "System" / ".dex" / "migration-v2-state.json"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(json.dumps(_P2_STARTING_JOURNAL, indent=2) + "\n", encoding="utf-8")
+    snapshot = vault / "System" / "backups" / "pre-split"
+    snapshot.mkdir(parents=True)
+    (snapshot / "CLAUDE.md").write_text("p1 snapshot\n", encoding="utf-8")
+    late_note = vault / "00-Inbox" / "after-backup.md"
+    late_note.parent.mkdir(parents=True, exist_ok=True)
+    late_note.write_text("written after the backup tag\n", encoding="utf-8")
+
+    with _real_v18116_lifecycle_service(tmp_path) as service:
+        _run_leftover_p2_undo_then_split_preview(
+            vault,
+            service,
+            monkeypatch,
+            journal,
+            snapshot,
+            note,
+            skill,
+            late_note,
+        )
+
+
+def _run_leftover_p2_undo_then_split_preview(
+    vault: Path,
+    service: bridge._FoundationLifecycleService,
+    monkeypatch: pytest.MonkeyPatch,
+    journal: Path,
+    snapshot: Path,
+    note: Path,
+    skill: Path,
+    late_note: Path,
+) -> None:
+    with pytest.raises(RuntimeError, match="unsupported migrator mode --restore"):
+        service._engine._migrator_command(vault, "--restore")
+
+    leftover = json.loads(journal.read_text(encoding="utf-8"))
+    assert leftover["status"] == "starting"
+    assert leftover["phase"] == "P2"
+    assert leftover["lastCompleted"] == "P1"
+
+    for key, value in bridge._bridge_environment().items():
+        monkeypatch.setenv(key, value)
+
+    outputs: list[str] = []
+
+    def answers(prompt: str) -> str:
+        if "scan step after the snapshot" in prompt:
+            return bridge._APPROVAL_WORD
+        return "no"
+
+    with pytest.raises(bridge.BridgeError, match="not approved"):
+        bridge.run_bridge(
+            vault,
+            service,
+            fetch_foundation=lambda _vault, _pin: pytest.fail(
+                "release fetch must not happen before the split preview is approved"
+            ),
+            input_fn=answers,
+            output_fn=outputs.append,
+        )
+
+    preview = "\n".join(outputs)
+    assert "recover-interrupted-split" in preview
+    assert "backup-before-dex-update-20261207-120000" in preview
+    assert "brain-vault-topology-migration" in preview
+    assert "unsupported migrator mode --restore" not in preview
+    assert not journal.exists()
+    leftover_snapshot = snapshot / "CLAUDE.md"
+    assert (
+        not leftover_snapshot.exists()
+        or leftover_snapshot.read_text(encoding="utf-8") != "p1 snapshot\n"
+    )
+    assert note.read_text(encoding="utf-8") == "keep me\n"
+    assert skill.read_text(encoding="utf-8") == "user skill stays\n"
+    assert late_note.read_text(encoding="utf-8") == "written after the backup tag\n"
+    assert bridge._interrupted_p2_starting_state(vault) is None
+
+
+def _post_split_vault_with_skill_symlink(
+    tmp_path: Path,
+    historic: bridge.HistoricReleasePin,
+) -> tuple[Path, Path, Path]:
+    """Build a finished split whose skill folder is a shortcut outside the vault."""
+
+    repo = Path(__file__).resolve().parents[2]
+    vault = tmp_path / "post-split-vault"
+    (vault / "System" / ".dex").mkdir(parents=True)
+    (vault / ".dex").mkdir()
+    _git(vault, "init", "--quiet")
+    brain = vault / ".dex" / "brain.git"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--bare",
+            str(repo),
+            str(brain),
+        ],
+        check=True,
+    )
+    _git(brain, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(brain, "update-ref", "refs/dex/installed", historic.commit)
+    (vault / ".git" / "dex-vault-v2").write_text('{"role":"vault"}\n', encoding="utf-8")
+    (brain / "dex-brain-v2").write_text(
+        json.dumps({"role": "brain", "installed": historic.commit}) + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex" / "topology.json").write_text(
+        json.dumps(
+            {
+                "topology": "brain-vault-split",
+                "vaultGitDir": ".git",
+                "brainGitDir": ".dex/brain.git",
+                "installedRelease": historic.commit,
+                "environment": {"DEX_VAULT": str(vault.resolve())},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex" / "migration-v2-state.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "status": "complete",
+                "phase": "P9",
+                "lastCompleted": "P9",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    archive = vault / ".dex" / "pre-split-archive.git"
+    archive.mkdir()
+    _git(archive, "init", "--bare", "--quiet")
+    (archive / "dex-pre-split-v2-archive.json").write_text("{}\n", encoding="utf-8")
+    outside = tmp_path / "product" / "calendar-setup"
+    outside.mkdir(parents=True)
+    skill = outside / "SKILL.md"
+    skill.write_text("user product skill\n", encoding="utf-8")
+    parent = vault / ".claude" / "skills" / "calendar-setup"
+    parent.parent.mkdir(parents=True)
+    parent.symlink_to(outside)
+    return vault, parent, skill
+
+
+def test_completed_split_skill_symlink_resumes_into_real_v18116_update_preview(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A finished split with skill shortcuts goes to the real 1.81.16 preview.
+
+    Dave's copy finished P0–P3 with status complete, then the v1.81.16
+    planner refused to write under ``.claude/skills/calendar-setup``. The
+    rescue must skip those files, list them as kept, leave the shortcut
+    in place, and not run the split again.
+    """
+
+    historic = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault, parent, skill = _post_split_vault_with_skill_symlink(tmp_path, historic)
+    with _real_v18116_lifecycle_service(tmp_path) as service:
+        _run_completed_split_skill_symlink_update_preview(
+            tmp_path, historic, vault, parent, skill, service, monkeypatch
+        )
+
+
+def _run_completed_split_skill_symlink_update_preview(
+    tmp_path: Path,
+    historic: bridge.HistoricReleasePin,
+    vault: Path,
+    parent: Path,
+    skill: Path,
+    service: bridge._FoundationLifecycleService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    topology = service.build_and_preview_topology_migration(vault)
+    assert topology.get("topology") in {"brain-vault-split", "post-split"}
+    assert topology.get("approval_token") is None
+
+    if bridge._trusted_executable("node") is not None:
+        combined_root = tmp_path / "combined-root"
+        combined_root.mkdir()
+        combined = _historic_checkout(combined_root, historic)
+        _git(combined, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+        _git(combined, "update-ref", "refs/remotes/origin/release", historic.commit)
+        combined_outside = tmp_path / "combined-product" / "calendar-setup"
+        combined_outside.mkdir(parents=True)
+        (combined_outside / "SKILL.md").write_text(
+            "user product skill\n", encoding="utf-8"
+        )
+        combined_parent = combined / ".claude" / "skills" / "calendar-setup"
+        if combined_parent.exists() or combined_parent.is_symlink():
+            if combined_parent.is_dir() and not combined_parent.is_symlink():
+                shutil.rmtree(combined_parent)
+            else:
+                combined_parent.unlink()
+        combined_parent.parent.mkdir(parents=True, exist_ok=True)
+        combined_parent.symlink_to(combined_outside)
+        for key, value in bridge._bridge_environment().items():
+            monkeypatch.setenv(key, value)
+        combined_topology = service.build_and_preview_topology_migration(combined)
+        assert combined_topology.get("topology") == "combined"
+        assert combined_parent.is_symlink()
+        assert (combined_outside / "SKILL.md").read_text(
+            encoding="utf-8"
+        ) == "user product skill\n"
+
+    def fetch_foundation(vault_root: Path, pin: bridge.ReleasePin) -> None:
+        brain = Path(vault_root) / ".dex" / "brain.git"
+        _git(brain, "update-ref", f"refs/tags/{pin.tag}", pin.tag_object)
+        _git(brain, "update-ref", "refs/remotes/upstream/release", pin.commit)
+
+    for key, value in bridge._bridge_environment().items():
+        monkeypatch.setenv(key, value)
+
+    outputs: list[str] = []
+
+    def answers(prompt: str) -> str:
+        if "separate its code" in prompt:
+            pytest.fail("a finished split must not run the split again")
+        return "no"
+
+    with pytest.raises(bridge.BridgeError, match="not approved"):
+        bridge.run_bridge(
+            vault,
+            service,
+            fetch_foundation=fetch_foundation,
+            input_fn=answers,
+            output_fn=outputs.append,
+        )
+
+    preview = "\n".join(outputs)
+    assert "Files under a shortcut you kept" in preview
+    assert "  .claude/skills/calendar-setup/SKILL.md" in preview
+    assert "unsupported migrator mode" not in preview
+    delivery = next(
+        json.loads(line)
+        for line in outputs
+        if line.startswith("{") and '"writes"' in line
+    )
+    write_paths = [
+        item["path"]
+        for item in delivery["writes"]
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    ]
+    assert ".claude/skills/calendar-setup/SKILL.md" not in write_paths
+    assert parent.is_symlink()
+    assert skill.read_text(encoding="utf-8") == "user product skill\n"
+    assert service.symlinked_parent_keeps
+    assert any(
+        path == ".claude/skills/calendar-setup/SKILL.md"
+        for path, _reason in service.symlinked_parent_keeps
+    )
+
+
+def _post_split_customised_v1181_vault(
+    tmp_path: Path,
+    historic: bridge.HistoricReleasePin,
+) -> tuple[Path, dict[str, Path]]:
+    """Finished split of a 1.18.1 copy with user skills, a custom hook, and .gitignore."""
+
+    vault = _historic_checkout(tmp_path / "custom-src", historic)
+    _git(vault, "config", "user.name", "Dex Tests")
+    _git(vault, "config", "user.email", "update@example.com")
+    brain = vault / ".dex" / "brain.git"
+    brain.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--bare",
+            str(vault),
+            str(brain),
+        ],
+        check=True,
+    )
+    _git(brain, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(brain, "update-ref", "refs/dex/installed", historic.commit)
+    agents = vault / ".agents" / "skills" / "anthropic-xlsx" / "SKILL.md"
+    agents.parent.mkdir(parents=True)
+    agents.write_text("# user anthropic skill\n", encoding="utf-8")
+    extra_skill = vault / ".claude" / "skills" / "user-keep" / "SKILL.md"
+    extra_skill.parent.mkdir(parents=True, exist_ok=True)
+    extra_skill.write_text("# user skill\n", encoding="utf-8")
+    hook = vault / ".claude" / "hooks" / "session-start.sh"
+    hook.write_bytes(hook.read_bytes() + b"\n# user cron\n")
+    gitignore = vault / ".gitignore"
+    gitignore.write_bytes(gitignore.read_bytes() + b"\n# user ignore\n")
+    settings = vault / ".claude" / "settings.json"
+    payload = json.loads(settings.read_text(encoding="utf-8"))
+    payload["keep"] = True
+    settings.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    (vault / ".git" / "dex-vault-v2").write_text('{"role":"vault"}\n', encoding="utf-8")
+    (brain / "dex-brain-v2").write_text(
+        json.dumps({"role": "brain", "installed": historic.commit}) + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex").mkdir(parents=True, exist_ok=True)
+    (vault / "System" / ".dex" / "topology.json").write_text(
+        json.dumps(
+            {
+                "topology": "brain-vault-split",
+                "vaultGitDir": ".git",
+                "brainGitDir": ".dex/brain.git",
+                "installedRelease": historic.commit,
+                "environment": {"DEX_VAULT": str(vault.resolve())},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex" / "migration-v2-state.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "status": "complete",
+                "phase": "P9",
+                "lastCompleted": "P9",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    archive = vault / ".dex" / "pre-split-archive.git"
+    archive.mkdir(exist_ok=True)
+    _git(archive, "init", "--bare", "--quiet")
+    (archive / "dex-pre-split-v2-archive.json").write_text("{}\n", encoding="utf-8")
+    migrator = vault / bridge._TOPOLOGY_MIGRATOR_RELATIVE
+    migrator.parent.mkdir(parents=True, exist_ok=True)
+    migrator.write_text("/* leftover after split */\n", encoding="utf-8")
+    return vault, {
+        "agents": agents,
+        "extra_skill": extra_skill,
+        "hook": hook,
+        "gitignore": gitignore,
+        "settings": settings,
+    }
+
+
+def test_completed_split_honours_customised_files_in_real_v18116_update_preview(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A finished split keeps user skills and customised hooks on the real 1.81.16 planner.
+
+    Dave's copy resumed at the v1.81.16 preview. The machine-readable write list
+    wanted to delete ``.agents/skills`` and overwrite customised hooks. APPLY
+    was not typed. The rescue must drop those deletes, keep customised files,
+    save Dex's new bytes as ``.dex-new``, list every group in the text
+    preview, and not run the split again.
+    """
+
+    historic = bridge.PRE_V1201_MANIFESTLESS_RELEASES[1]
+    vault, files = _post_split_customised_v1181_vault(tmp_path, historic)
+    stale_manifest = vault / "System" / ".installed-files.manifest"
+    stale_manifest.parent.mkdir(parents=True, exist_ok=True)
+    stale_manifest.write_bytes(b"# stale user-side installed-files list\n")
+    hook_bytes = files["hook"].read_bytes()
+    gitignore_bytes = files["gitignore"].read_bytes()
+    agents_bytes = files["agents"].read_bytes()
+    extra_bytes = files["extra_skill"].read_bytes()
+    with _real_v18116_lifecycle_service(tmp_path) as service:
+        topology = service.build_and_preview_topology_migration(vault)
+        assert topology.get("topology") in {"brain-vault-split", "post-split"}
+        assert topology.get("approval_token") is None
+
+        def fetch_foundation(vault_root: Path, pin: bridge.ReleasePin) -> None:
+            brain = Path(vault_root) / ".dex" / "brain.git"
+            _git(brain, "update-ref", f"refs/tags/{pin.tag}", pin.tag_object)
+            _git(brain, "update-ref", "refs/remotes/upstream/release", pin.commit)
+
+        for key, value in bridge._bridge_environment().items():
+            monkeypatch.setenv(key, value)
+
+        outputs: list[str] = []
+
+        def answers(prompt: str) -> str:
+            if "separate its code" in prompt:
+                pytest.fail("a finished split must not run the split again")
+            return "no"
+
+        with pytest.raises(bridge.BridgeError, match="not approved"):
+            bridge.run_bridge(
+                vault,
+                service,
+                fetch_foundation=fetch_foundation,
+                input_fn=answers,
+                output_fn=outputs.append,
+            )
+
+    preview = "\n".join(outputs)
+    assert "This update will overwrite" in preview
+    assert "This update will delete" in preview
+    assert "kept, with Dex's new version saved beside them as .dex-new" in preview
+    assert "  .claude/hooks/session-start.sh → .claude/hooks/session-start.sh.dex-new" in preview
+    assert "unsupported migrator mode" not in preview
+    delivery = next(
+        json.loads(line)
+        for line in outputs
+        if line.startswith("{") and '"writes"' in line
+    )
+    deletes = [
+        item["path"]
+        for item in delivery["writes"]
+        if isinstance(item, dict)
+        and item.get("action") == "delete"
+        and isinstance(item.get("path"), str)
+    ]
+    overwrites = [
+        item["path"]
+        for item in delivery["writes"]
+        if isinstance(item, dict)
+        and item.get("action") == "write"
+        and isinstance(item.get("path"), str)
+        and isinstance(item.get("current"), dict)
+        and item["current"].get("exists") is True
+    ]
+    write_paths = [
+        item["path"]
+        for item in delivery["writes"]
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    ]
+    assert ".agents/skills/anthropic-xlsx/SKILL.md" not in deletes
+    assert ".claude/skills/user-keep/SKILL.md" not in deletes
+    assert ".claude/hooks/session-start.sh" not in overwrites
+    assert ".gitignore" not in overwrites
+    assert ".claude/hooks/session-start.sh.dex-new" in write_paths
+    assert files["hook"].read_bytes() == hook_bytes
+    assert files["gitignore"].read_bytes() == gitignore_bytes
+    assert files["agents"].read_bytes() == agents_bytes
+    assert files["extra_skill"].read_bytes() == extra_bytes
+    report = service.delivery_honour_report
+    assert report is not None
+    assert ".claude/hooks/session-start.sh" in {
+        live for live, _sidecar in report.kept_with_new
+    }
+    assert ".gitignore" not in report.overwrites
+    assert "System/.installed-files.manifest" in overwrites
+    assert "System/.installed-files.manifest" in report.overwrites
+    assert stale_manifest.read_bytes() == b"# stale user-side installed-files list\n"
+
+
+_FOLLOW_UP_RELEASE_TAG = "dist/release/v1.97.37-3dab986"
+_STALE_MANIFEST_BYTES = b"# stale user-side installed-files list from before the hop\n"
+
+
+def _post_split_v18116_vault_with_stale_bookkeeping(tmp_path: Path) -> Path:
+    """A finished split already on v1.81.16 whose catalog-bound manifest is stale."""
+
+    repo = Path(__file__).resolve().parents[2]
+    vault = tmp_path / "foundation-vault"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--no-checkout",
+            str(repo),
+            str(vault),
+        ],
+        check=True,
+    )
+    _git(vault, "checkout", "--quiet", "--detach", bridge.FOUNDATION.commit)
+    _git(vault, "config", "user.name", "Dex Tests")
+    _git(vault, "config", "user.email", "update@example.com")
+    brain = vault / ".dex" / "brain.git"
+    brain.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--bare",
+            str(vault),
+            str(brain),
+        ],
+        check=True,
+    )
+    _git(brain, "remote", "set-url", "origin", bridge.OFFICIAL_REMOTE)
+    _git(brain, "update-ref", "refs/dex/installed", bridge.FOUNDATION.commit)
+    _git(brain, "update-ref", "refs/remotes/upstream/release", bridge.FOUNDATION.commit)
+    (vault / ".git" / "dex-vault-v2").write_text('{"role":"vault"}\n', encoding="utf-8")
+    (brain / "dex-brain-v2").write_text(
+        json.dumps({"role": "brain", "installed": bridge.FOUNDATION.commit}) + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex").mkdir(parents=True, exist_ok=True)
+    (vault / "System" / ".dex" / "topology.json").write_text(
+        json.dumps(
+            {
+                "topology": "brain-vault-split",
+                "vaultGitDir": ".git",
+                "brainGitDir": ".dex/brain.git",
+                "installedRelease": bridge.FOUNDATION.commit,
+                "environment": {"DEX_VAULT": str(vault.resolve())},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (vault / "System" / ".dex" / "migration-v2-state.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "status": "complete",
+                "phase": "P9",
+                "lastCompleted": "P9",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    archive = vault / ".dex" / "pre-split-archive.git"
+    archive.mkdir(exist_ok=True)
+    _git(archive, "init", "--bare", "--quiet")
+    (archive / "dex-pre-split-v2-archive.json").write_text("{}\n", encoding="utf-8")
+    manifest = vault / "System" / ".installed-files.manifest"
+    assert manifest.is_file()
+    manifest.write_bytes(_STALE_MANIFEST_BYTES)
+    interrupted = vault / "System" / ".dex" / "tx" / "interrupted-update"
+    interrupted.mkdir(parents=True)
+    (interrupted / "journal.jsonl").write_text(
+        json.dumps({"event": "BEGIN"})
+        + "\n"
+        + json.dumps({"event": "APPLY-START"})
+        + "\n",
+        encoding="utf-8",
+    )
+    committed = vault / "System" / ".dex" / "tx" / "finished-update"
+    committed.mkdir(parents=True)
+    (committed / "journal.jsonl").write_text(
+        json.dumps({"event": "COMMITTED"}) + "\n",
+        encoding="utf-8",
+    )
+    rolled = vault / "System" / ".dex" / "tx" / "preview-refused"
+    rolled.mkdir(parents=True)
+    (rolled / "journal.jsonl").write_text(
+        json.dumps({"event": "BEGIN", "payload": {"operation": "delivered-release"}})
+        + "\n"
+        + json.dumps({"event": "ROLLED-BACK"})
+        + "\n",
+        encoding="utf-8",
+    )
+    rewindable = vault / "System" / ".dex" / "tx" / "rewindable-update"
+    rewindable.mkdir(parents=True)
+    (rewindable / "journal.jsonl").write_text(
+        json.dumps({"event": "BEGIN", "payload": {"operation": "delivered-release"}})
+        + "\n"
+        + json.dumps({"event": "COMMITTED"})
+        + "\n",
+        encoding="utf-8",
+    )
+    return vault
+
+
+def test_repair_bookkeeping_rewrites_stale_manifest_and_moves_interrupted_tx(
+    tmp_path: Path,
+) -> None:
+    vault = _post_split_v18116_vault_with_stale_bookkeeping(tmp_path)
+    brain = vault / ".dex" / "brain.git"
+    shipped = subprocess.run(
+        ["git", "-C", str(brain), "show", f"{bridge.FOUNDATION.commit}:System/.installed-files.manifest"],
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert shipped != _STALE_MANIFEST_BYTES
+    outputs: list[str] = []
+    result = bridge._repair_foundation_bookkeeping(
+        vault,
+        bridge.FOUNDATION,
+        input_fn=lambda _prompt: "APPLY",
+        output_fn=outputs.append,
+    )
+    preview_text = "\n".join(outputs)
+    assert result["repair"] == "applied"
+    assert "System/.installed-files.manifest" in preview_text
+    assert "core/update/apply_update.py" in preview_text
+    assert "core/lifecycle/filesystem.py" in preview_text
+    assert "core/lifecycle/service.py" in preview_text
+    assert "System/.dex/tx/interrupted-update" in preview_text
+    assert "System/.dex/tx/preview-refused" in preview_text
+    assert (vault / "System" / ".installed-files.manifest").read_bytes() == shipped
+    patched_planner = bridge._patch_foundation_apply_update(
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(brain),
+                "show",
+                f"{bridge.FOUNDATION.commit}:{bridge._APPLY_UPDATE_RELATIVE}",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+    assert (vault / "core" / "update" / "apply_update.py").read_bytes() == patched_planner
+    assert b"DEFAULT_MAX_ENTRIES = 2_000_000" in (
+        vault / "core" / "lifecycle" / "filesystem.py"
+    ).read_bytes()
+    assert b"so Dex will not apply an update from a partial list" in (
+        vault / "core" / "lifecycle" / "service.py"
+    ).read_bytes()
+    interrupted = vault / "System" / ".dex" / "tx" / "interrupted-update"
+    assert not interrupted.exists()
+    assert not (vault / "System" / ".dex" / "tx" / "preview-refused").exists()
+    assert not (vault / "System" / ".dex" / "tx" / "finished-update").exists()
+    aside_matches = list((vault / "System" / ".dex" / "tx-aside").glob("*/interrupted-update"))
+    assert len(aside_matches) == 1
+    assert (aside_matches[0] / "journal.jsonl").is_file()
+    assert (
+        vault / "System" / ".dex" / "tx" / "rewindable-update" / "journal.jsonl"
+    ).is_file()
+    second = bridge._repair_foundation_bookkeeping(
+        vault,
+        bridge.FOUNDATION,
+        input_fn=lambda _prompt: pytest.fail("idempotent repair must not ask for APPLY"),
+        output_fn=outputs.append,
+    )
+    assert second["repair"] == "already-current"
+
+
+def test_repaired_v18116_vault_plans_the_real_v19737_update(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After bookkeeping repair, v1.81.16 inventory/plan and 1.97.37 delivery succeed.
+
+    Customised CLAUDE.md, a user AGENTS.md that 1.81.16 did not ship, and a
+    generated contract file that differs from 1.81.16 must stay kept. The
+    1.97.37 preview must not overwrite them.
+    """
+
+    vault = _post_split_v18116_vault_with_stale_bookkeeping(tmp_path)
+    claude_bytes = b"# Dave's short CLAUDE.md\nKeep this.\n"
+    agents_bytes = b"# Dave's Vault\n"
+    (vault / "CLAUDE.md").write_bytes(claude_bytes)
+    (vault / "AGENTS.md").write_bytes(agents_bytes)
+    package = vault / "package.json"
+    metadata = json.loads(package.read_bytes())
+    assert metadata["version"] == "1.81.16"
+    metadata["name"] = "custom"
+    metadata["scripts"]["meeting-sync"] = "local override"
+    metadata["scripts"]["local-script"] = "echo local"
+    metadata["local-key"] = True
+    package.write_text(json.dumps(metadata))
+    settings = vault / ".claude/settings.json"
+    settings_payload = json.loads(settings.read_bytes())
+    custom_hook = {"hooks": [{"type": "command", "command": "echo local"}]}
+    settings_payload["hooks"]["SessionStart"].append(custom_hook)
+    settings_payload["local-key"] = True
+    settings.write_text(json.dumps(settings_payload))
+    contract = vault / "packages" / "dex-contracts" / "dist" / "paths.contract.json"
+    assert contract.is_file()
+    contract_bytes = contract.read_bytes() + b"\n"
+    contract.write_bytes(contract_bytes)
+    with pytest.raises(Exception, match="release information|manifest"):
+        with _real_v18116_lifecycle_service(tmp_path / "before") as service:
+            service._service.build_inventory_and_plan(vault)
+    bridge._repair_foundation_bookkeeping(
+        vault,
+        bridge.FOUNDATION,
+        input_fn=lambda _prompt: "APPLY",
+        output_fn=lambda _line: None,
+    )
+    repo = Path(__file__).resolve().parents[2]
+    remote = tmp_path / "follow-up-remote"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--shared",
+            "--bare",
+            str(repo),
+            str(remote),
+        ],
+        check=True,
+    )
+    follow_commit = _git(remote, "rev-parse", f"{_FOLLOW_UP_RELEASE_TAG}^{{commit}}")
+    _git(remote, "branch", "-f", "release", follow_commit)
+    monkeypatch.setattr(bridge, "_closest_historic_release", lambda *_args, **_kwargs: None)
+    with _real_v18116_lifecycle_service(tmp_path / "after", patch_keep_policy=True) as service:
+        planned = service._service.build_inventory_and_plan(vault)
+        assert "plan" in planned
+        inventory = planned.get("inventory")
+        assert isinstance(inventory, dict)
+        assert inventory.get("complete") is True
+        delivered = service.deliver_latest_release(
+            vault,
+            remote_url=str(remote),
+            allow_test_transport=True,
+        )
+        assert delivered.get("status") == "delivered", delivered
+        previewed = service.build_and_preview_delivered_release(vault, delivered["release"])
+        assert previewed.get("approval_token")
+        writes = previewed["preview"]["writes"]
+        assert isinstance(writes, list) and writes
+        write_paths = {item["path"] for item in writes if isinstance(item, dict) and isinstance(item.get("path"), str)}
+        overwrites = {
+            item["path"]
+            for item in writes
+            if isinstance(item, dict)
+            and item.get("action") == "write"
+            and isinstance(item.get("path"), str)
+            and isinstance(item.get("current"), dict)
+            and item["current"].get("exists") is True
+            and not str(item.get("path", "")).endswith(".dex-new")
+        }
+        assert "System/.installed-files.manifest" in write_paths
+        assert "package.json" in overwrites
+        assert ".claude/settings.json" in overwrites
+        assert "CLAUDE.md" not in overwrites
+        assert "AGENTS.md" not in overwrites
+        assert "packages/dex-contracts/dist/paths.contract.json" not in overwrites
+        assert (vault / "CLAUDE.md").read_bytes() == claude_bytes
+        assert (vault / "AGENTS.md").read_bytes() == agents_bytes
+        assert contract.read_bytes() == contract_bytes
+        service.execute_approved_delivered_release(vault, previewed["preview"], previewed["approval_token"])
+        installed_package = json.loads(package.read_bytes())
+        assert installed_package["version"] == "1.97.37"
+        assert installed_package["name"] == "dex-pkm"
+        assert installed_package["scripts"]["meeting-sync"] != "local override"
+        assert installed_package["scripts"]["local-script"] == "echo local"
+        assert installed_package["local-key"] is True
+        installed_settings = json.loads(settings.read_bytes())
+        assert installed_settings["local-key"] is True
+        assert custom_hook in installed_settings["hooks"]["SessionStart"]
+        assert any(
+            "feedback_sweep.py" in hook["command"]
+            for group in installed_settings["hooks"]["SessionStart"]
+            for hook in group["hooks"]
+        )
+        assert (vault / "CLAUDE.md").read_bytes() == claude_bytes
+        assert (vault / "AGENTS.md").read_bytes() == agents_bytes

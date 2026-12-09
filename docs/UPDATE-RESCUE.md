@@ -15,7 +15,8 @@ than at a moving target.
 So a full rescue is two runs:
 
 1. **The bridge** (this page) gets the install to v1.81.16 and gives it a working
-   update route again. Expect up to three approval prompts.
+   update route again. A fresh run can ask for up to four approvals. The extra
+   prompt appears only if the split report changes after the backup step.
 2. **`/dex-update`** then takes it from v1.81.16 to the current release. This is
    the ordinary update everybody else uses, and it can be repeated any time.
 
@@ -140,6 +141,56 @@ route works. Each supported route still needs an installed-fixture rehearsal,
 preserved-user-file hashes, Doctor output, and path evidence before it counts as
 accepted recovery.
 
+**Which versions this bridge can start from.** For a combined install (one
+`.git` folder, no `.dex/brain.git`), this bridge recognises these historic
+Dex copies and no others:
+
+- Dex 1.18.1 — including notes folders that still report 1.18.1 after later
+  local commits, notes folders started from a downloaded copy (no shared Git
+  history with Dex), notes folders whose `package.json` has local additions,
+  and notes folders whose Dex-owned files have been edited or partly deleted
+  — and the earlier combined copy whose version file still said 1.0.0 (the
+  1.13–1.18.0 era)
+- Dex 1.20.0 and 1.20.1, then every later combined copy the bridge already
+  recognised, up to the v1.81.16 foundation named on this page
+
+It identifies the closest known Dex by how many Dex-owned files still match,
+and prints that score. It only refuses when the match is too weak to be
+meaningful. Files you did not change update as usual. Files you changed are
+kept. Files you deleted are named and not put back. Settings files keep your
+additions. Notes, tasks, people, meetings, skills, your own hooks, and your
+personal instructions are not part of the write set. Shortcuts (an Inbox
+link, a skill that points outside the notes folder) are kept in place and
+listed in the preview; Dex never follows them or writes through them. If a
+skill folder is a shortcut, the later v1.81.16 install also skips Dex files
+under that shortcut, lists them as kept, and does not write through it. If
+`System/.dex` is a shortcut, Dex does not rewrite the recorded location
+through it. A
+run that already finished the split continues at that update preview. Local
+scratch such as `.claude/worktrees` and `.tmp` is skipped. Only files Dex
+itself shipped count as Dex-owned, so later updates cannot replace or delete
+what you added.
+
+If the conversion stops after you have typed APPLY, run the same bridge again.
+If the leftover state is the scan step (status `starting`, phase P2, with P1
+done) and the Git backup tag is still there, the bridge shows a preview and
+waits for APPLY: that clears leftover scan files only when that backup still
+matches this notes folder, then shows the usual split preview. If you kept
+working after the backup, Dex refuses instead of rewinding those notes.
+Shortcuts stay in place. Skills, hooks, and `.claude/worktrees` stay on the
+user side. To undo without continuing, run the same command with
+`--rollback --dry-run` first. Dex lists the leftover paths (including the
+pre-split safety copy) that rollback would permanently delete. Run with
+`--rollback` and type `APPLY` only if you no longer need those files.
+Rollback refuses a completed split or a vault with tracked changes since
+its backup; it never resets your recent notes.
+
+If the first check stops with `not one of the historic layouts this bridge
+knows how to start from`, the install is older than that list, or is a copy the
+bridge does not recognise. The same line includes the closest match score when
+one was found. Stop and report it. Dex will not guess how to convert an unknown
+layout, and nothing was changed. Do not run Git commands to force an update.
+
 Do not run repository source as a substitute for the released bridge. The
 released artifact and journey contract must name the same immutable foundation
 identity. A newer source commit, a mutable branch, or a similarly named tag is
@@ -165,13 +216,16 @@ curl -fL \
 python3 "$BRIDGE_DIR/dex-update-bridge-v1.97.37.py" --vault "$PWD"
 ```
 
-It shows up to three independent previews and requires `APPLY` for each: the
-one-time separation of Dex code from the user's notes (skipped when the vault
-is already split), the exact files for the verified foundation release, and the
-one-line registration of Dex's update-support tool. It never pushes, never uses
-a branch, and stops before a user-file change if either proof or approval is
-missing. Only a published bridge whose historical fixture proof is green may
-say that later updates are the ordinary `/dex-update` route.
+It requires `APPLY` for each preview it shows. You may see the one-time split,
+the exact files for the verified foundation release, and the registration of
+Dex's update-support tool. If the split report changes after the backup step,
+Dex shows the updated report and waits for a fresh `APPLY` before splitting.
+The foundation preview lists every overwrite, every delete, and every file Dex
+will keep with its new version saved beside it as `.dex-new`. It never overwrites a file you
+changed, never deletes `.agents/skills` or other user skill folders, never
+pushes, never uses a branch, and stops before a user-file change if either
+proof or approval is missing. Only a published bridge whose historical fixture
+proof is green may say that later updates are the ordinary `/dex-update` route.
 
 **What you should see.** The bridge narrates each stage on the terminal:
 relaunching into Dex's installed runtime, checking the install, fetching the
@@ -192,7 +246,24 @@ that file is the preview, not the change.
 
 **When it finishes.** The last line says stage one of two is complete, names the
 version now installed, and tells you to run `/dex-update` next. Do that: the
-install is working, but it is not yet on the current release.
+install is working, but it is not yet on the current release. Run `/dex-update`
+with this notes folder's own Python at `.venv/bin/python`. Do not use system
+`python3` — it is missing a package Dex needs, and the update then refuses.
+
+**If this notes folder is already on v1.81.16** and `/dex-update` would
+overwrite files you changed, or still has leftover preview folders, run the
+same downloaded rescue with `--repair-bookkeeping`. It rewrites Dex-owned
+bookkeeping files and the update planner after checking that Dex's private
+code store is at v1.81.16, moves leftover preview or refused update folders
+aside, and waits for `APPLY`. Then run `/dex-update` with
+`.venv/bin/python`. Files you changed, and files v1.81.16 did not ship
+(including your `CLAUDE.md` and your own `AGENTS.md`), stay as they are.
+If this notes folder is too large to list completely, Dex refuses to
+apply rather than asking you to approve a partial plan.
+
+```bash
+python3 "$BRIDGE_DIR/dex-update-bridge.py" --vault "$PWD" --repair-bookkeeping
+```
 
 **If the vault has been moved, copied, or renamed.** That is fine. Dex records
 where the vault lives, and moving it makes that note stale; the bridge notices,

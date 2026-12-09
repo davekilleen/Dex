@@ -20,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from core.update.journey_protocol import (
     BRIDGE_ADAPTER,
+    BRIDGE_APPROVAL_MAX,
     BRIDGE_SOURCE,
     CONTROLLER,
     EXECUTOR_SOURCE,
@@ -61,7 +62,7 @@ def protocol_document() -> dict[str, object]:
                 "sha256": _sha256(BRIDGE_SOURCE),
             },
             "foundation": FOUNDATION.identity(),
-            "approval": {"word": "APPLY", "count": 3},
+            "approval": {"word": "APPLY", "count": BRIDGE_APPROVAL_MAX},
         },
         "foundation_to_follow_up": {
             "adapter": FOLLOW_UP_ADAPTER,

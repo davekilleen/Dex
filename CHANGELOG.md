@@ -9,6 +9,116 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Older Dex notes folders from 1.18 can use the one-time update rescue
+
+The rescue that gets a stuck Dex to a version that can then update itself used
+to stop on notes folders still on Dex 1.18, because it only recognised copies
+from 1.20 onward. It also stopped when Dex's own files had been edited, which
+is the normal shape of a real notes folder.
+
+**What this fixes for you:**
+
+* **A notes folder on Dex 1.18 can take the rescue path.** The first check no
+  longer stops just because that copy is older than the ones the rescue
+  previously knew. The same path also covers notes folders from the 1.13–1.18.0
+  era, including ones started from a downloaded copy rather than a clone of
+  Dex, and ones whose version file has local additions.
+* **A customised notes folder can still update.** Dex picks the closest known
+  copy and prints the match score. Files you did not touch update as usual.
+  Files you changed are kept. Files you deleted are reported and not put back.
+  Settings files keep your additions while taking Dex's new settings, including
+  newly shipped hooks. The version file takes Dex's current version and keys,
+  preserving your extra keys and scripts. If you did not add extra keys, that
+  file stays as Dex shipped it. The preview lists each group in plain
+  English before you type APPLY.
+* **Your notes, tasks, and personal instructions stay put.** The rescue still
+  refuses to guess on a copy it does not recognise, and it never deletes or
+  overwrites files you wrote. Extra lines you added to the version file are
+  shown in the preview and kept.
+* **Shortcuts stay where they are.** A notes folder with an Inbox shortcut, a
+  skill that points outside the folder, or similar links is no longer refused.
+  Dex keeps those shortcuts, never follows them, and lists them in the preview.
+  Local scratch such as `.claude/worktrees` and `.tmp` is skipped entirely.
+* **Only files Dex itself shipped are Dex-owned.** Skills, hooks, and worktree
+  snapshots you added are not treated as Dex code, and later updates will not
+  replace or delete them.
+* **The preview no longer contradicts itself.** If Git cannot compare your copy
+  against Dex history, it says so instead of claiming that zero shipped files
+  have your edits while also listing the files you customised.
+* **If the backup changes the split report, Dex shows it again.** Review
+  the updated report and type APPLY before the split begins. An unchanged
+  report needs no second approval.
+* **A conversion that stopped halfway can continue or be undone.** Run the
+  rescue again to resume, or run with `--rollback --dry-run` to list the
+  leftover files. `--rollback` then requires APPLY before deleting the
+  listed safety copies and scan files. It refuses completed splits and
+  vaults with tracked changes since the backup.
+* **A leftover scan step is no longer a dead end.** If the last attempt
+  stopped at the scan (status `starting`, step P2, snapshot P1 done) and the
+  backup tag is still there, the rescue shows a preview and waits for APPLY.
+  That clears leftover scan files and then shows the usual split preview.
+  If you kept working after the backup — new commits or edited tracked
+  files — Dex refuses instead of rewinding those notes. Notes, skills,
+  hooks, and shortcuts are not changed by the undo. The rescue does this
+  itself — it does not ask the old 1.81.16 converter to undo, because that
+  converter cannot.
+* **That leftover undo does not follow a parent shortcut.** If `System/backups`
+  or `00-Inbox` is a shortcut to a folder outside the notes folder, Dex
+  leaves the shortcut and the files on the other side of it alone. It does
+  not delete or replace them while clearing leftover scan files. A notes
+  folder shortcut is treated as a changed copy, so leftover undo stops.
+* **A moved notes folder is not rewritten through a shortcut.** If
+  `System/.dex` is a shortcut to a folder outside the notes folder, Dex
+  leaves that outside folder alone instead of updating the recorded
+  location through the shortcut.
+* **Skill shortcuts stay through the v1.81.16 update hop.** If a skill folder
+  is a shortcut to a folder you keep outside the notes folder, the split
+  already left it in place. The next step — installing v1.81.16 — now
+  skips Dex files that sit under that shortcut, lists them as kept, and
+  never writes through the shortcut. A run that already finished the split
+  continues at that update preview and does not run the split again.
+* **Your customised files stay through that same hop.** Dex only overwrites a
+  file when it still matches the closest known Dex copy byte for byte.
+  Anything you changed — skills, hooks such as session-start, settings,
+  `.gitignore` — is kept. Dex's new version is saved beside it as a
+  `.dex-new` file, or merged when that is safe. Skills under
+  `.agents/skills` and other user skill folders are never deleted. The
+  preview lists how many files will be overwritten, deleted, or kept with
+  a new version beside them, and names every path, before you type APPLY.
+* **Dex-owned bookkeeping is not treated as a customisation.** The installed
+  files list (`System/.installed-files.manifest`) and the other files the
+  update engine binds to the catalog are written as the shipped v1.81.16
+  copies. The previous copies stay in the Git backup. A notes folder
+  already on v1.81.16 with a stale list can run the same rescue with
+  `--repair-bookkeeping`. Leftover interrupted update folders under
+  `System/.dex/tx/` are moved aside, not deleted. `/dex-update` must use
+  the notes folder's own Python at `.venv/bin/python`; a system `python3`
+  is refused with a clear message.
+* **Your customised files stay through the next update after v1.81.16 too.**
+  Files you changed, and files the installed copy did not ship — including
+  your `CLAUDE.md` and your own `AGENTS.md` — stay as they are. Dex's new
+  version is saved beside them as `.dex-new` when that is allowed. The
+  same `--repair-bookkeeping` step also installs that keep rule into a
+  notes folder already on v1.81.16. Leftover preview or refused update
+  folders are moved aside; the last successful update's undo folder stays.
+* **A huge notes folder cannot silently produce a partial update plan.**
+  Dex lists enough files to finish a vault with well over a hundred
+  thousand notes. If it still cannot finish the list, it refuses to apply
+  rather than asking you to approve an incomplete plan. A notes folder
+  whose folder map Dex cannot read is still allowed to apply a finished
+  file list — only a truncated list is blocked.
+* **A downloaded rescue file cannot pretend to be inside Dex.** Saving the
+  rescue as `scripts/dex_update_bridge.py` next to a fake Git folder does
+  not make Dex treat that folder as the Dex checkout. Only a real Dex
+  copy that already holds the pinned v1.81.16 release is used that way,
+  and even then the converter Node runs is Dex's known v1.81.16 copy
+  with Dex's own patches — never a converter file sitting in that folder.
+* **Checking which Dex copy you have cannot run commands from the notes
+  folder.** The rescue hashes files as they sit on disk, the same way a
+  checkup does, before you type APPLY. The backup after APPLY saves files
+  the same way. Leftover-scan undo and `--rollback` check tracked bytes
+  without Git filters and do not rewind notes.
+
 ### Apple Mail stays off until you choose local search
 
 Mail search could appear empty when its local index was missing or unusable.

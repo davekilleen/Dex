@@ -860,23 +860,110 @@ test('secret paths and scanner-positive JSON are held back from vault history an
   }
 });
 
-test('a symlink anywhere in migratable content is reported and refused before topology changes', () => {
-  const vault = makeFixture();
+function addKeptShortcutsAndExcludedTrees(vault) {
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-migration-linked-outside-'));
-  const outsideFile = path.join(outside, 'outside.md');
-  fs.writeFileSync(outsideFile, 'outside bytes must never be followed\n');
-  fs.symlinkSync(outsideFile, path.join(vault, '04-Projects', 'linked.md'));
-
-  const result = migrate(vault, '--auto', { expectedStatus: 1 });
-
-  assert.match(result.stdout + result.stderr, /refused symlinked vault entries.*04-Projects\/linked\.md/i);
-  assert.match(
-    result.stdout + result.stderr,
-    /move or delete these symlinked entries.*targets are not touched.*run the migrator again.*nothing has been changed/i,
+  const outsideSkill = path.join(outside, 'external-skill');
+  fs.mkdirSync(outsideSkill);
+  fs.writeFileSync(path.join(outsideSkill, 'SKILL.md'), 'outside skill must never be followed\n');
+  fs.mkdirSync(path.join(vault, '00-Inbox'), { recursive: true });
+  const inboxLink = path.join(vault, 'Inbox');
+  if (!fs.existsSync(inboxLink)) fs.symlinkSync('00-Inbox', inboxLink);
+  fs.mkdirSync(path.join(vault, '.claude', 'skills'), { recursive: true });
+  const skillLink = path.join(vault, '.claude', 'skills', 'external-skill');
+  if (!fs.existsSync(skillLink)) fs.symlinkSync(outsideSkill, skillLink);
+  const worktrees = path.join(vault, '.claude', 'worktrees', 'snapshot');
+  fs.mkdirSync(worktrees, { recursive: true });
+  fs.writeFileSync(path.join(worktrees, 'cloned-core.js'), 'must not be treated as Dex code\n');
+  fs.symlinkSync(outsideSkill, path.join(worktrees, 'linked-skill'));
+  fs.mkdirSync(path.join(vault, '.tmp', 'venv', 'bin'), { recursive: true });
+  fs.symlinkSync('/usr/bin/python3', path.join(vault, '.tmp', 'venv', 'bin', 'python'));
+  fs.mkdirSync(path.join(vault, '.claude', 'hooks'), { recursive: true });
+  fs.writeFileSync(
+    path.join(vault, '.claude', 'hooks', 'user-keep.cjs'),
+    'module.exports = { keep: true };\n',
   );
-  assert.equal(fs.readFileSync(outsideFile, 'utf8'), 'outside bytes must never be followed\n');
+  return { outsideSkill, inboxLink, skillLink };
+}
+
+test('Inbox and external skill shortcuts are kept, and worktrees stay off the Dex code side', () => {
+  const vault = makeFixture();
+  const { outsideSkill, inboxLink, skillLink } = addKeptShortcutsAndExcludedTrees(vault);
+
+  const result = migrate(vault, '--auto');
+
+  assert.match(result.stdout, /P9 finalize complete/);
+  assert.match(result.stdout, /P2 kept .+ shortcut/i);
+  assert.equal(fs.readlinkSync(inboxLink), '00-Inbox');
+  assert.equal(fs.readlinkSync(skillLink), outsideSkill);
+  assert.equal(
+    fs.readFileSync(path.join(outsideSkill, 'SKILL.md'), 'utf8'),
+    'outside skill must never be followed\n',
+  );
+  assert.equal(
+    fs.readFileSync(path.join(vault, '.claude', 'worktrees', 'snapshot', 'cloned-core.js'), 'utf8'),
+    'must not be treated as Dex code\n',
+  );
+  assert.equal(
+    fs.readFileSync(path.join(vault, '.claude', 'hooks', 'user-keep.cjs'), 'utf8'),
+    'module.exports = { keep: true };\n',
+  );
+  const report = fs.readFileSync(path.join(vault, 'System', 'migration-report-v2.md'), 'utf8');
+  assert.match(report, /Inbox — symlink kept; Dex will not follow or write through it/);
+  assert.match(report, /\.claude\/skills\/external-skill — symlink kept; Dex will not follow or write through it/);
+  assert.match(report, /\.claude\/worktrees — local excluded tree/);
+  assert.doesNotMatch(report, /cloned-core\.js/);
+  assert.doesNotMatch(report, /refused symlinked vault entries/i);
+  assert.equal(fs.existsSync(path.join(vault, '.dex', 'brain.git')), true);
+});
+
+test('a half-finished P2 conversion resumes with kept shortcuts', () => {
+  const vault = makeFixture();
+  addKeptShortcutsAndExcludedTrees(vault);
+  const stopped = spawnSync(
+    process.execPath,
+    [path.join(vault, MIGRATOR_RELATIVE), '--auto'],
+    {
+      cwd: vault,
+      encoding: 'utf8',
+      env: { ...process.env, DEX_MIGRATION_STOP_AT_PHASE: 'P2' },
+      timeout: 120_000,
+    },
+  );
+  assert.equal(stopped.status, 1, stopped.stdout + stopped.stderr);
+  assert.match(stopped.stdout + stopped.stderr, /Stopped safely while testing P2 snapshot recovery/i);
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(vault, 'System', '.dex', 'migration-v2-state.json'), 'utf8'),
+  );
+  assert.equal(journal.phase, 'P2');
+  assert.equal(journal.status, 'starting');
+  assert.equal(journal.lastCompleted, 'P1');
+  assert.equal(journal.nextPhase, 2);
+
+  const resumed = migrate(vault, '--resume');
+  assert.match(resumed.stdout, /P9 finalize complete/);
+  assert.equal(fs.readlinkSync(path.join(vault, 'Inbox')), '00-Inbox');
+  assert.equal(fs.existsSync(path.join(vault, '.dex', 'brain.git')), true);
+});
+
+test('restore from a half-finished P2 returns the combined layout and keeps shortcuts', () => {
+  const vault = makeFixture();
+  addKeptShortcutsAndExcludedTrees(vault);
+  const stopped = spawnSync(
+    process.execPath,
+    [path.join(vault, MIGRATOR_RELATIVE), '--auto'],
+    {
+      cwd: vault,
+      encoding: 'utf8',
+      env: { ...process.env, DEX_MIGRATION_STOP_AT_PHASE: 'P2' },
+      timeout: 120_000,
+    },
+  );
+  assert.equal(stopped.status, 1, stopped.stdout + stopped.stderr);
+  const restored = migrate(vault, '--restore');
+  assert.match(restored.stdout, /Restore complete/i);
   assert.equal(fs.existsSync(path.join(vault, '.dex', 'brain.git')), false);
-  assert.equal(fs.existsSync(path.join(vault, '.dex', 'pre-split-archive.git')), false);
+  assert.equal(fs.existsSync(path.join(vault, 'System', '.dex', 'migration-v2-state.json')), false);
+  assert.equal(fs.readlinkSync(path.join(vault, 'Inbox')), '00-Inbox');
 });
 
 test('ZIP installs and in-progress merges refuse without creating a half-topology', () => {

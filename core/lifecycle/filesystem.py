@@ -16,7 +16,10 @@ from pathlib import Path, PurePosixPath
 from core import portable_contract
 from core.utils.os_flags import binary_read_flags
 
-DEFAULT_MAX_ENTRIES = 200_000
+# Vaults with a large notes folder (100k+ markdown files) used to hit 200_000
+# and produce a silently incomplete update plan. This ceiling covers that
+# shape with room to spare; a walk that still truncates refuses APPLY.
+DEFAULT_MAX_ENTRIES = 2_000_000
 DEFAULT_MAX_READ_BYTES = 8 * 1024 * 1024
 # Shared cap for hashing shipped (stock) files. Source-parsing reads stay at
 # 1 MiB (customization_migration.references.MAX_SOURCE_BYTES); this bound is
