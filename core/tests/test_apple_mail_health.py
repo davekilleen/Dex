@@ -28,6 +28,9 @@ def context(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     _grant_serving_process_mail_store(home)
+    consent = home / apple_mail_health.LOCAL_CONSENT_RELATIVE
+    consent.parent.mkdir()
+    consent.write_text(apple_mail_health.LOCAL_CONSENT_VALUE)
     return apple_mail_health.Context(
         home=home,
         vault_root=vault,
@@ -147,7 +150,8 @@ def _add_indexed_mailbox(path, *, account, mailbox, last_sync):
         )
 
 
-def test_apple_mail_search_is_off_when_no_server_is_registered(context):
+def test_apple_mail_search_is_off_when_no_consent_is_recorded(context):
+    (context.home / apple_mail_health.LOCAL_CONSENT_RELATIVE).unlink()
     result = apple_mail_health.probe(context)
 
     assert result.verdict == "OFF"
@@ -161,7 +165,7 @@ def test_apple_mail_search_detects_registration_at_either_scope(monkeypatch, con
     assert apple_mail_health.probe(context).verdict == "UNKNOWN"
 
     (context.home / ".claude.json").unlink()
-    assert apple_mail_health.probe(context).verdict == "OFF"
+    assert apple_mail_health.probe(context).verdict == "BROKEN"
 
     (context.vault_root / ".mcp.json").write_text(
         json.dumps({"mcpServers": {"mail": {"command": "pipx", "args": ["run", "apple-mail-mcp"]}}})
@@ -201,6 +205,94 @@ def test_apple_mail_search_is_broken_when_the_index_was_never_built(monkeypatch,
     assert "apple-mail-mcp index" in result.action
     assert "Full Disk Access" in result.action
     assert "returns nothing" in result.user_message
+
+
+_MAIL_CONTENT_MARKERS = (
+    "Fixture subject",
+    "fixture@example.com",
+    "Fixture body",
+    "Searchable body",
+)
+
+
+def _assert_fail_closed_flow(state, *, status="broken"):
+    encoded = json.dumps(state)
+    assert state["feature_status"] == status
+    assert state["usable"] is False
+    assert state["search"] == "blocked"
+    if status != "off":
+        assert state["visible"].startswith(apple_mail_health.EMAIL_CONTEXT_OMITTED_PREFIX)
+    for key in apple_mail_health._SEARCH_RESULT_KEYS:
+        assert key not in state
+        assert f'"{key}": []' not in encoded
+    for marker in _MAIL_CONTENT_MARKERS:
+        assert marker not in encoded
+
+
+def test_email_aware_path_with_no_index_is_visible_not_empty(context):
+    """Linux contract: a missing index is a visible broken state, never []."""
+    _register_apple_mail_user_scope(context)
+
+    state = apple_mail_health.flow_status(context)
+
+    _assert_fail_closed_flow(state)
+    assert "never been built" in state["user_message"]
+    assert "apple-mail-mcp index" in state["action"]
+
+
+def test_email_aware_path_with_index_still_allows_existing_search(context):
+    """Linux contract: a fresh index keeps the existing Mail search path open."""
+    _register_apple_mail_user_scope(context)
+    _write_apple_mail_index(context, age_days=1)
+
+    state = apple_mail_health.flow_status(context)
+    encoded = json.dumps(state)
+
+    assert state["feature_status"] == "ok"
+    assert state["usable"] is True
+    assert state["search"] == "allowed"
+    assert "visible" not in state
+    assert "user_message" not in state
+    for key in apple_mail_health._SEARCH_RESULT_KEYS:
+        assert key not in state
+        assert f'"{key}": []' not in encoded
+    for marker in _MAIL_CONTENT_MARKERS:
+        assert marker not in encoded
+
+
+def test_email_aware_path_omits_unconnected_mail_without_noise(context):
+    (context.home / apple_mail_health.LOCAL_CONSENT_RELATIVE).unlink()
+    state = apple_mail_health.flow_status(context)
+
+    _assert_fail_closed_flow(state, status="off")
+    assert "visible" not in state
+
+
+@pytest.mark.parametrize(
+    "broken_shape",
+    ["empty-file", "dummy-bytes", "empty-schema", "empty-fts", "stale"],
+)
+def test_email_aware_path_dummy_or_unusable_index_is_visible_not_empty(context, broken_shape):
+    """Dummy or silent-empty indexes must not look like search worked."""
+    _register_apple_mail_user_scope(context)
+    index = context.home / ".apple-mail-mcp" / "index.db"
+    if broken_shape == "empty-file":
+        _write_apple_mail_index(context, size=0)
+    elif broken_shape == "dummy-bytes":
+        index.parent.mkdir(parents=True, exist_ok=True)
+        index.write_bytes(b"not a sqlite database")
+        index.chmod(0o600)
+    elif broken_shape == "empty-schema":
+        _write_real_apple_mail_index(index, email_count=0)
+    elif broken_shape == "empty-fts":
+        _write_real_apple_mail_index(index, fts_searchable=False)
+    else:
+        _write_apple_mail_index(context, age_days=30)
+
+    state = apple_mail_health.flow_status(context)
+
+    _assert_fail_closed_flow(state)
+    assert state["feature_status"] != "ok"
 
 
 def test_apple_mail_search_is_broken_when_the_index_is_empty(monkeypatch, context):
@@ -407,7 +499,7 @@ def test_apple_mail_search_uses_custom_path_and_real_sqlite_state(monkeypatch, c
     custom_index = context.home / "private-mail" / "search.sqlite"
     _write_real_apple_mail_index(custom_index)
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text(
         f'config_version = 1\n[index]\npath = "{custom_index}"\nstaleness_hours = 24\n'
     )
@@ -433,7 +525,7 @@ def test_apple_mail_search_mcp_environment_overrides_toml_settings(monkeypatch, 
         last_sync="2026-07-10T11:00:00+00:00",
     )
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text(
         'config_version = 1\n[index]\npath = "/wrong/index.db"\nstaleness_hours = 1\n'
     )
@@ -447,7 +539,7 @@ def test_apple_mail_search_mcp_environment_overrides_toml_settings(monkeypatch, 
 def test_apple_mail_search_reports_invalid_config_as_broken(monkeypatch, context):
     _register_apple_mail_user_scope(context)
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text("config_version = [not valid TOML")
 
     result = apple_mail_health.probe(context)
@@ -463,7 +555,7 @@ def test_apple_mail_search_reports_semantically_invalid_config_as_broken(
 ):
     _register_apple_mail_user_scope(context)
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text("[index]\nstaleness_hours = 24\n")
 
     result = apple_mail_health.probe(context)
@@ -479,7 +571,7 @@ def test_apple_mail_search_reports_empty_existing_config_as_broken(
 ):
     _register_apple_mail_user_scope(context)
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text("")
 
     result = apple_mail_health.probe(context)
@@ -566,7 +658,7 @@ def test_apple_mail_search_process_environment_overrides_registration_and_toml(
         last_sync="2026-07-10T11:00:00+00:00",
     )
     config_dir = context.home / ".apple-mail-mcp"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text(
         f'config_version = 1\n[index]\npath = "{context.home / "toml" / "index.db"}"\nstaleness_hours = 1\n'
     )
@@ -770,3 +862,30 @@ def test_apple_mail_search_rejects_non_private_index_files(
     assert "chmod 600" in result.action
     assert str(exposed) in result.detail
     assert "subjects, senders, bodies, file paths, and attachment metadata" in result.user_message
+
+@pytest.mark.parametrize("consent", [None, "", "true", "apple-mail-local-v1: disabled\n"])
+def test_legacy_mail_is_off_without_exact_consent(monkeypatch, context, consent):
+    _register_apple_mail_user_scope(context)
+    _write_apple_mail_index(context)
+    path = context.home / apple_mail_health.LOCAL_CONSENT_RELATIVE
+    if consent is None:
+        path.unlink()
+    else:
+        path.write_text(consent)
+
+    def must_not_read(*args):
+        pytest.fail("disabled Apple Mail must not touch registration, index or mailbox")
+
+    for name in ("_registration", "_settings", "_index_state", "read_mail_store"):
+        monkeypatch.setattr(apple_mail_health, name, must_not_read)
+    state = apple_mail_health.flow_status(context)
+    _assert_fail_closed_flow(state, status="off")
+    assert "visible" not in state
+    assert "user_message" not in state
+    assert "action" not in state
+
+
+def test_opted_in_mail_without_registration_is_unavailable(context):
+    state = apple_mail_health.flow_status(context)
+    _assert_fail_closed_flow(state)
+    assert "not connected" in state["user_message"]

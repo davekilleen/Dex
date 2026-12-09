@@ -80,6 +80,20 @@ APPLE_MAIL_WATCH_FIX = (
     f"`{APPLE_MAIL_WATCH_REGISTER}`."
 )
 APPLE_MAIL_STORE_RELATIVE = Path("Library") / "Mail"
+LOCAL_CONSENT_RELATIVE = Path(".apple-mail-mcp") / "dex-local-consent"
+LOCAL_CONSENT_VALUE = "apple-mail-local-v1: enabled\n"
+
+
+def local_consent(home: Path) -> bool:
+    """Only the independently recorded, explicit local choice enables Mail."""
+    try:
+        return (home / LOCAL_CONSENT_RELATIVE).read_text(encoding="utf-8") == LOCAL_CONSENT_VALUE
+    except (OSError, UnicodeError):
+        return False
+
+
+def off_result() -> Result:
+    return Result("OFF", "Apple Mail is off (local — not connector-based; no explicit opt-in)", feature_status="off")
 
 
 @dataclass(frozen=True)
@@ -109,6 +123,44 @@ class Result:
     user_message: str | None = None
 
 
+# Keys a silent-empty search would use. Email-aware flows must never treat a
+# missing or unusable index as "no matching mail."
+_SEARCH_RESULT_KEYS = ("emails", "results", "messages", "matches")
+EMAIL_CONTEXT_OMITTED_PREFIX = "Email context omitted"
+
+
+def omission_line(result: Result) -> str:
+    """Return the one visible line a daily plan / week review must show."""
+    message = result.user_message or result.detail
+    return f"{EMAIL_CONTEXT_OMITTED_PREFIX} — {message}"
+
+
+def flow_status(context: Context) -> dict[str, object]:
+    """Fail-closed readiness for email-aware flows.
+
+    A missing or unusable index is a visible broken state, never an empty
+    search result. Only ``feature_status: ok`` allows the existing Mail MCP
+    search path to run.
+    """
+    result = probe(context)
+    status = result.feature_status or "unknown"
+    usable = status == "ok"
+    payload: dict[str, object] = {
+        "feature_status": status,
+        "verdict": result.verdict,
+        "usable": usable,
+        "search": "allowed" if usable else "blocked",
+        "detail": result.detail,
+    }
+    if result.user_message:
+        payload["user_message"] = result.user_message
+    if result.action:
+        payload["action"] = result.action
+    if not usable and status != "off":
+        payload["visible"] = omission_line(result)
+    return payload
+
+
 def _one_line(error: BaseException) -> str:
     return " ".join(str(error).split())
 
@@ -130,21 +182,21 @@ def _read_servers(path: Path, *, servers_optional: bool) -> dict[str, object]:
     return servers
 
 
+def is_mail_registration(name: str, entry: object) -> bool:
+    if "apple-mail" in name.lower().replace("_", "-"):
+        return True
+    if not isinstance(entry, dict):
+        return False
+    return any("apple-mail-mcp" in token for token in _registration_tokens(entry))
+
+
 def _registration(context: Context) -> dict[str, object] | None:
     entries = _read_servers(context.user_config_path, servers_optional=True)
     entries.update(_read_servers(context.project_config_path, servers_optional=False))
     for name, entry in entries.items():
-        if "apple-mail" in name.lower().replace("_", "-"):
+        if is_mail_registration(name, entry):
             if not isinstance(entry, dict):
-                raise ValueError(f"Apple Mail MCP registration {name!r} must be an object")
-            return entry
-        if not isinstance(entry, dict):
-            continue
-        tokens = [str(entry.get("command", ""))]
-        args = entry.get("args", [])
-        if isinstance(args, list):
-            tokens.extend(str(argument) for argument in args if isinstance(argument, str))
-        if any("apple-mail-mcp" in token for token in tokens):
+                raise ValueError("Apple Mail MCP registration must be an object")
             return entry
     return None
 
@@ -453,6 +505,8 @@ def _mail_store_result(home: Path) -> Result | None:
 
 def probe(context: Context) -> Result:
     """Prove the configured local FTS index can truthfully answer searches."""
+    if not local_consent(context.home):
+        return off_result()
     try:
         registration = _registration(context)
     except ValueError as error:
@@ -465,7 +519,13 @@ def probe(context: Context) -> Result:
             user_message=f"Mail search configuration cannot be verified. {detail}",
         )
     if registration is None:
-        return Result("OFF", "Apple Mail search is not connected, so it stays opt-in", feature_status="off")
+        return Result(
+            "BROKEN",
+            "Apple Mail is opted in locally, but no Mail search server is registered",
+            action="Run /apple-mail-setup to finish local setup or disable Apple Mail.",
+            feature_status="broken",
+            user_message="Apple Mail is enabled locally but search is not connected. Run /apple-mail-setup.",
+        )
     if not context.macos:
         return Result(
             "UNKNOWN",

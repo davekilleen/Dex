@@ -9,6 +9,16 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Apple Mail stays off until you choose local search
+
+Mail search could appear empty when its local index was missing or unusable.
+
+**What this fixes for you:**
+
+* **Apple Mail is optional.** A legacy Mail server registration or a Mac permission does not turn it on in Dex. Choose the local feature explicitly with `/apple-mail-setup`.
+* **Mail context is honest.** When enabled, Doctor and your plans and reviews refuse missing, stale or unusable search indexes instead of treating them as no matching mail. The focused check does not run a whole-system scan.
+* **Turning Mail off preserves your data.** Ask Dex to disable the local feature and stop the registered watcher; your index and messages stay on your Mac.
+
 ### Dex knows which version you actually installed
 
 After a successful update, Dex could still tell you that you were several releases behind if your customised package.json held the old version.

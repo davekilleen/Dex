@@ -159,13 +159,14 @@ again.
 
 ### 1.9 Email Intelligence (if connected)
 
-Check `System/integrations/config.yaml`. Also treat a registered `apple-mail-mcp`
-server as connected. Before querying Apple Mail, run
-`python3 core/utils/doctor.py --deep --only mail.apple-search`; Apple Mail search
-is usable only when the `mail.apple-search` check reports `OK` /
-`feature_status: ok`. `--only` runs that one probe, not the whole live checkup.
-Google Workspace needs no local probe: its own tool response carries the health
-status.
+Check `System/integrations/config.yaml` for the existing email source.
+Prefer an available hosted email connector. Never fall back to Apple Mail when a connector fails. Apple Mail is local — not connector-based; a registered server or OS permission is not consent.
+If no hosted email source has been selected, or the user explicitly selects local Apple Mail instead,
+check the recorded local choice before any Apple Mail tool (including list/read). Run `python3 core/utils/doctor.py --only mail.apple-search` — a focused local check, not `--deep`.
+Query Apple Mail only if it reports `OK` / `feature_status: ok`.
+If it reports `OFF`, skip Apple Mail silently. If the check fails, returns no usable status,
+or reports broken/unknown, do not query Apple Mail. Google Workspace needs no local probe:
+its own tool response carries the health status.
 
 If the source is connected and healthy:
 
@@ -185,7 +186,7 @@ If the source is connected and healthy:
 For Apple Mail, do not interpret an empty search as an empty mailbox unless that
 check is OK. If a connected source is broken or unknown, **do not silently skip**:
 report it under `Sources skipped` with Doctor's `user_message` or fix path. If the
-source is not connected (`OFF`), omit it without noise.
+local feature is not opted in (`OFF`), omit it without noise.
 
 ### 1.10 Chat Intelligence (if connected)
 

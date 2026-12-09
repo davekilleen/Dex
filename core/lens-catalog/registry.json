@@ -52,8 +52,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/daily-plan/SKILL.md",
-        "sha256": "b8113b46ff22649b6ccb71c616a659cc449d0f0be436db449a7d345a15158ae2",
-        "byte_size": 37025
+        "sha256": "518a6f59880001bd55be22873c35f23ad837c8fd4845afc804dee54406eb56b2",
+        "byte_size": 37255
       },
       "value": "Helps a person choose a small, realistic focus list before the day scatters across meetings, tasks and loose commitments.",
       "jobs_served": [
@@ -267,8 +267,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/dex-doctor/SKILL.md",
-        "sha256": "f77579b7dba3138d5df22be479b79425dcf3ce7918a0c5a0b9b9a2e0c9209ba3",
-        "byte_size": 24410
+        "sha256": "a5ec9711239c6dad987d1139ff4d206a03c81c694ef7d89bbc15a334ccaa4aff",
+        "byte_size": 24596
       },
       "value": "Gives the person an honest system check: what works, what is off, what is broken and what should not be guessed.",
       "jobs_served": [
@@ -564,8 +564,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/week-review/SKILL.md",
-        "sha256": "a17dacfb8d3c8f2997d56917d770a1b930c00b46c3f43a57981824164a366fd1",
-        "byte_size": 20756
+        "sha256": "692ed7813271a55ce1c9af105e14d381d1603761be17e682c182a476b33f064d",
+        "byte_size": 21293
       },
       "value": "Reviews the week in concrete finished work and the patterns behind it, and deliberately refuses to invent a completion percentage that would make a bad week look measured.",
       "jobs_served": [
@@ -4193,8 +4193,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/apple-mail-setup/SKILL.md",
-        "sha256": "6cee6a458fd507dba794d4f1a068416fbf53d24fe8fca721a468dcf33644caf5",
-        "byte_size": 10538
+        "sha256": "1771e4c5742a0d453798944752fc0fc7b3f632c66cd9788e586b79658dec62ac",
+        "byte_size": 13538
       },
       "value": "Set up and verify Apple Mail search on macOS, including the search index that silently returns nothing when it was never built.",
       "jobs_served": [

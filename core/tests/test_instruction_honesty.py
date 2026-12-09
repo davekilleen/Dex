@@ -623,7 +623,12 @@ def test_email_aware_plans_do_not_silently_skip_a_broken_mail_index() -> None:
         instructions = _read(relative)
         assert "mail.apple-search" in instructions, relative
         assert "do not silently skip" in instructions.lower(), relative
-        assert "python3 core/utils/doctor.py --deep" in instructions, relative
+        assert "python3 core/utils/doctor.py --only mail.apple-search" in instructions, relative
+        assert "not `--deep`" in instructions, relative
+        assert "a registered server or OS permission is not consent" in instructions, relative
+        assert "skip Apple Mail silently" in instructions, relative
+        assert "do not query Apple Mail" in instructions, relative
+        assert "Never fall back to Apple Mail" in instructions, relative
 
 
 def test_apple_mail_setup_installs_only_the_runtime_mac_ci_proves() -> None:
@@ -880,3 +885,16 @@ def test_briefing_skills_refresh_the_meeting_record_before_reading_it(skill: str
         f"{skill} refreshes the meeting record only after reading it, which is too late to "
         "affect the brief."
     )
+
+
+def test_apple_mail_setup_discloses_and_records_consent_before_local_access() -> None:
+    setup = _read(".claude/skills/apple-mail-setup/SKILL.md")
+    decision = setup.index("After an explicit yes")
+    assert setup.index("local — not connector-based") < decision
+    assert setup.index("Full Disk Access is broad") < decision
+    assert setup.index("refreshes that private index in the background") < decision
+    assert decision < setup.index("dex-local-consent") < setup.index("which apple-mail-mcp")
+    assert "If the user declines, stop without probing or accessing Mail" in setup
+    assert 'rm -f "$HOME/.apple-mail-mcp/dex-local-consent"' in setup
+    assert "claude mcp remove --scope user apple-mail" in setup
+    assert "Do not delete their Mail data" in setup

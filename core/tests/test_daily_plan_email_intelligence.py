@@ -37,6 +37,6 @@ def test_daily_plan_probes_only_apple_mail_health_not_the_whole_deep_checkup() -
     for path in EMAIL_INSTRUCTION_PATHS:
         text = path.read_text(encoding="utf-8")
         contract = " ".join(text.split())
-        assert "python3 core/utils/doctor.py --deep --only mail.apple-search" in contract, path
+        assert "python3 core/utils/doctor.py --only mail.apple-search" in contract, path
         assert "python3 core/utils/doctor.py --deep`" not in contract, path
         assert "Google Workspace needs no local probe" in contract, path
