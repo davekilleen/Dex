@@ -18,14 +18,17 @@ import re
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic as _monotonic
 from typing import Any, Callable, Mapping
 
 from core import portable_contract
 from core.daily_plans_location import skip_default_daily_plans_seed
-from core.obsidian.preserve_config import backup_relative, merge_obsidian_json
+from core.obsidian.preserve_config import (
+    content_backup_relative,
+    merge_obsidian_json,
+    same_settings,
+)
 from core.path_safety import unsafe_existing_parent
 from core.transaction.engine import PlanEntry, Transaction
 from core.transaction.fsync import fsync_directory
@@ -1119,14 +1122,23 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
             live = target
             if live.is_file():
                 current = live.read_bytes()
+                if same_settings(current, content):
+                    # Obsidian saves without a final newline; formatting alone
+                    # is not a reason to rewrite the file or back it up.
+                    untouched.append(entry.path)
+                    continue
                 if current != content:
-                    backup_path = backup_relative(
-                        "app.json", datetime.now(timezone.utc)
+                    backup_path = content_backup_relative("app.json", current)
+                    backup_target = root / backup_path
+                    already_saved = (
+                        backup_target.is_file()
+                        and not backup_target.is_symlink()
+                        and backup_target.read_bytes() == current
                     )
                     backup_verdict = portable_contract.update_write_verdict(
                         backup_path, exists=False
                     )
-                    if backup_verdict.allowed:
+                    if backup_verdict.allowed and not already_saved:
                         planned.append(
                             PlanEntry(
                                 backup_path,
