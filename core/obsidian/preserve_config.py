@@ -2,11 +2,12 @@
 
 Updates and ``generate_obsidian_config`` both go through this helper so a
 customised app, appearance, hotkeys, or workspace file is merged rather than
-replaced, and a timestamped backup is saved first.
+replaced, and a backup is saved first.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +30,24 @@ def backup_suffix(when: datetime | None = None) -> str:
 def backup_relative(filename: str, when: datetime | None = None) -> str:
     """Vault-relative backup path under ``.obsidian/``."""
     return f".obsidian/{filename}.{backup_suffix(when)}"
+
+
+def content_backup_relative(filename: str, content: bytes) -> str:
+    """Vault-relative backup path named after the bytes it preserves.
+
+    An update shows its write set for approval and rebuilds it before
+    applying. A clock-based name differs between the two, so the approval
+    could never match. A name taken from the content stays the same until
+    the file itself changes.
+    """
+    digest = hashlib.sha256(content).hexdigest()[:12]
+    return f".obsidian/{filename}.bak-{digest}"
+
+
+def same_settings(left: bytes, right: bytes) -> bool:
+    """True when two settings files hold the same JSON, whatever the formatting."""
+    left_obj = _load_object(left)
+    return left_obj is not None and left_obj == _load_object(right)
 
 
 def _load_object(raw: bytes) -> dict[str, Any] | None:

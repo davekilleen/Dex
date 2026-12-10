@@ -18,7 +18,9 @@ SETUP_SKILL = REPO_ROOT / ".claude/skills/dex-obsidian-setup/SKILL.md"
 from core.obsidian.preserve_config import (
     OBSIDIAN_SETTING_FILES,
     backup_relative,
+    content_backup_relative,
     merge_obsidian_json,
+    same_settings,
     write_obsidian_json,
 )
 from core.update import apply_update
@@ -179,3 +181,16 @@ def test_generate_config_file_form_works_from_a_fresh_vault_root(tmp_path: Path)
     assert "ModuleNotFoundError" not in result.stderr
     assert "Obsidian config generated" in result.stdout
     _assert_config_written(vault)
+
+
+def test_content_backup_relative_is_stable_and_follows_the_bytes() -> None:
+    first = content_backup_relative("app.json", b'{"a": 1}')
+    assert first == content_backup_relative("app.json", b'{"a": 1}')
+    assert first.startswith(".obsidian/app.json.bak-")
+    assert first != content_backup_relative("app.json", b'{"a": 2}')
+
+
+def test_same_settings_ignores_formatting_but_not_values() -> None:
+    assert same_settings(b'{\n  "a": 1\n}', b'{"a": 1}\n')
+    assert not same_settings(b'{"a": 1}', b'{"a": 2}')
+    assert not same_settings(b"not json", b"not json")
