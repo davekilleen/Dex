@@ -188,6 +188,96 @@ class DateTimeEncoder(json.JSONEncoder):
             return obj.isoformat()
         return super().default(obj)
 
+# Claude Code refuses tool replies past roughly 25,000 tokens (about 100 KB), and
+# a vault of thousands of notes can make these four lists several MB. Replies
+# stay under this many bytes unless the caller asks for an explicit limit.
+REPLY_BUDGET_BYTES = 80_000
+REPLY_DEFAULT_LIMIT = 100
+REPLY_MAX_LIMIT = 5000
+REPLY_CAP_PROPERTIES = {
+    "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "description": (
+            "Most items to return per list (default "
+            f"{REPLY_DEFAULT_LIMIT}, shrunk if the reply would be too large). "
+            "When a reply says reply_cap.truncated, call again with offset "
+            "set to its next_offset to get the rest."
+        ),
+    },
+    "offset": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 0,
+        "description": "How many items to skip in each list (use reply_cap.next_offset)",
+    },
+}
+
+
+def _positive_int(value: Any, default: int, maximum: int, minimum: int = 0) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(number, maximum))
+
+
+def cap_reply(
+    result: Dict[str, Any],
+    lists: List[tuple],
+    arguments: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Page the long lists in a tool reply and say how to ask for the rest.
+
+    ``lists`` holds (label, container, key) for each list to page; the
+    container is a dict inside ``result``. Nothing changes while everything fits.
+    """
+    arguments = arguments or {}
+    explicit_limit = arguments.get("limit") is not None
+    limit = _positive_int(
+        arguments.get("limit"), REPLY_DEFAULT_LIMIT, REPLY_MAX_LIMIT, minimum=1
+    )
+    offset = _positive_int(arguments.get("offset"), 0, 10**9)
+    originals = [(label, box, key, list(box[key])) for label, box, key in lists]
+
+    def apply(current_limit: int) -> Dict[str, Dict[str, Any]]:
+        report = {}
+        for label, box, key, items in originals:
+            page = items[offset:offset + current_limit]
+            box[key] = page
+            end = offset + len(page)
+            report[label] = {
+                "total": len(items),
+                "returned": len(page),
+                "next_offset": end if end < len(items) else None,
+            }
+        return report
+
+    report = apply(limit)
+    # An explicit limit is the caller's choice; only the default shrinks to fit.
+    while not explicit_limit and limit > 1:
+        probe = dict(result, reply_cap=report)
+        if len(json.dumps(probe, indent=2, cls=DateTimeEncoder)) <= REPLY_BUDGET_BYTES:
+            break
+        limit = max(1, limit // 2)
+        report = apply(limit)
+
+    more = {k: v for k, v in report.items() if v["next_offset"] is not None}
+    if more or offset:
+        result["reply_cap"] = {
+            "truncated": bool(more),
+            "limit": limit,
+            "offset": offset,
+            "lists": report,
+            "hint": (
+                "Reply was shortened. Call this tool again with the same "
+                "arguments and offset set to each list's next_offset to get "
+                "the rest, or pass a smaller filter."
+            ) if more else "Showing the page starting at offset; no more after this.",
+        }
+    return result
+
+
 # Configuration - Vault paths (centralized in core.paths)
 _repo_root = str(Path(__file__).parent.parent.parent)
 if _repo_root not in sys.path:
@@ -1513,33 +1603,48 @@ def parse_person_page(filepath: Path) -> Dict[str, Any]:
         'next_action_date': read_ambiguous_action_date(page_text),
     }
 
-def find_people_at_company(company_name: str) -> List[Dict[str, Any]]:
-    """Find all people pages that reference a company"""
-    people = []
-    company_name_lower = company_name.lower().replace('_', ' ')
-    company_name_underscore = company_name.replace(' ', '_')
-    
-    # Search through People directories
+def read_all_people_pages() -> List[Dict[str, Any]]:
+    """Parse every External and Internal People page once."""
+    pages = []
     for subdir in ['External', 'Internal']:
         people_subdir = get_people_dir() / subdir
         if not people_subdir.exists():
             continue
-        
         for person_file in people_subdir.glob('*.md'):
-            person = parse_person_page(person_file)
-            
-            # Match by company name or company page path
-            matches = False
-            if person.get('company'):
-                if company_name_lower in person['company'].lower():
-                    matches = True
-            if person.get('company_page'):
-                if company_name_underscore in person['company_page'] or company_name_lower in person['company_page'].lower():
-                    matches = True
-            
-            if matches:
-                people.append(person)
-    
+            pages.append(parse_person_page(person_file))
+    return pages
+
+
+def find_people_at_company(
+    company_name: str,
+    parsed_people: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Find all people pages that reference a company.
+
+    Callers matching many companies pass ``parsed_people`` from
+    read_all_people_pages() so the People folder is read once, not once per
+    company.
+    """
+    people = []
+    company_name_lower = company_name.lower().replace('_', ' ')
+    company_name_underscore = company_name.replace(' ', '_')
+
+    if parsed_people is None:
+        parsed_people = read_all_people_pages()
+
+    for person in parsed_people:
+        # Match by company name or company page path
+        matches = False
+        if person.get('company'):
+            if company_name_lower in person['company'].lower():
+                matches = True
+        if person.get('company_page'):
+            if company_name_underscore in person['company_page'] or company_name_lower in person['company_page'].lower():
+                matches = True
+
+        if matches:
+            people.append(person)
+
     return people
 
 def _structured_company_fields(company_filepath: Path) -> tuple[str, List[str]]:
@@ -2496,7 +2601,9 @@ def list_companies() -> List[Dict[str, Any]]:
     
     if not COMPANIES_DIR.exists():
         return companies
-    
+
+    parsed_people = read_all_people_pages()
+
     for company_file in COMPANIES_DIR.glob('*.md'):
         content = read_vault_text(company_file)
         entity = parse_entity_page(company_file)
@@ -2517,7 +2624,9 @@ def list_companies() -> List[Dict[str, Any]]:
                     company['industry'] = parts[2].strip()
         
         # Count related items
-        company['contacts'] = len(find_people_at_company(company['name']))
+        company['contacts'] = len(
+            find_people_at_company(company['name'], parsed_people)
+        )
         
         companies.append(company)
     
@@ -5660,7 +5769,8 @@ async def handle_list_tools() -> list[types.Tool]:
                     "goal": {"type": "string", "description": "Filter by quarterly goal ID (e.g., Q3-2026-goal-2). Special values: 'none' = tasks with no goal link, 'tentative' = tasks whose goal link is still tentative (?)"},
                     "project": {"type": "string", "description": f"Filter by vault-relative project path (e.g., {PROJECTS_DIR.name}/Foo.md; trailing .md optional)"},
                     "weekly_priority": {"type": "string", "description": "Filter by linked weekly priority ID (e.g., week-2026-W05-p1)"},
-                    "include_done": {"type": "boolean", "description": "Include completed tasks", "default": False}
+                    "include_done": {"type": "boolean", "description": "Include completed tasks", "default": False},
+                    **REPLY_CAP_PROPERTIES,
                 }
             }
         ),
@@ -5925,7 +6035,8 @@ async def handle_list_tools() -> list[types.Tool]:
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "goal_id": {"type": "string", "description": "A quarterly goal ID (e.g., 'Q3-2026-goal-2') for one group, or 'all' for every group", "default": "all"}
+                    "goal_id": {"type": "string", "description": "A quarterly goal ID (e.g., 'Q3-2026-goal-2') for one group, or 'all' for every group", "default": "all"},
+                    **REPLY_CAP_PROPERTIES,
                 }
             }
         ),
@@ -6088,7 +6199,8 @@ async def handle_list_tools() -> list[types.Tool]:
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "date_range": {"type": "string", "enum": ["today", "this_week", "all"], "default": "today", "description": "Which commitments to return"}
+                    "date_range": {"type": "string", "enum": ["today", "this_week", "all"], "default": "today", "description": "Which commitments to return"},
+                    **REPLY_CAP_PROPERTIES,
                 }
             }
         ),
@@ -6310,7 +6422,8 @@ async def handle_list_tools() -> list[types.Tool]:
                     "company": {"type": "string", "description": "Filter by company name"},
                     "date_from": {"type": "string", "description": "Start date filter (YYYY-MM-DD)"},
                     "date_to": {"type": "string", "description": "End date filter (YYYY-MM-DD)"},
-                    "keyword": {"type": "string", "description": "Search key_points, decisions, and action_items"}
+                    "keyword": {"type": "string", "description": "Search key_points, decisions, and action_items"},
+                    **REPLY_CAP_PROPERTIES,
                 }
             }
         ),
@@ -6535,8 +6648,12 @@ async def _handle_call_tool_inner(
         result = {
             "tasks": tasks,
             "count": len(tasks),
-            "filters_applied": arguments or {}
+            "filters_applied": {
+                k: v for k, v in (arguments or {}).items()
+                if k not in ("limit", "offset")
+            },
         }
+        cap_reply(result, [("tasks", result, "tasks")], arguments)
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
     
     elif name == "create_task":
@@ -8391,6 +8508,17 @@ async def _handle_call_tool_inner(
                 "(### N. Title — **Pillar** ^Qn-YYYY-goal-N). Offer once to "
                 "structure them; don't nag."
             )
+        backlog_groups = goal_groups + pillar_groups + (
+            [orphaned_group] if orphaned_group else []
+        )
+        cap_reply(
+            result,
+            [
+                (group.get('goal_id') or group.get('pillar') or 'orphaned', group, 'tasks')
+                for group in backlog_groups
+            ],
+            arguments,
+        )
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
 
     elif name == "get_quarter_velocity":
@@ -8651,6 +8779,11 @@ async def _handle_call_tool_inner(
         date_range = arguments.get('date_range', 'today') if arguments else 'today'
         
         result = get_commitments_due_data(date_range)
+        cap_reply(
+            result,
+            [(k, result, k) for k, v in list(result.items()) if isinstance(v, list)],
+            arguments,
+        )
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
 
     elif name == "detect_soft_commitments":
@@ -8842,6 +8975,7 @@ async def _handle_call_tool_inner(
             date_to=arguments.get('date_to') if arguments else None,
             keyword=arguments.get('keyword') if arguments else None,
         )
+        cap_reply(result, [("meetings", result, "meetings")], arguments)
         return [types.TextContent(type="text", text=json.dumps(result, indent=2, cls=DateTimeEncoder))]
 
     elif name == "rebuild_meeting_cache":

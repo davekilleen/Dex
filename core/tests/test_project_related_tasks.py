@@ -778,3 +778,39 @@ def test_daily_refresh_cleans_placeholders_even_when_the_feature_is_off(
     assert files["readme"].read_bytes() == original
     assert result["cleanup"]["count"] == 1
     assert "04-Projects/README.md" in result["cleanup"]["cleaned"]
+
+
+def test_refresh_all_parses_tasks_once_however_many_projects(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Timing task DES-1157: the refresh re-parsed Tasks.md once per project
+    # (38.7 s at 708 projects). Output must stay the same, with one parse.
+    _write_profile(vault, True)
+    body = "# Tasks\n\n## Next Week\n"
+    for index in range(6):
+        (vault / "04-Projects" / f"Project {index}.md").write_text(
+            f"# Project {index}\n\n## Status\n\nPlanning.\n", encoding="utf-8"
+        )
+        body += _task_line(
+            f"Do step {index}",
+            task_id=f"task-20261027-00{index}",
+            project=f"04-Projects/Project {index}.md",
+        )
+    (vault / "03-Tasks" / "Tasks.md").write_text(body, encoding="utf-8")
+
+    parses = []
+    real_parse = work_server.parse_tasks_file
+
+    def counting_parse(path):
+        parses.append(path)
+        return real_parse(path)
+
+    monkeypatch.setattr(work_server, "parse_tasks_file", counting_parse)
+
+    result = project_related_tasks.refresh_all_project_pages(vault)
+
+    assert result["count"] == 6
+    assert result["refreshed"] == 6
+    assert len(parses) == 1
+    page = (vault / "04-Projects" / "Project 3.md").read_text(encoding="utf-8")
+    assert "Do step 3" in page and "Do step 4" not in page

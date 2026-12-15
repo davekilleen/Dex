@@ -174,6 +174,18 @@ def _load_tasks(vault_root: Path) -> list[dict[str, Any]]:
     return parse_tasks_file(tasks_file)
 
 
+def _read_tasks_snapshot(
+    vault_root: Path,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Parse Tasks.md and split its lines, one read for however many pages."""
+    from core.mcp.work_server import parse_tasks_file
+
+    tasks_file = Path(vault_root) / TASKS_RELATIVE
+    if not tasks_file.is_file():
+        return [], []
+    return parse_tasks_file(tasks_file), text_io.read_text(tasks_file).split("\n")
+
+
 def is_project_page(
     vault_root: Path | str,
     rel_path: str,
@@ -585,15 +597,22 @@ def sync_project_page(
     project_rel: str,
     *,
     force: bool = False,
+    _snapshot: tuple[list[dict[str, Any]], list[str]] | None = None,
 ) -> dict[str, Any]:
-    """Rewrite one project page's Related Tasks section when allowed."""
+    """Rewrite one project page's Related Tasks section when allowed.
+
+    ``_snapshot`` is (parsed tasks, Tasks.md lines) from _read_tasks_snapshot,
+    so a refresh of every page parses Tasks.md once instead of once per page.
+    """
     state = load_preference(vault_root)
     if state == "off":
         return {"success": True, "status": "off", "page": project_rel}
     if state == "ask" and not force:
         return {**opt_in_payload(), "success": True, "page": project_rel}
 
-    if not is_project_page(vault_root, project_rel):
+    snapshot = _snapshot or _read_tasks_snapshot(vault_root)
+    all_tasks, lines = snapshot
+    if not is_project_page(vault_root, project_rel, tasks=all_tasks):
         return {
             "success": True,
             "status": "skipped",
@@ -610,18 +629,8 @@ def sync_project_page(
             "error": f"Project file does not exist: {project_rel}",
         }
 
-    from core.mcp.work_server import parse_tasks_file
-
-    tasks_file = Path(vault_root) / TASKS_RELATIVE
-    lines = (
-        text_io.read_text(tasks_file).split("\n") if tasks_file.is_file() else []
-    )
     relative = page.relative_to(Path(vault_root).resolve()).as_posix()
-    tasks = [
-        task
-        for task in (parse_tasks_file(tasks_file) if tasks_file.is_file() else [])
-        if _task_explicitly_linked(task, relative)
-    ]
+    tasks = [task for task in all_tasks if _task_explicitly_linked(task, relative)]
     original = text_io.read_text(page)
     open_tasks, recent = _split_visible_tasks(tasks, lines)
     if not open_tasks and not recent:
@@ -687,10 +696,13 @@ def _iter_markdown_under_projects(vault_root: Path) -> list[Path]:
     return found
 
 
-def iter_project_pages(vault_root: Path) -> list[str]:
+def iter_project_pages(
+    vault_root: Path, tasks: list[dict[str, Any]] | None = None
+) -> list[str]:
     """Vault-relative markdown files that are actual project pages."""
     vault = Path(vault_root)
-    tasks = _load_tasks(vault)
+    if tasks is None:
+        tasks = _load_tasks(vault)
     pages = []
     for path in _iter_markdown_under_projects(vault):
         relative = path.relative_to(vault).as_posix()
@@ -709,8 +721,10 @@ def refresh_all_project_pages(vault_root: Path) -> dict[str, Any]:
             **(opt_in_payload() if state == "ask" else {}),
             "pages": [],
         }
+    snapshot = _read_tasks_snapshot(vault_root)
     results = [
-        sync_project_page(vault_root, page) for page in iter_project_pages(vault_root)
+        sync_project_page(vault_root, page, _snapshot=snapshot)
+        for page in iter_project_pages(vault_root, snapshot[0])
     ]
     return {
         "success": True,

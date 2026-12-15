@@ -161,7 +161,7 @@ def test_work_company_listing_reads_canonical_company_status(
         encoding="utf-8",
     )
     monkeypatch.setattr(work_server, "COMPANIES_DIR", companies_dir)
-    monkeypatch.setattr(work_server, "find_people_at_company", lambda _name: [])
+    monkeypatch.setattr(work_server, "find_people_at_company", lambda _name, _people=None: [])
 
     assert work_server.list_companies() == [
         {

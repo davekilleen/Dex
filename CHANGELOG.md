@@ -9,6 +9,24 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Big notes folders stop stalling on companies and project tasks, and four huge replies are paged
+
+Listing companies re-read every People page once per company, and refreshing
+project task lists re-read your task list once per project. On a folder with
+thousands of notes that took minutes, and it could hold up the day's first
+chat.
+
+**What this fixes for you:**
+
+* **Listing companies reads People pages once.** On a made-up 5,000-note
+  folder it went from 8.4 seconds to 0.09, with the same contact counts.
+* **Refreshing project task lists reads your task list once.** On the same
+  folder it went from 9.9 seconds to 1.3, with the same pages changed.
+* **Four tools no longer send replies too big to read.** `list_tasks`,
+  `get_goal_backlog`, `get_commitments_due` and `query_meeting_cache` return
+  the first 100 items of each list (fewer if that would still be too large) and
+  say how to ask for the rest with `limit` and `offset`.
+
 ### Older Dex notes folders from 1.18 can use the one-time update rescue
 
 The rescue that gets a stuck Dex to a version that can then update itself used
