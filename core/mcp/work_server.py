@@ -625,6 +625,49 @@ def active_tasks_for_priority_limits(tasks: List[Dict[str, Any]]) -> List[Dict[s
         if not task.get('completed') and task.get('source', 'tasks') == 'tasks'
     ]
 
+LAST_TASK_NUMBER_FILENAME = ".last-task-number"
+_TASK_NUMBER_RE = re.compile(r'\^task-\d{8}-(\d{3,})')
+
+
+def _max_task_number_in(path: Path) -> int:
+    """Highest task number anchored in one file; 0 when absent or unreadable."""
+    try:
+        return max(
+            (int(m) for m in _TASK_NUMBER_RE.findall(read_vault_text(path))),
+            default=0,
+        )
+    except Exception:
+        return 0
+
+
+def _max_task_number_in_folders(folder_names: List[str]) -> int:
+    highest = 0
+    for folder_name in folder_names:
+        folder = BASE_DIR / folder_name
+        if not folder.exists():
+            continue
+        for md_file in folder.rglob('*.md'):
+            highest = max(highest, _max_task_number_in(md_file))
+    return highest
+
+
+def _read_last_task_number(counter_file: Path) -> Optional[int]:
+    """The remembered last number, or None when missing or not a plain integer."""
+    try:
+        text = read_vault_text(counter_file).strip()
+    except Exception:
+        return None
+    return int(text) if text.isdigit() else None
+
+
+def _write_last_task_number(counter_file: Path, number: int) -> None:
+    """Best effort: a failed write only costs the next save a full scan."""
+    try:
+        write_vault_text(counter_file, f"{number}\n")
+    except Exception:
+        logger.warning("Could not record last task number", exc_info=True)
+
+
 def generate_task_id() -> str:
     """Generate a unique task ID in format: task-YYYYMMDD-XXX
 
@@ -662,22 +705,24 @@ def generate_task_id() -> str:
         ARCHIVES_DIR.name,
     ]
 
-    existing_ids = []
-    for folder_name in task_folders:
-        folder = BASE_DIR / folder_name
-        if not folder.exists():
-            continue
-        for md_file in folder.rglob('*.md'):
-            try:
-                content = read_vault_text(md_file)
-                pattern = r'\^task-\d{8}-(\d{3,})'
-                matches = re.findall(pattern, content)
-                existing_ids.extend([int(m) for m in matches])
-            except Exception:
-                continue
+    tasks_dir = BASE_DIR / TASKS_FILE.parent.name
+    counter_file = tasks_dir / LAST_TASK_NUMBER_FILENAME
+    tasks_md_max = _max_task_number_in(tasks_dir / TASKS_FILE.name)
+    last_handed_out = _read_last_task_number(counter_file)
 
-    # Get next available number (globally unique)
-    next_num = max(existing_ids, default=0) + 1
+    # Fast path: the counter is trusted only while Tasks.md does not hold a
+    # higher number than it. A missing/garbled counter, or a higher number in
+    # Tasks.md (restored backup, hand edit), means the counter cannot vouch for
+    # the folders, so fall back to the full scan. Never reuse a number.
+    if last_handed_out is not None and tasks_md_max <= last_handed_out:
+        highest = last_handed_out
+    else:
+        highest = max(_max_task_number_in_folders(task_folders), tasks_md_max)
+        if last_handed_out is not None:
+            highest = max(highest, last_handed_out)
+
+    next_num = highest + 1
+    _write_last_task_number(counter_file, next_num)
     return f"task-{date_str}-{next_num:03d}"
 
 _TASK_ANCHOR_RE = re.compile(r'\^(task-\d{8}-\d{3,})')
