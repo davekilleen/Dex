@@ -24,6 +24,7 @@ from core.lifecycle.engine import (
     rewind_acknowledgement_token,
 )
 from core.lifecycle.inventory import build_inventory
+from core.obsidian.preserve_config import content_backup_relative
 from core.tests.lifecycle_test_helpers import (
     canonical_json_bytes,
     lifecycle_catalog_document,
@@ -392,6 +393,69 @@ def test_delivery_previews_and_applies_only_the_exact_pinned_release(
     assert executed["receipt"]["transaction_id"]
     assert _git(brain, "rev-parse", "refs/dex/installed") == target_commit
     assert (vault / "README.md").read_bytes() == b"new brain\n"
+
+
+def test_delivery_approval_survives_an_obsidian_settings_backup(
+    split_release_fixture: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    """An approved preview must still match when Obsidian settings need a backup.
+
+    The user's app.json differs from the merged result, so the plan adds a
+    backup. The
+    preview is rebuilt at execution time; the backup path must not change
+    between the two, or every approval is refused as stale.
+    """
+    vault = split_release_fixture["vault"]
+    release = split_release_fixture["release"]
+    brain = split_release_fixture["brain"]
+    _old_tag, _old_tag_object, old_commit, _old_tree = split_release_fixture["old"]
+
+    _write(
+        release,
+        ".obsidian/app.json",
+        b'{\n  "alwaysUpdateLinks": true,\n  "showLineNumber": true\n}\n',
+    )
+    _write(release, "System/.release-evidence-profile.json", legacy_profile_bytes("1.65.0"))
+    _target_tag, _target_tag_object, target_commit, _target_tree = _commit_release(
+        release, "1.65.0"
+    )
+    _git(release, "branch", "-f", "release", target_commit)
+    _write(vault, "package.json", b'{"name":"dex-test","version":"1.63.0"}\n')
+    _write(vault, "System/.release-evidence-profile.json", legacy_profile_bytes("1.63.0"))
+    obsidian_saved = b'{\n  "alwaysUpdateLinks": true,\n  "userFlag": true\n}'
+    _write(vault, ".obsidian/app.json", obsidian_saved)
+    _git(brain, "update-ref", "refs/remotes/upstream/release", old_commit)
+
+    delivered = apply_update.deliver_latest_release(
+        vault,
+        state_root=tmp_path / "evidence-state",
+        remote_url=str(release),
+        allow_test_transport=True,
+        wall_clock_seconds=60.0,
+    )
+    assert delivered["status"] == "delivered"
+
+    previewed = service.build_and_preview_delivered_release(vault, delivered["release"])
+    backups = [
+        entry["path"]
+        for entry in previewed["preview"]["writes"]
+        if entry["path"].startswith(".obsidian/app.json.bak-")
+    ]
+    assert len(backups) == 1
+    # A person reads the preview before approving; the clock moves on.
+    real_time.sleep(1.1)
+
+    executed = service.execute_approved_delivered_release(
+        vault,
+        previewed["preview"],
+        previewed["approval_token"],
+    )
+
+    assert executed["receipt"]["transaction_id"]
+    assert _git(brain, "rev-parse", "refs/dex/installed") == target_commit
+    assert (vault / backups[0]).read_bytes() == obsidian_saved
+    assert json.loads((vault / ".obsidian/app.json").read_bytes())["userFlag"] is True
 
 
 def test_delivered_release_records_a_rewindable_receipt_and_rollback_restores_it(
@@ -1334,7 +1398,7 @@ def test_update_plan_compares_current_claude_against_composed_bytes(
     assert "CLAUDE.md" in plan.untouched
 
 
-def test_obsidian_app_json_update_plans_a_timestamped_backup(
+def test_obsidian_app_json_update_plans_a_content_named_backup(
     split_release_fixture: dict[str, object],
 ) -> None:
     vault = split_release_fixture["vault"]
@@ -1365,6 +1429,68 @@ def test_obsidian_app_json_update_plans_a_timestamped_backup(
     assert merged["userFlag"] is True
     assert merged["spellcheck"] is False
     assert merged["alwaysUpdateLinks"] is True
+    assert backups[0].relative == content_backup_relative("app.json", live)
+
+
+def test_obsidian_app_json_update_plan_is_the_same_when_rebuilt_later(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    _write(vault, ".obsidian/app.json", b'{"spellcheck": false, "userFlag": true}\n')
+    _retarget_release(
+        split_release_fixture,
+        ".obsidian/app.json",
+        b'{"spellcheck": true, "alwaysUpdateLinks": true}\n',
+    )
+    release = _verified(split_release_fixture)
+
+    first = apply_update.build_update_plan(vault, release)
+    real_time.sleep(1.1)
+    second = apply_update.build_update_plan(vault, release)
+
+    assert [entry.relative for entry in first.entries] == [
+        entry.relative for entry in second.entries
+    ]
+
+
+def test_obsidian_app_json_differing_only_in_formatting_is_left_alone(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    obsidian_saved = b'{\n  "alwaysUpdateLinks": true\n}'
+    _write(vault, ".obsidian/app.json", obsidian_saved)
+    _retarget_release(
+        split_release_fixture,
+        ".obsidian/app.json",
+        b'{"alwaysUpdateLinks": true}\n',
+    )
+
+    plan = apply_update.build_update_plan(vault, _verified(split_release_fixture))
+
+    assert not any(
+        entry.relative.startswith(".obsidian/app.json") for entry in plan.entries
+    )
+    assert ".obsidian/app.json" in plan.untouched
+
+
+def test_obsidian_app_json_backup_already_saved_is_not_planned_again(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    live = b'{"spellcheck": false, "userFlag": true}\n'
+    _write(vault, ".obsidian/app.json", live)
+    _write(vault, content_backup_relative("app.json", live), live)
+    _retarget_release(
+        split_release_fixture,
+        ".obsidian/app.json",
+        b'{"spellcheck": true, "alwaysUpdateLinks": true}\n',
+    )
+
+    plan = apply_update.build_update_plan(vault, _verified(split_release_fixture))
+    relatives = [entry.relative for entry in plan.entries]
+
+    assert ".obsidian/app.json" in relatives
+    assert content_backup_relative("app.json", live) not in relatives
 
 
 @pytest.mark.parametrize("empty_custom_file", [False, True])
