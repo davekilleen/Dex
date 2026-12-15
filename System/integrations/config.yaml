@@ -10,6 +10,7 @@ enabled:
   notion: false
   slack: false
   google: false
+  floo: false
 
 # Integration-specific settings are stored in separate files:
 # - notion.yaml (Notion-specific config)
@@ -38,6 +39,14 @@ detected:
   notion: null
   slack: null
   google: null
+  floo: null
+
+# Floo (remote MCP server at https://api.getfloo.com/mcp, run
+# /integrate-mcp and follow integrate-floo.md to connect).
+# The API key lives only in the FLOO_KEY environment variable or an
+# OAuth sign-in; it is never stored in this file.
+floo:
+  api_key_env_var: FLOO_KEY
 
 # Task-sync credentials are raw only in the ignored vault-root .env file.
 todoist:
