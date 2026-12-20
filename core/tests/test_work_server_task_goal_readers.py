@@ -354,6 +354,14 @@ def test_list_tasks_goal_filter_matches_linked_tasks(backlog_vault):
     ]
 
 
+def test_list_tasks_status_open_returns_every_not_done_task(backlog_vault):
+    result = _call_tool("list_tasks", {"status": "open", "include_done": True})
+
+    ids = _ids(result["tasks"])
+    assert len(ids) == 9
+    assert "task-20260801-009" not in ids
+
+
 def test_list_tasks_goal_none_returns_open_tasks_without_goal_link(backlog_vault):
     result = _call_tool("list_tasks", {"goal": "none"})
 

@@ -5764,7 +5764,7 @@ async def handle_list_tools() -> list[types.Tool]:
                 "properties": {
                     "pillar": {"type": "string", "description": f"Filter by pillar ({pillar_description})"},
                     "priority": {"type": "string", "description": "Filter by priority (P0, P1, P2, P3)"},
-                    "status": {"type": "string", "description": "Filter by status (n, s, b, d)"},
+                    "status": {"type": "string", "description": "Filter by status (n, s, b, d), or 'open' for every task not done"},
                     "source": {"type": "string", "description": "Filter by source (tasks, week_priorities)"},
                     "goal": {"type": "string", "description": "Filter by quarterly goal ID (e.g., Q3-2026-goal-2). Special values: 'none' = tasks with no goal link, 'tentative' = tasks whose goal link is still tentative (?)"},
                     "project": {"type": "string", "description": f"Filter by vault-relative project path (e.g., {PROJECTS_DIR.name}/Foo.md; trailing .md optional)"},
@@ -6614,7 +6614,9 @@ async def _handle_call_tool_inner(
             if arguments.get('priority'):
                 tasks = [t for t in tasks if t.get('priority') == arguments['priority']]
             
-            if arguments.get('status'):
+            if arguments.get('status') == 'open':
+                tasks = [t for t in tasks if not t.get('completed') and t.get('status') != 'd']
+            elif arguments.get('status'):
                 tasks = [t for t in tasks if t.get('status') == arguments['status']]
 
             if arguments.get('source'):
