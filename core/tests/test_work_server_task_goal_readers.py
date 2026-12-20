@@ -45,6 +45,7 @@ def task_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Pat
         "PRIORITY_LIMITS",
         {"P0": 20, "P1": 20, "P2": 20},
     )
+    monkeypatch.setattr(work_server, "HAS_QMD", False)
     monkeypatch.setattr(work_server, "_fire_analytics_event", lambda *args, **kwargs: None)
     monkeypatch.setattr(work_server, "refresh_search_index", lambda: None)
 
