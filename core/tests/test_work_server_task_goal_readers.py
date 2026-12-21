@@ -45,6 +45,7 @@ def task_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Pat
         "PRIORITY_LIMITS",
         {"P0": 20, "P1": 20, "P2": 20},
     )
+    monkeypatch.setattr(work_server, "HAS_QMD", False)
     monkeypatch.setattr(work_server, "_fire_analytics_event", lambda *args, **kwargs: None)
     monkeypatch.setattr(work_server, "refresh_search_index", lambda: None)
 
@@ -352,6 +353,14 @@ def test_list_tasks_goal_filter_matches_linked_tasks(backlog_vault):
         "task-20260901-003",
         "task-20260902-010",
     ]
+
+
+def test_list_tasks_status_open_returns_every_not_done_task(backlog_vault):
+    result = _call_tool("list_tasks", {"status": "open", "include_done": True})
+
+    ids = _ids(result["tasks"])
+    assert len(ids) == 9
+    assert "task-20260801-009" not in ids
 
 
 def test_list_tasks_goal_none_returns_open_tasks_without_goal_link(backlog_vault):
