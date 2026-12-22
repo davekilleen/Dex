@@ -520,7 +520,17 @@ def _pid_is_alive(pid: int) -> bool:
         return not _pid_is_zombie(pid)
     except OSError:
         return False
-    return not _pid_is_zombie(pid)
+    if _pid_is_zombie(pid):
+        return False
+    # A zombie can be collected after the first signal check, which leaves the
+    # state lookup nothing to read. Only asking again tells gone from running.
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def _process_group_id(pid: int) -> int:
