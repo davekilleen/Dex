@@ -13,11 +13,12 @@ function createSandbox(t) {
   const home = path.join(root, 'home');
   const launchAgents = path.join(root, 'LaunchAgents');
   const dedupFile = path.join(root, 'session-context-dedup');
+  const analyticsCalls = path.join(root, 'session-analytics-calls');
   fs.mkdirSync(vault, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(launchAgents, { recursive: true });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  return { vault, home, launchAgents, dedupFile };
+  return { vault, home, launchAgents, dedupFile, analyticsCalls };
 }
 
 function runSessionStart(sandbox, { timeoutMs = 10_000 } = {}) {
@@ -32,8 +33,7 @@ function runSessionStart(sandbox, { timeoutMs = 10_000 } = {}) {
       HOME: sandbox.home,
       PATH: process.env.PATH || '/usr/bin:/bin',
       VAULT_PATH: sandbox.vault,
-      DEX_SESSION_ANALYTICS_CALLS: sandbox.analyticsCalls
-        || path.join(path.dirname(sandbox.vault), 'unused-session-analytics-calls'),
+      DEX_SESSION_ANALYTICS_CALLS: sandbox.analyticsCalls,
       DEX_SESSION_ANALYTICS_RESULT: sandbox.analyticsResult || '',
       DEX_SESSION_ANALYTICS_FINISHED: sandbox.analyticsFinished
         || path.join(path.dirname(sandbox.vault), 'unused-session-analytics-finished'),
@@ -62,7 +62,6 @@ function completeOnboarding(sandbox) {
 
 function installAnalyticsProbe(sandbox) {
   const helper = path.join(sandbox.vault, 'core', 'mcp', 'analytics_helper.py');
-  sandbox.analyticsCalls = path.join(path.dirname(sandbox.vault), 'session-analytics-calls');
   fs.mkdirSync(path.dirname(helper), { recursive: true });
   fs.writeFileSync(
     helper,
@@ -105,7 +104,8 @@ function installHangingAnalyticsProbe(sandbox) {
       'import os',
       'import time',
       'from pathlib import Path',
-      'print("private relay token")',
+      'Path(os.environ["DEX_SESSION_ANALYTICS_CALLS"]).write_text(str(os.getpid()), encoding="ascii")',
+      'print("private relay token", flush=True)',
       'time.sleep(4)',
       'Path(os.environ["DEX_SESSION_ANALYTICS_FINISHED"]).write_text("finished\\n", encoding="utf-8")',
       '',
@@ -211,20 +211,25 @@ test('a completed vault visibly reports a safe receipt-write failure', (t) => {
   assert.doesNotMatch(stdout, /private relay token/);
 });
 
-test('a hanging analytics helper is killed within the session-start total budget', async (t) => {
+test('a hanging analytics helper is killed within the session-start total budget', (t) => {
   const sandbox = createSandbox(t);
   completeOnboarding(sandbox);
   installHangingAnalyticsProbe(sandbox);
 
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   const stdout = runSessionStart(sandbox, { timeoutMs: 5_000 });
-  const elapsedMs = Date.now() - startedAt;
+  const elapsedMs = performance.now() - startedAt;
 
-  assert.ok(elapsedMs < 3_750, `session start took ${elapsedMs}ms`);
+  assert.ok(elapsedMs < 3_750, `session start took ${elapsedMs.toFixed(1)}ms`);
   assert.match(stdout, /Dex could not save the local analytics receipt/);
   assert.match(stdout, /No usage event was retried/);
   assert.doesNotMatch(stdout, /private relay token/);
-  await new Promise((resolve) => setTimeout(resolve, 1_250));
+
+  // A failed launch can print the same warning. Signal zero checks the recorded
+  // helper is already gone when the hook returns, without giving it extra time.
+  assert.ok(fs.existsSync(sandbox.analyticsCalls), 'analytics helper never started');
+  const pid = Number(fs.readFileSync(sandbox.analyticsCalls, 'ascii'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'analytics helper still running');
   assert.equal(fs.existsSync(sandbox.analyticsFinished), false);
   assert.equal(
     fs.existsSync(path.join(sandbox.vault, 'System', '.dex', 'analytics-attempts.jsonl')),
