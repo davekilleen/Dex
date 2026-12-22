@@ -32,6 +32,7 @@ import re
 import shutil
 import signal
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
@@ -230,6 +231,47 @@ def _parse_qmd_output(output: str) -> list[dict]:
         }
         for item in json.loads(output)
     ]
+
+
+def _qmd_collection_root(name: str) -> Optional[Path]:
+    """The folder a qmd collection indexes, or None when qmd cannot say."""
+    qmd = _find_qmd()
+    if not qmd:
+        return None
+    try:
+        result = run_qmd(
+            [qmd, "collection", "show", name],
+            text=True,
+            timeout=QMD_AVAILABILITY_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.debug(f"qmd collection show error: {e}")
+        return None
+    match = re.search(r"^\s*Path:\s*(.+?)\s*$", result.stdout, re.MULTILINE)
+    return Path(match.group(1)) if result.returncode == 0 and match else None
+
+
+def locate_qmd_results(results: list[dict]) -> Iterator[tuple[Path, dict]]:
+    """Pair each qmd result with the file it came from, dropping any qmd cannot place.
+
+    A result's address is ``qmd://<collection>/<file>``. The collection's name is
+    the user's choice and says nothing about which folder it indexes, so only
+    qmd can tell where the file is. Grep fallback results are left out.
+
+    Lazy because each new collection costs a qmd call: a caller that stops early
+    pays only for the collections it reached.
+    """
+    roots: dict[str, Optional[Path]] = {}
+    for result in results:
+        address = result.get("path", "")
+        if not address.startswith("qmd://"):
+            continue
+        collection, _, relative = address.removeprefix("qmd://").partition("/")
+        if collection not in roots:
+            roots[collection] = _qmd_collection_root(collection)
+        root = roots[collection]
+        if root is not None:
+            yield root / relative, result
 
 
 # ---------------------------------------------------------------------------

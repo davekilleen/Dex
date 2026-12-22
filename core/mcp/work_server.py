@@ -130,7 +130,7 @@ _LEAKED_TOOL_CALL_DELIMITER_RE = re.compile(
 )
 # QMD semantic search (optional - gracefully degrade if not available)
 try:
-    from core.utils.qmd_query import is_qmd_available, vault_search
+    from core.utils.qmd_query import is_qmd_available, locate_qmd_results, vault_search
     HAS_QMD = True
 except ImportError:
     HAS_QMD = False
@@ -1688,6 +1688,12 @@ _ARCHIVED_MEETINGS_DIR_REL = ARCHIVED_MEETINGS_DIR.relative_to(BASE_DIR)
 _MEETING_NOTE_GLOBS = (
     f"{_MEETINGS_DIR_REL.as_posix()}/**/*.md",
     f"{_ARCHIVED_MEETINGS_DIR_REL.as_posix()}/**/*.md",
+)
+_RELATED_DISCUSSION_DIRS = (
+    _MEETINGS_DIR_REL,
+    _ARCHIVED_MEETINGS_DIR_REL,
+    PROJECTS_DIR.relative_to(BASE_DIR),
+    WEEK_PRIORITIES_FILE.parent.relative_to(BASE_DIR),
 )
 
 
@@ -4908,25 +4914,33 @@ def get_meeting_context_data(meeting_title: str = None, attendees: List[str] = N
     result['semantic_context'] = []
     if HAS_QMD and is_qmd_available() and meeting_title:
         try:
+            # qmd searches every collection, so ask for more than the 5 shown:
+            # people, company and reference pages can fill the top places.
             sem_results = vault_search(
                 query=meeting_title,
-                limit=5,
-                min_score=0.3,
+                limit=20,
+                min_score=0.35,
                 fallback_glob=list(_MEETING_NOTE_GLOBS)
             )
-            for r in sem_results:
-                filepath = r.get('filepath', '')
-                snippet = r.get('snippet', '')
-                score = r.get('score', 0)
-                # Only include meeting notes and project files as related context
-                if any(d in filepath for d in ['Meetings', 'Projects', 'Week_Priorities']) and score >= 0.35:
-                    result['semantic_context'].append({
-                        'filepath': filepath,
-                        'snippet': snippet[:200],
-                        'relevance_score': round(score, 2)
-                    })
-        except Exception:
-            pass  # Graceful degradation
+            vault_root = Path(BASE_DIR).resolve()
+            # Keyword fallback results are dropped here: they match any single
+            # word of the title, so most are unrelated to the meeting.
+            for note, r in locate_qmd_results(sem_results):
+                try:
+                    relative = note.resolve().relative_to(vault_root)
+                except ValueError:
+                    continue
+                if not any(relative.is_relative_to(d) for d in _RELATED_DISCUSSION_DIRS):
+                    continue
+                result['semantic_context'].append({
+                    'filepath': relative.as_posix(),
+                    'snippet': r['snippet'][:200],
+                    'relevance_score': round(r['score'], 2)
+                })
+                if len(result['semantic_context']) == 5:
+                    break
+        except Exception as e:
+            logger.warning(f"Related discussions unavailable for meeting prep: {e}")
     
     # Generate prep suggestions
     if result['outstanding_tasks']:

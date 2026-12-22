@@ -49,6 +49,16 @@ the search and everything it started are ended. This also covers its index
 refresh and health check. On Windows, Dex itself could also stay stuck until the
 search finished; now it moves on when the time is up.
 
+### Meeting prep shows the related notes it searches for
+
+With semantic search on, meeting prep searched your notes for past discussions
+related to the meeting, then threw every result away. You waited for the search
+and saw nothing from it.
+
+**What this fixes for you:** meeting prep now lists up to five related meeting
+notes, project pages and weekly priorities, each with the lines that matched. It
+works whichever way your search collections are named or set up.
+
 ### Big notes folders stop stalling on companies and project tasks, and four huge replies are paged
 
 Listing companies re-read every People page once per company, and refreshing
