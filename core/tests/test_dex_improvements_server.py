@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from core.mcp import dex_improvements_server as improvements
+from core.utils import qmd_query
 
 
 class _FixedDateTime(datetime):
@@ -38,7 +40,6 @@ def backlog_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         improvements, "SYNTHESIS_STATE_FILE", system_dir / ".synthesis-state.json"
     )
     monkeypatch.setattr(improvements, "datetime", _FixedDateTime)
-    monkeypatch.setattr(improvements, "HAS_QMD", False)
     monkeypatch.setattr(improvements, "_fire_analytics_event", lambda *_args: None)
     return path
 
@@ -126,6 +127,29 @@ def test_find_similar_ideas_detects_near_duplicate_but_not_different_idea(
     assert near_duplicate[0]["similarity"] >= 0.5
     assert clearly_different == []
     assert backlog_file.exists()
+
+
+def test_capturing_an_idea_never_starts_a_qmd_search(
+    backlog_file: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Intent: the duplicate check leaves out a search that caught no reworded duplicate and can stall a capture."""
+    calls = []
+
+    def record(command, **_kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "[]", "")
+
+    monkeypatch.setattr(qmd_query, "_qmd_path", "qmd")
+    monkeypatch.setattr(qmd_query, "_qmd_available", None)
+    monkeypatch.setattr(qmd_query, "run_qmd", record)
+    description = "Dictate a thought and have it filed in the inbox."
+
+    first = _call_tool("capture_idea", {"title": "Voice capture for quick notes", "description": description})
+    repeat = _call_tool("capture_idea", {"title": "Voice capture for quick note", "description": description})
+
+    assert first["success"] is True
+    assert [idea["id"] for idea in repeat["similar_ideas"]] == ["idea-001"]
+    assert calls == []
 
 
 @pytest.mark.parametrize(
