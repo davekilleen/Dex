@@ -4,7 +4,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.entity_engine import Result, render_company_page
+from core.entity_engine import Result, render_company_page, render_person_page
 from core.mcp import work_server
 from core.ritual_intelligence import contact_promote
 
@@ -161,7 +161,7 @@ def test_work_company_listing_reads_canonical_company_status(
         encoding="utf-8",
     )
     monkeypatch.setattr(work_server, "COMPANIES_DIR", companies_dir)
-    monkeypatch.setattr(work_server, "find_people_at_company", lambda _name, _people=None: [])
+    monkeypatch.setattr(work_server, "PEOPLE_DIR", tmp_path / "People")
 
     assert work_server.list_companies() == [
         {
@@ -191,30 +191,17 @@ def test_work_company_refresh_only_replaces_existing_sections_and_keeps_raw_foot
 
     monkeypatch.setattr(work_server, "BASE_DIR", tmp_path)
     monkeypatch.setattr(work_server, "COMPANIES_DIR", companies_dir)
-    monkeypatch.setattr(work_server, "get_company_domains", lambda _path: ["acme.com"])
-    monkeypatch.setattr(
-        work_server,
-        "find_people_at_company",
-        lambda _name: [
-            {
-                "name": "Pat",
-                "filepath": "People/Pat.md",
-                "role": "Lead",
-                "last_interaction": "2026-07-22",
-            }
-        ],
+    people_dir = tmp_path / "People"
+    (people_dir / "External").mkdir(parents=True)
+    pat = people_dir / "External" / "Pat.md"
+    pat.write_text(
+        render_person_page("Pat", role="Lead", company="Acme").replace(
+            "last_interaction: null", "last_interaction: 2026-07-22", 1
+        ),
+        encoding="utf-8",
     )
-    monkeypatch.setattr(
-        work_server,
-        "find_meetings_for_company",
-        lambda _name, _domains: [
-            {
-                "date": "2026-07-22",
-                "title": "Roadmap",
-                "filepath": "Meetings/Roadmap.md",
-            }
-        ],
-    )
+    monkeypatch.setattr(work_server, "PEOPLE_DIR", people_dir)
+    monkeypatch.setattr(work_server, "MEETINGS_DIR", tmp_path / "Meetings")
     monkeypatch.setattr(
         work_server,
         "find_tasks_for_page",
@@ -233,7 +220,7 @@ def test_work_company_refresh_only_replaces_existing_sections_and_keeps_raw_foot
     assert result["success"] is True
     text = page.read_text(encoding="utf-8")
     assert "User note." in text
-    assert "| [Pat](People/Pat.md) | Lead | 2026-07-22 |" in text
+    assert f"| [Pat]({pat}) | Lead | 2026-07-22 |" in text
     assert "## Meeting History" not in text
     assert "## Related Tasks" not in text
     assert "<!-- dex:auto:" not in text

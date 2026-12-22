@@ -19,6 +19,22 @@ skill to a career evidence note even without a tag. It shows the matching
 lines and the note they came from. If search is unavailable or takes too
 long, you still get the skills named on your goals and tasks.
 
+### Company pages list the people Dex linked to them
+
+When Dex made a person's page from your meetings, it linked them to their
+company. Refreshing the company page ignored that link and said there were no
+contacts. Its meeting history showed part of a file name as the date and `---`
+as the title.
+
+**What this fixes for you:**
+
+* **People Dex linked to a company now appear under Key Contacts.** A link
+  Dex guessed from an email address is marked "(suggested)". If you typed a
+  different company on that person's page, your words win over the guess.
+* **Each meeting shows its own date and title.**
+
+Refresh a company page to see it; pages you do not refresh stay as they are.
+
 ### Career tools count the work you have finished
 
 The career tools never looked at your finished tasks, and missed a goal you
