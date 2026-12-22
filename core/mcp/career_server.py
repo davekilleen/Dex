@@ -22,6 +22,7 @@ import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 
 import mcp.server.stdio
 import mcp.types as types
@@ -39,7 +40,7 @@ from core.mcp.analytics_receipts import (
 
 # QMD semantic search (optional - gracefully degrade if not available)
 try:
-    from utils.qmd_query import is_qmd_available, vault_search
+    from core.utils.qmd_query import QMD_SEARCH_TIMEOUT_SECONDS, is_qmd_available, locate_qmd_results, vault_search
     HAS_QMD = True
 except ImportError:
     HAS_QMD = False
@@ -1005,6 +1006,22 @@ def _score_growth_velocity(growth: dict, period_data: list) -> int:
     return score
 
 
+def _is_career_evidence(note: Path) -> bool:
+    # qmd searches all collections, including other vaults and the ladder itself.
+    # Older versions lowercase addresses, so compare folder names only after
+    # establishing that the collection's result is inside this vault.
+    try:
+        relative = note.resolve().relative_to(BASE_DIR.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+    evidence = EVIDENCE_DIR.relative_to(BASE_DIR)
+    return (
+        relative.as_posix().casefold().startswith(evidence.as_posix().casefold() + "/")
+        and note.suffix.lower() == ".md"
+        and note.name.lower() != "readme.md"
+    )
+
+
 async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]:
     """Analyze skills gap by comparing career ladder to active work"""
     target_level = arguments.get('target_level')
@@ -1045,38 +1062,28 @@ async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]
             active_skills[skill]['sources'].append('task')
             active_skills[skill]['last_seen'] = datetime.now()
     
-    # 2.5 QMD semantic skill detection (if available)
-    # Finds skill demonstration without explicit # Career: tags
     qmd_skill_evidence = {}
-    if HAS_QMD and is_qmd_available():
-        try:
-            for skill in required_skills:
-                results = vault_search(
-                    query=f"demonstrated {skill}",
-                    limit=3,
-                    min_score=0.3,
-                    fallback_glob="05-Areas/Career/Evidence/**/*.md"
-                )
-                for r in results:
-                    score = r.get('score', 0)
-                    if score >= 0.35:
-                        if skill not in qmd_skill_evidence:
-                            qmd_skill_evidence[skill] = []
-                        qmd_skill_evidence[skill].append({
-                            'filepath': r.get('path', ''),
-                            'snippet': r.get('snippet', '')[:150],
-                            'score': score
-                        })
-                        # Also register in active_skills if not already there
-                        if skill not in active_skills:
-                            active_skills[skill] = {'count': 0, 'last_seen': None, 'sources': []}
-                        active_skills[skill]['count'] += 1
-                        active_skills[skill]['sources'].append('semantic_detection')
-                        if not active_skills[skill]['last_seen']:
-                            active_skills[skill]['last_seen'] = datetime.now()
-        except Exception:
-            pass  # Graceful degradation
-    
+    if required_skills and HAS_QMD and is_qmd_available():
+        deadline = monotonic() + QMD_SEARCH_TIMEOUT_SECONDS
+        for skill in required_skills:
+            if monotonic() >= deadline:
+                break
+            # A keyword hit on "demonstrated" alone is not evidence of this skill.
+            results = vault_search(
+                query=f"demonstrated {skill}", limit=3, min_score=0.35, fallback_glob=None, deadline=deadline
+            )
+            for note, result in locate_qmd_results(results, deadline=deadline):
+                if not _is_career_evidence(note):
+                    continue
+                qmd_skill_evidence.setdefault(skill, []).append({
+                    'filepath': result['path'],
+                    'snippet': result['snippet'][:150],
+                    'score': result['score'],
+                })
+                active = active_skills.setdefault(skill, {'count': 0, 'last_seen': datetime.now(), 'sources': []})
+                active['count'] += 1
+                active['sources'].append('semantic_detection')
+
     # 3. Identify gaps
     skills_gap = []
     stale_skills = []

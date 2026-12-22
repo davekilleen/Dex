@@ -11,13 +11,15 @@ import asyncio
 import errno
 import json
 import os
+import sys
 from datetime import date
 from pathlib import Path
 
 import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 from core.mcp import career_server
-from core.utils import qmd_query
 
 DESKTOP_GOALS = """# Quarter Goals
 
@@ -193,21 +195,83 @@ def test_a_note_the_person_already_has_is_left_as_it_is(vault):
     assert note.read_text(encoding="utf-8") == "# My own words\n"
 
 
-def test_skills_gap_names_the_note_a_semantic_search_matched(vault, monkeypatch):
-    """A search result says where it was found under "path"; qmd gives a qmd:// address."""
-    (vault / "05-Areas/Career/Career_Ladder.md").write_text(LADDER, encoding="utf-8")
-    note = "qmd://vault/05-Areas/Career/Evidence/Achievements/2026-12-18 - Roadmap.md"
-    # What `qmd query --json` returns, read by Dex's own parser.
-    found = qmd_query._parse_qmd_output(json.dumps(
-        [{"score": 0.81, "file": note, "snippet": "Set the two-quarter product direction."}]
-    ))
-    monkeypatch.setattr(career_server, "HAS_QMD", True)
-    monkeypatch.setattr(career_server, "is_qmd_available", lambda: True, raising=False)
-    monkeypatch.setattr(career_server, "vault_search", lambda **kwargs: found, raising=False)
+# Replay qmd 2.0.1 search rows from a disposable vault. A skill name can
+# match the ladder itself, and older qmd addresses use lower-case slugs.
+_QMD = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+if args == ["status"]:
+    sys.exit(0)
+if args == ["collection", "show", "notes"]:
+    print("  Path:     " + os.environ["VAULT_PATH"])
+    sys.exit(0)
+rows = {
+    "demonstrated Product Strategy": [{
+        "score": 0.82,
+        "file": "qmd://notes/05-areas/career/evidence/achievements/roadmap-review.md",
+        "snippet": "@@ -2,3 @@ (1 before, 0 after)\n\nI demonstrated product strategy by aligning the roadmap to our retention goal.\n",
+    }],
+    "demonstrated Technical Depth": [{
+        "score": 0.74,
+        "file": "qmd://notes/05-areas/career/career-ladder.md",
+        "snippet": "@@ -13,4 @@ (12 before, 0 after)\n\n### Technical Depth\n- Review a system design\n",
+    }],
+}
+print(json.dumps(rows.get(args[1], []) if args[0] == "query" else []))
+'''
 
-    payload = _call("skills_gap_analysis")
 
-    assert [hit["filepath"] for hit in payload["semantic_evidence"]["Product Strategy"]] == [note]
+@pytest.mark.serial_sensitive
+def test_skills_gap_names_the_note_a_semantic_search_matched(vault):
+    """Regression: forcing HAS_QMD in-process hid a broken import on script startup."""
+    career = vault / "05-Areas/Career"
+    (career / "Career_Ladder.md").write_text(
+        LADDER + "\n### Technical Depth\n- Review a system design\n\n### Mentoring\n- Help another team member\n",
+        encoding="utf-8",
+    )
+    achievements = career / "Evidence/Achievements"
+    achievements.mkdir()
+    (achievements / "Roadmap review.md").write_text(
+        "# Roadmap review\n\nI demonstrated product strategy by aligning the roadmap to our retention goal.\n",
+        encoding="utf-8",
+    )
+    binary = vault / "qmd"
+    binary.write_text(_QMD, encoding="utf-8")
+    if os.name == "nt":
+        (vault / "qmd.cmd").write_text(f'@"{sys.executable}" "{binary}" %*\n', encoding="utf-8")
+    else:
+        binary.chmod(0o755)
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(career_server.__file__).resolve())],
+        cwd=vault,
+        env={
+            "VAULT_PATH": str(vault),
+            "HOME": str(vault),
+            "USERPROFILE": str(vault),
+            "PATH": os.pathsep.join((str(vault), str(Path(sys.executable).parent), os.defpath)),
+        },
+    )
+
+    async def analyze():
+        async with asyncio.timeout(30), stdio_client(server) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            return await session.call_tool("skills_gap_analysis", {})
+
+    reply = asyncio.run(analyze())
+    assert not reply.isError, reply.content
+    payload = json.loads(reply.content[0].text)
+
+    assert payload["semantic_search_used"] is True
+    assert payload["skills_gap"] == ["Technical Depth", "Mentoring"]
+    assert payload["actively_developed"] == [
+        {"skill": "Product Strategy", "development_count": 1, "sources": ["semantic_detection"]}
+    ]
+    assert payload["semantic_evidence"]["Product Strategy"] == [{
+        "filepath": "qmd://notes/05-areas/career/evidence/achievements/roadmap-review.md",
+        "score": 0.82,
+        "snippet": "I demonstrated product strategy by aligning the roadmap to our retention goal.",
+    }]
 
 
 def test_a_status_line_outside_the_goal_does_not_finish_it(vault):

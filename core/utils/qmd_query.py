@@ -34,6 +34,7 @@ import signal
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
+from time import monotonic
 from typing import Optional
 
 from .windows_job import WindowsJob
@@ -82,14 +83,21 @@ def _find_qmd() -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
-def run_qmd(command: list[str], *, timeout: float, **kwargs) -> subprocess.CompletedProcess:
+def run_qmd(
+    command: list[str], *, timeout: float, deadline: float | None = None, **kwargs
+) -> subprocess.CompletedProcess:
     """``subprocess.run`` for qmd that leaves nothing running when it gives up.
 
     ``qmd`` is a launcher that starts another process to do the work, so killing
     only the process we started leaves the real search running. On macOS and
     Linux it gets its own process group, on Windows its own job object, and
-    everything in it is killed.
+    everything in it is killed. A series of calls can share a monotonic deadline
+    so a slow search does not cost a full timeout per skill or collection.
     """
+    if deadline is not None:
+        timeout = min(timeout, deadline - monotonic())
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(command, 0)
     if os.name == "nt":
         return _run_qmd_windows(command, timeout=timeout, **kwargs)
 
@@ -178,6 +186,8 @@ def _qmd_search(
     query: str,
     limit: int = 10,
     search_type: str = "query",
+    *,
+    deadline: float | None = None,
 ) -> list[dict]:
     """
     Run a QMD search via CLI and parse results.
@@ -197,7 +207,7 @@ def _qmd_search(
         # json": releases before 2.5.3 only know the short form, and 2.9 keeps it.
         cmd = [qmd, search_type, query, "-n", str(limit), "--json"]
 
-        result = run_qmd(cmd, text=True, timeout=QMD_SEARCH_TIMEOUT_SECONDS)
+        result = run_qmd(cmd, text=True, timeout=QMD_SEARCH_TIMEOUT_SECONDS, deadline=deadline)
 
         if result.returncode != 0:
             logger.debug(f"qmd {search_type} failed: {result.stderr.strip()}")
@@ -233,7 +243,7 @@ def _parse_qmd_output(output: str) -> list[dict]:
     ]
 
 
-def _qmd_collection_root(name: str) -> Optional[Path]:
+def _qmd_collection_root(name: str, *, deadline: float | None = None) -> Optional[Path]:
     """The folder a qmd collection indexes, or None when qmd cannot say."""
     qmd = _find_qmd()
     if not qmd:
@@ -243,15 +253,18 @@ def _qmd_collection_root(name: str) -> Optional[Path]:
             [qmd, "collection", "show", name],
             text=True,
             timeout=QMD_AVAILABILITY_TIMEOUT_SECONDS,
+            deadline=deadline,
         )
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         logger.debug(f"qmd collection show error: {e}")
         return None
     match = re.search(r"^\s*Path:\s*(.+?)\s*$", result.stdout, re.MULTILINE)
     return Path(match.group(1)) if result.returncode == 0 and match else None
 
 
-def locate_qmd_results(results: list[dict]) -> Iterator[tuple[Path, dict]]:
+def locate_qmd_results(
+    results: list[dict], *, deadline: float | None = None
+) -> Iterator[tuple[Path, dict]]:
     """Pair each qmd result with the file it came from, dropping any qmd cannot place.
 
     A result's address is ``qmd://<collection>/<file>``. The collection's name is
@@ -264,11 +277,11 @@ def locate_qmd_results(results: list[dict]) -> Iterator[tuple[Path, dict]]:
     roots: dict[str, Optional[Path]] = {}
     for result in results:
         address = result.get("path", "")
-        if not address.startswith("qmd://"):
+        if not isinstance(address, str) or not address.startswith("qmd://"):
             continue
         collection, _, relative = address.removeprefix("qmd://").partition("/")
         if collection not in roots:
-            roots[collection] = _qmd_collection_root(collection)
+            roots[collection] = _qmd_collection_root(collection, deadline=deadline)
         root = roots[collection]
         if root is not None:
             yield root / relative, result
@@ -464,8 +477,10 @@ def vault_search(
     limit: int = 10,
     min_score: float = 0.0,
     search_type: str = "query",
-    fallback_glob: str | list[str] | tuple[str, ...] = "**/*.md",
+    fallback_glob: str | list[str] | tuple[str, ...] | None = "**/*.md",
     fallback_grep: Optional[str] = None,
+    *,
+    deadline: float | None = None,
 ) -> list[dict]:
     """
     Search vault content. Semantic (QMD) when available, grep fallback when not.
@@ -475,8 +490,9 @@ def vault_search(
         limit:          Maximum results to return
         min_score:      Minimum relevance score (0.0 to 1.0). Only applied to QMD results.
         search_type:    QMD mode — "query" (hybrid), "search" (keyword), "vsearch" (vector)
-        fallback_glob:  One glob, or several, for grep fallback file matching
+        fallback_glob:  One glob or several for grep fallback file matching, or None to skip grep
         fallback_grep:  Explicit regex for grep fallback. Auto-generated from query if None.
+        deadline:       Monotonic deadline for the qmd search, not for grep.
 
     Returns:
         List of dicts: [{"path": str, "score": float, "snippet": str, "source": "qmd"|"grep"}]
@@ -484,16 +500,17 @@ def vault_search(
     """
     # Try QMD first (semantic: BM25 + vectors + LLM reranking)
     if is_qmd_available():
-        results = _qmd_search(query, limit=limit, search_type=search_type)
+        results = _qmd_search(query, limit=limit, search_type=search_type, deadline=deadline)
         if results:
             if min_score > 0:
                 results = [r for r in results if r.get("score", 0) >= min_score]
             results.sort(key=lambda r: r.get("score", 0), reverse=True)
             return results[:limit]
-        # QMD returned nothing — fall through to grep
-        logger.debug(f"QMD returned no results for '{query[:50]}', falling back to grep")
+        if fallback_glob is not None:
+            logger.debug(f"QMD returned no results for '{query[:50]}', falling back to grep")
+    if fallback_glob is None:
+        return []
 
-    # Grep fallback
     vault_path = _resolve_vault_path()
     return _grep_fallback(
         query=query,

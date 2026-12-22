@@ -95,7 +95,17 @@ core/mcp/
 quarter, and a filter that cannot be read is refused.
 
 ### 6. `skills_gap_analysis()`
-**Purpose:** Compare the ladder's competencies with skills named on goals and tasks
+**Purpose:** Compare the ladder's competencies with skills named on goals and tasks and with matching career evidence.
+
+If local semantic search (qmd) is available, Dex also checks its top three
+matches per skill. Only matches from this vault's career evidence folder
+with a score of at least 0.35 count. The ladder itself and keyword fallback
+results do not count. `semantic_evidence` gives the qmd address, matching
+text and score; `semantic_search_used` means a match contributed to the answer.
+
+After the availability check, all skills share one 30-second search budget.
+If it runs out, Dex keeps matches already found and still uses the goal and
+task tags for every skill.
 
 ### 7. `generate_evidence_from_work()`
 **Purpose:** Write an achievement note from a quarter goal or a finished task
