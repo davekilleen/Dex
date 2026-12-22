@@ -362,8 +362,8 @@ If available, enhance meeting processing with meaning-based intelligence:
 
 1. **Detect implicit commitments:** For each meeting's discussion notes, search semantically:
    ```
-   qmd query "we should circle back on..." --limit 3
-   qmd query "let me think about..." --limit 3
+   qmd query "we should circle back on..." -n 3
+   qmd query "let me think about..." -n 3
    ```
    Catch soft commitments that regex action-item extraction misses.
    - Examples: "we should probably revisit the pricing model" → implicit action item
@@ -372,13 +372,13 @@ If available, enhance meeting processing with meaning-based intelligence:
 
 2. **Link meetings to projects:** For the meeting topic, search:
    ```
-   qmd query "meeting topic/title" --limit 3
+   qmd query "meeting topic/title" -n 3
    ```
    against `04-Projects/` to auto-link the meeting to relevant projects that keyword matching would miss.
 
 3. **Enrich person context:** For each new person encountered, search:
    ```
-   qmd query "person name + company" --limit 3
+   qmd query "person name + company" -n 3
    ```
    Find if they've been mentioned in other meetings/notes, even if they weren't a direct participant.
 

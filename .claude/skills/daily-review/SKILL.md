@@ -134,19 +134,19 @@ Check `00-Inbox/Meetings/` for meeting notes from today (should now include anyt
 
 1. **Map completed tasks to goals:** For each task completed today, search semantically:
    ```
-   qmd query "task description here" --limit 3
+   qmd query "task description here" -n 3
    ```
    Look for connections to quarterly goals or weekly priorities that keyword matching would miss. Example: completing "finalize stakeholder deck" might connect to a goal about "executive engagement strategy" — same concept, different words.
 
 2. **Enrich meeting follow-ups:** For each meeting today, search for related past discussions:
    ```
-   qmd query "meeting topic" --limit 5
+   qmd query "meeting topic" -n 5
    ```
    Surface any commitments, decisions, or context from previous meetings on the same theme.
 
 3. **Priority alignment check:** For each weekly priority, search for today's work that advanced it:
    ```
-   qmd query "priority title/description" --limit 5
+   qmd query "priority title/description" -n 5
    ```
    Catch work that moved the needle but wasn't explicitly tagged to the priority.
 
