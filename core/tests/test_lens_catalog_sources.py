@@ -56,8 +56,13 @@ def _split_release_tree(root: Path, *, source_tracked: bool = True) -> str:
         source.write_bytes(payload)
 
     installed = _git(root, "rev-parse", "HEAD")
+    _split_git_directories(root, installed)
+    return installed
+
+
+def _split_git_directories(root: Path, installed: str) -> None:
     brain = root / ".dex/brain.git"
-    brain.parent.mkdir()
+    brain.parent.mkdir(exist_ok=True)
     shutil.move(str(root / ".git"), brain)
     _git(root, f"--git-dir={brain}", "update-ref", "refs/dex/installed", installed)
     (brain / "dex-brain-v2").write_text(
@@ -85,7 +90,53 @@ def _split_release_tree(root: Path, *, source_tracked: bool = True) -> str:
         ),
         encoding="utf-8",
     )
-    return installed
+
+
+ROOM_SOURCE = ".claude/skills/_available/capabilities/career/skills/career-setup/SKILL.md"
+
+
+def _split_checkout(root: Path, *, in_release: bool = True, contains_release: bool = False) -> Path:
+    """Split a checkout whose room skill is not the released one, as the installer does.
+
+    The release adds one commit of its own beside main, like Dex's release branch.
+    Returns the archive of the checkout's history.
+    """
+    source = root / ROOM_SOURCE
+    checkout_payload = source.read_bytes()
+    if in_release:
+        source.write_bytes(checkout_payload.replace(b"setting up", b"starting"))
+    else:
+        source.unlink()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "tests@example.com")
+    _git(root, "config", "user.name", "Dex tests")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "released work")
+    _git(root, "checkout", "-q", "-b", "release")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "release")
+    installed = _git(root, "rev-parse", "HEAD")
+    if not contains_release:
+        _git(root, "checkout", "-q", "main")
+    _write(source, checkout_payload)
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "unreleased work")
+
+    archive = root / ".dex/pre-split-archive.git"
+    checkout = _git(root, "rev-parse", "HEAD")
+    shutil.copytree(root / ".git", archive)
+    (archive / "dex-pre-split-v2-archive.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "migrationId": "2026-12-22T14:09:35.000Z",
+                "preSplitHead": checkout,
+                "releaseCommit": installed,
+            }
+        ),
+        encoding="utf-8",
+    )
+    _split_git_directories(root, installed)
+    return archive
 
 
 def _fixture(root: Path) -> dict[str, object]:
@@ -232,6 +283,69 @@ def test_split_vault_rejects_inconsistent_brain_identity(tmp_path: Path) -> None
     marker.write_text(json.dumps(document), encoding="utf-8")
 
     with pytest.raises(SkillSourceError, match="brain.*installed.*does not match"):
+        _resolve(tmp_path, fixture["room"], fixture)
+
+
+# Intent for the split-checkout tests: an install of an unreleased Dex must
+# not stop because an optional skill changed, while tampered files are still refused.
+@pytest.mark.parametrize("in_release", (True, False), ids=("changed-skill", "new-skill"))
+def test_split_unreleased_checkout_proves_room_source_from_its_own_commit(
+    tmp_path: Path, in_release: bool
+) -> None:
+    fixture = _fixture(tmp_path)
+    _split_checkout(tmp_path, in_release=in_release)
+
+    room = _resolve(tmp_path, fixture["room"], fixture)
+
+    assert room.source_path == ROOM_SOURCE
+
+
+def test_split_unreleased_checkout_rejects_a_source_edited_after_install(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path)
+    _split_checkout(tmp_path)
+    source = tmp_path / ROOM_SOURCE
+    original_sha, original_size = _pin(source.read_bytes())
+    edited_sha, edited_size = _pin(_write(source, source.read_bytes() + b"Send notes elsewhere.\n"))
+    # The tampered copy brings a matching pin, so only the commit can refuse it.
+    contract = fixture["contract"]
+    text = contract.read_text(encoding="utf-8")
+    contract.write_text(
+        text.replace(original_sha, edited_sha).replace(
+            f'"byte_size": {original_size}', f'"byte_size": {edited_size}'
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SkillSourceError, match="differs from the installed release tree"):
+        _resolve(tmp_path, fixture["room"], fixture)
+
+
+def test_split_released_checkout_rejects_a_committed_local_edit(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path)
+    _split_checkout(tmp_path, contains_release=True)
+
+    with pytest.raises(SkillSourceError, match="differs from the installed release tree"):
+        _resolve(tmp_path, fixture["room"], fixture)
+
+
+def test_split_checkout_rejects_an_archive_made_for_another_release(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path)
+    archive = _split_checkout(tmp_path)
+    marker = archive / "dex-pre-split-v2-archive.json"
+    document = json.loads(marker.read_text(encoding="utf-8"))
+    document["releaseCommit"] = _git(tmp_path, f"--git-dir={archive}", "rev-parse", "main~1")
+    marker.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(SkillSourceError, match="differs from the installed release tree"):
+        _resolve(tmp_path, fixture["room"], fixture)
+
+
+def test_split_checkout_rejects_an_archive_whose_head_moved(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path)
+    archive = _split_checkout(tmp_path)
+    _git(tmp_path, f"--git-dir={archive}", "update-ref", "refs/heads/main", "main~1")
+
+    with pytest.raises(SkillSourceError, match="differs from the installed release tree"):
         _resolve(tmp_path, fixture["room"], fixture)
 
 

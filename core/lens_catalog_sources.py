@@ -268,60 +268,131 @@ def _split_release_identity(
     return brain_git, installed
 
 
+def _tree_blob(root: Path, git_dir: Path, commit: str, relative: str, *, context: str) -> bytes | None:
+    """Return the regular file ``commit`` holds at ``relative``, or None when it holds none."""
+    try:
+        result = git_result(
+            root,
+            f"--git-dir={git_dir}",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            commit,
+            "--",
+            relative,
+            profile="read-only",
+            timeout=3,
+        )
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        raise SkillSourceError(f"cannot prove {context} from the installed brain tree") from error
+    records = tuple(record for record in result.stdout.split(b"\0") if record)
+    if result.returncode != 0 or not records:
+        return None
+    try:
+        metadata, raw_path = records[0].split(b"\t", 1)
+        mode, object_type, object_id = metadata.decode("ascii").split(" ")
+        tracked_path = raw_path.decode("utf-8")
+    except (ValueError, UnicodeDecodeError) as error:
+        raise SkillSourceError(f"cannot prove {context}: installed release entry is malformed") from error
+    if (
+        len(records) != 1
+        or mode not in {"100644", "100755"}
+        or object_type != "blob"
+        or tracked_path != relative
+    ):
+        raise SkillSourceError(f"cannot prove {context}: installed release entry is unsafe")
+    try:
+        blob = git_result(
+            root,
+            f"--git-dir={git_dir}",
+            "cat-file",
+            "blob",
+            object_id,
+            profile="read-only",
+            timeout=3,
+        )
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        raise SkillSourceError(f"cannot prove {context}: installed release bytes are unreadable") from error
+    if blob.returncode != 0:
+        raise SkillSourceError(f"cannot prove {context}: installed release bytes are unreadable")
+    return blob.stdout
+
+
+def _unreleased_checkout_identity(root: Path, installed: str) -> tuple[Path, str] | None:
+    """Return the archive and commit an unreleased Dex was installed from.
+
+    The split always records an official release as installed, so files that
+    release does not hold cannot match it. The split also archives the
+    checkout's own history, and its commit is what those files must match.
+
+    Anything short of a consistent archive returns None, which leaves the
+    installed release as the only proof. So does a checkout whose history
+    contains that release: there a difference is a local edit, not another
+    version of Dex. An update moves the installed release past the one the
+    archive names, which ends this allowance.
+    """
+    archive = root / ".dex/pre-split-archive.git"
+    if archive.is_symlink() or not archive.is_dir():
+        return None
+    try:
+        marker = _regular_json_mapping(
+            archive / "dex-pre-split-v2-archive.json", context="pre-split archive marker"
+        )
+    except SkillSourceError:
+        return None
+    checkout = marker.get("preSplitHead")
+    if (
+        marker.get("schemaVersion") != 1
+        or marker.get("releaseCommit") != installed
+        or not isinstance(checkout, str)
+        or HEX_COMMIT.fullmatch(checkout) is None
+    ):
+        return None
+    git_dir = f"--git-dir={archive}"
+    try:
+        head = git_result(
+            root, git_dir, "rev-parse", "--verify", "HEAD^{commit}", profile="read-only", timeout=3
+        )
+        if head.returncode != 0 or head.stdout.decode("ascii", errors="ignore").strip() != checkout:
+            return None
+        contains_release = git_result(
+            root,
+            git_dir,
+            "merge-base",
+            "--is-ancestor",
+            installed,
+            checkout,
+            profile="read-only",
+            timeout=TRACKED_SOURCE_TIMEOUT_SECONDS,
+        )
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return None
+    # Git answers 1 for "not an ancestor"; any other non-zero code is a failure.
+    return (archive, checkout) if contains_release.returncode == 1 else None
+
+
 def _require_tracked(release_root: Path, relative: str, *, context: str) -> None:
     root = release_root.resolve()
     split_identity = _split_release_identity(root, context=context)
     if split_identity is not None:
         brain_git, installed = split_identity
+        released = _tree_blob(root, brain_git, installed, relative, context=context)
         try:
-            result = git_result(
-                root,
-                f"--git-dir={brain_git}",
-                "ls-tree",
-                "-z",
-                "--full-tree",
-                installed,
-                "--",
-                relative,
-                profile="read-only",
-                timeout=3,
-            )
-        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-            raise SkillSourceError(f"cannot prove {context} from the installed brain tree") from error
-        records = tuple(record for record in result.stdout.split(b"\0") if record)
-        if result.returncode != 0 or not records:
+            physical = (root / relative).read_bytes()
+        except OSError as error:
+            raise SkillSourceError(f"cannot prove {context}: installed release bytes are unreadable") from error
+        if released == physical:
+            return
+        checkout_identity = _unreleased_checkout_identity(root, installed)
+        if checkout_identity is not None:
+            archive, checkout = checkout_identity
+            if _tree_blob(root, archive, checkout, relative, context=context) == physical:
+                return
+        if released is None:
             raise SkillSourceError(
                 f"{context} is not tracked by the installed release tree: {relative}"
             )
-        try:
-            metadata, raw_path = records[0].split(b"\t", 1)
-            mode, object_type, object_id = metadata.decode("ascii").split(" ")
-            tracked_path = raw_path.decode("utf-8")
-        except (ValueError, UnicodeDecodeError) as error:
-            raise SkillSourceError(f"cannot prove {context}: installed release entry is malformed") from error
-        if (
-            len(records) != 1
-            or mode not in {"100644", "100755"}
-            or object_type != "blob"
-            or tracked_path != relative
-        ):
-            raise SkillSourceError(f"cannot prove {context}: installed release entry is unsafe")
-        try:
-            blob = git_result(
-                root,
-                f"--git-dir={brain_git}",
-                "cat-file",
-                "blob",
-                object_id,
-                profile="read-only",
-                timeout=3,
-            )
-            physical = (root / relative).read_bytes()
-        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-            raise SkillSourceError(f"cannot prove {context}: installed release bytes are unreadable") from error
-        if blob.returncode != 0 or blob.stdout != physical:
-            raise SkillSourceError(f"{context} differs from the installed release tree: {relative}")
-        return
+        raise SkillSourceError(f"{context} differs from the installed release tree: {relative}")
 
     if not (root / ".git").exists():
         return
