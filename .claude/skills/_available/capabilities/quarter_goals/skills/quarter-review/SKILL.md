@@ -156,21 +156,21 @@ If available, enhance the quarterly review with meaning-based analysis:
 
 1. **Link lessons to goals:** For each major learning captured this quarter, search:
    ```
-   qmd query "learning description" --limit 3
+   qmd query "learning description" -n 3
    ```
    against `01-Quarter_Goals/Quarter_Goals.md`. Discover which goals a learning actually impacted, even without explicit tags.
    - Evidence template: `[learning text from source]` may match `[goal text from the authoritative goal file]`. Label the match `Inferred`, retain `[source ID]`, `[source date]`, `[as-of date]`, and the query result, and do not claim impact from similarity alone.
 
 2. **Detect hidden goal progress:** For each quarterly goal, search across all meeting notes and tasks:
    ```
-   qmd query "goal success criteria" --limit 5
+   qmd query "goal success criteria" -n 5
    ```
    Find work that advanced the goal but wasn't explicitly linked.
    - Evidence template: `[goal text from source]` has `[observed result references]` returned by QMD. Cite each result ID/date, deduplicate it, and keep contribution `Unknown` until the underlying source proves that it advanced the goal.
 
 3. **Cross-goal connections:** Search for themes that span multiple goals:
    ```
-   qmd query "recurring theme from the quarter" --limit 5
+   qmd query "recurring theme from the quarter" -n 5
    ```
    Surface a candidate such as `[theme inferred from cited query results]` across
    `[goal IDs returned by the search]`; label it `Inferred` and retain the same

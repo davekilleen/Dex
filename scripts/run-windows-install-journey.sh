@@ -20,7 +20,7 @@ unix_path() {
   if command -v cygpath >/dev/null 2>&1; then
     cygpath -u "$win"
   else
-    WIN_PATH="$win" python -c "from pathlib import Path; print(Path(os.environ['WIN_PATH']).as_posix())"
+    WIN_PATH="$win" python -c "import os; from pathlib import Path; print(Path(os.environ['WIN_PATH']).as_posix())"
   fi
 }
 
