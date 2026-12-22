@@ -35,6 +35,8 @@ import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
+from .windows_job import WindowsJob
+
 logger = logging.getLogger(__name__)
 
 QMD_AVAILABILITY_TIMEOUT_SECONDS = 5
@@ -84,11 +86,11 @@ def run_qmd(command: list[str], *, timeout: float, **kwargs) -> subprocess.Compl
 
     ``qmd`` is a launcher that starts another process to do the work, so killing
     only the process we started leaves the real search running. On macOS and
-    Linux it gets its own process group, and the whole group is killed. Windows
-    keeps plain ``subprocess.run``.
+    Linux it gets its own process group, on Windows its own job object, and
+    everything in it is killed.
     """
-    if os.name != "posix":
-        return subprocess.run(command, capture_output=True, timeout=timeout, **kwargs)
+    if os.name == "nt":
+        return _run_qmd_windows(command, timeout=timeout, **kwargs)
 
     with subprocess.Popen(
         command,
@@ -108,6 +110,23 @@ def run_qmd(command: list[str], *, timeout: float, **kwargs) -> subprocess.Compl
             except PermissionError:
                 # macOS can refuse killpg while the group is being reaped.
                 process.kill()
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def _run_qmd_windows(command: list[str], *, timeout: float, **kwargs) -> subprocess.CompletedProcess:
+    with (
+        WindowsJob() as job,
+        job.popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs) as process,
+    ):
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            # The whole job first: reading to the end of the output, which lets
+            # communicate()'s reader threads finish, waits for every process
+            # that still holds the pipes.
+            job.terminate()
+            process.communicate()
             raise
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 

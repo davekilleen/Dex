@@ -44,9 +44,10 @@ program that started it was being stopped. The search itself could carry on in
 the background for many minutes, using a lot of your computer's processor and
 memory.
 
-**What this fixes for you:** on Mac and Linux, when Dex stops waiting, the
-search and everything it started are ended. This also covers its index refresh
-and health check. Windows behaves as before.
+**What this fixes for you:** on Mac, Linux and Windows, when Dex stops waiting,
+the search and everything it started are ended. This also covers its index
+refresh and health check. On Windows, Dex itself could also stay stuck until the
+search finished; now it moves on when the time is up.
 
 ### Big notes folders stop stalling on companies and project tasks, and four huge replies are paged
 
