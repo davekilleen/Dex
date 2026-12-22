@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
 from core.mcp import work_server
+from core.utils import qmd_query
 
 TEST_PILLARS = {
     "pillar_1": {
@@ -718,6 +720,31 @@ def test_duplicate_defaults_to_fail_and_force_skips_only_similarity_gate(task_va
     assert duplicate["success"] is False
     assert "on_duplicate=force" in duplicate["suggestion"]
     assert forced["success"] is True
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the stand-in qmd is a shell script")
+def test_saving_a_task_never_starts_a_qmd_search(task_vault, tmp_path, monkeypatch):
+    """Intent: the duplicate check drops a search that cost seconds and caught no reworded duplicate."""
+    calls = tmp_path / "qmd-calls.txt"
+    qmd = tmp_path / "qmd"
+    qmd.write_text(f"#!/bin/sh\necho \"$1\" >> '{calls}'\necho '[]'\n", encoding="utf-8")
+    qmd.chmod(0o755)
+    monkeypatch.setattr(qmd_query, "_qmd_path", str(qmd))
+    monkeypatch.setattr(qmd_query, "_qmd_available", True)
+
+    created = _call_tool(
+        "create_task",
+        {"title": "Send the offer letter to the new designer", "pillar": "pillar_1"},
+    )
+    sorted_items = _call_tool(
+        "process_inbox_with_dedup",
+        {"items": ["Send offer letter to the new designer", "Renew the office insurance policy"]},
+    )
+
+    assert created["success"] is True
+    assert [d["item"] for d in sorted_items["potential_duplicates"]] == ["Send offer letter to the new designer"]
+    assert [n["item"] for n in sorted_items["new_tasks"]] == ["Renew the office insurance policy"]
+    assert not calls.exists(), f"qmd was started: {calls.read_text(encoding='utf-8')}"
 
 
 def test_duplicate_force_does_not_bypass_ambiguity(task_vault):

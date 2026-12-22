@@ -9,6 +9,17 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Saving a task no longer waits for a search that never helped
+
+If you had turned on semantic search, Dex ran a meaning-based search each time
+it checked a new task for duplicates, then ignored what came back. That could
+hold up saving a task for up to 30 seconds.
+
+**What this fixes for you:** the check no longer runs that search, so tasks
+save sooner. It catches the same duplicates as before, by comparing wording. We
+tried using the search's answers instead: on made-up tasks they found none of
+the reworded duplicates and flagged more tasks that were different.
+
 ### Meaning-based search gives Dex the right notes, scores and text
 
 If you had turned on semantic search, Dex asked the search program (qmd) for
