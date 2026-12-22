@@ -453,6 +453,21 @@ def test_piped_install_ignores_isolation_vars_prefixed_on_cat(tmp_path: Path) ->
     assert "Dex installation complete" in result.stdout
 
 
+def _system_path_without_node(tmp_path: Path) -> str:
+    """The system PATH, minus Node where a Linux package put it in /usr/bin."""
+    directories = [Path("/usr/bin"), Path("/bin")]
+    if not any((directory / "node").exists() for directory in directories):
+        return os.pathsep.join(map(str, directories))
+    mirror = tmp_path / "system-bin"
+    mirror.mkdir()
+    for directory in directories:
+        for program in directory.iterdir():
+            link = mirror / program.name
+            if program.name != "node" and not link.is_symlink():
+                link.symlink_to(program)
+    return str(mirror)
+
+
 def test_missing_node_stops_with_plain_english(tmp_path: Path) -> None:
     target = tmp_path / "home" / "Dex-test"
     clone_src = tmp_path / "clone-src"
@@ -461,7 +476,7 @@ def test_missing_node_stops_with_plain_english(tmp_path: Path) -> None:
     env = os.environ.copy()
     env.update(
         {
-            "PATH": f"{shim}:/usr/bin:/bin",
+            "PATH": f"{shim}:{_system_path_without_node(tmp_path)}",
             "HOME": str(tmp_path / "home"),
             "DEX_INSTALL_DIR": str(target),
             "DEX_INSTALL_REF": "cursor/beginner-install-b596",

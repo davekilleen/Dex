@@ -179,6 +179,18 @@ def test_pi_pinned_checkout_matches_manifest_and_lifecycle_evidence() -> None:
             pytest.fail(message)
         pytest.skip(message)
 
+    if (
+        not os.environ.get("DEX_PI_CHECKOUT", "").strip()
+        and os.environ.get("DEX_PI_REQUIRE_CONFORMANCE") != "1"
+    ):
+        # A checkout found at a shared path can belong to another account, and
+        # Git then refuses to read it. One the caller asked for must still fail.
+        probe = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=checkout, capture_output=True, text=True
+        )
+        if probe.returncode != 0:
+            pytest.skip(f"Git cannot read the Pi checkout at {checkout}: {probe.stderr.strip()}")
+
     evidence = get_profile("pi").adapter["evidence"]
     head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=checkout, check=True, capture_output=True, text=True

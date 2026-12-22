@@ -36,6 +36,16 @@ marked Done in Dex's desktop app.
 * **"This quarter" means this quarter**, and a date filter Dex cannot read is
   refused instead of returning everything.
 
+### Leftover Google connectors are now cleaned up on Linux too
+
+When a session ended badly, its Google Workspace connector could keep running in
+the background. Dex clears these leftovers when you start a new session, but on
+most Linux desktops and servers it did not recognise them, so they could build
+up and use memory.
+
+**What this fixes for you:** starting a session on Linux now clears them, as it
+already did on a Mac.
+
 ### Saving a task no longer waits for a search that never helped
 
 If you had turned on semantic search, Dex ran a meaning-based search each time

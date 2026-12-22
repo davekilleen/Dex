@@ -10,6 +10,21 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_FIXTURE_VAULT = Path(__file__).resolve().parent / "fixtures" / "vault"
+
+# Fixtures write files with the process umask and then check exact modes, or
+# rely on Dex accepting them, and Dex refuses group-writable trust files. Ubuntu
+# defaults to 002 where macOS uses 022, so pin the one the fixtures assume.
+os.umask(0o022)
+
+# Git settings injected through the environment outrank every config file. A
+# runner that rewrites github.com URLs this way makes Dex read a fixture's
+# official remote as an unofficial one.
+for _name in tuple(os.environ):
+    if _name in {"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} or _name.startswith(
+        ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+    ):
+        del os.environ[_name]
+
 # The shared runtime vault must survive tests that os.fork() (e.g. the
 # history-hygiene death-injection suite). A forked child can hit an unhandled
 # exception instead of os._exit(), unwind into a rogue interpreter, and reach

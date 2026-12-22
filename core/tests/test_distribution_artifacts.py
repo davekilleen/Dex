@@ -224,12 +224,11 @@ def _run_vault_bundle(
     merged.setdefault("npm_config_fund", "false")
     merged.setdefault("npm_config_progress", "false")
     try:
-        return _run_captured_timed(
+        completed = _run_captured_timed(
             ["bash", "scripts/build-vault-bundle.sh", str(output)],
             cwd=clone,
             env=merged,
             timeout=timeout,
-            check=check,
         )
     except subprocess.TimeoutExpired as exc:
         raise AssertionError(
@@ -237,6 +236,12 @@ def _run_vault_bundle(
             f"{timeout}s; last phases:\n"
             f"stdout:\n{exc.stdout}\nstderr:\n{exc.stderr}"
         ) from exc
+    # CI always fills the cache first, so a miss there is a real failure.
+    if completed.returncode != 0 and "ENOTCACHED" in completed.stderr and not os.environ.get("CI"):
+        pytest.skip("npm's cache lacks Dex's packages; run `npm ci` in this checkout first")
+    if check:
+        completed.check_returncode()
+    return completed
 
 
 def test_captured_timeout_kills_pipe_holding_descendant(tmp_path: Path) -> None:
