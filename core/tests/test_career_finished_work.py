@@ -1,4 +1,4 @@
-"""Career evidence must count the work a person has really finished (DES-3425).
+"""Career evidence must count the work a person has really finished.
 
 The goal and task files below are what Dex Desktop's own writers produced:
 a Done goal gets a Status line and keeps its old Progress, and a finished task
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -205,3 +206,119 @@ def test_skills_gap_names_the_note_a_semantic_search_matched(vault, monkeypatch)
     payload = _call("skills_gap_analysis")
 
     assert [hit["filepath"] for hit in payload["semantic_evidence"]["Product Strategy"]] == [note]
+
+
+def test_a_status_line_outside_the_goal_does_not_finish_it(vault):
+    """Review finding: only a goal's own lines may award delivery points."""
+    (vault / "01-Quarter_Goals/Quarter_Goals.md").write_text(
+        "### 1. Visit · Donegal — **Customers** ^Q4-2026-goal-1\n"
+        "- **Skills developing:** Travel\n\n---\n**Status:** Done\n\n"
+        "### 2. Hire a lead — **Team** ^Q4-2026-goal-2\n"
+        "- **Skills developing:** Hiring\n\n#### Notes\n**Status:** Done\n",
+        encoding="utf-8",
+    )
+
+    goals = [
+        c for c in _call("scan_work_for_evidence", {"impact_level": "all"})["evidence_candidates"]
+        if c["type"] == "quarterly_goal"
+    ]
+
+    assert [(g["title"], g["status"]) for g in goals] == [
+        ("Visit · Donegal", None),
+        ("Hire a lead", None),
+    ]
+
+
+def test_vault_files_are_read_as_utf8_on_a_windows_codec(vault, monkeypatch):
+    """Review finding: a locale decoder must not lose completion marks or headings."""
+    read_text = Path.read_text
+    # Stands in for Windows, where a read without an encoding uses cp1252.
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda self, encoding=None, errors=None: read_text(
+            self, encoding=encoding or "cp1252", errors=errors or "replace"
+        ),
+    )
+
+    found = _call("scan_work_for_evidence")["evidence_candidates"]
+
+    assert [(c["title"], c["completed_date"]) for c in found] == [
+        ("Renew Aurora", "2026-12-18"),
+        ("Cut onboarding time by 40%", "2026-12-18"),
+        ("Ship the A/B pricing test", "2026-12-18"),
+    ]
+
+
+def test_this_quarter_leaves_out_older_work_and_an_unknown_filter_is_refused(vault):
+    """Review finding: the advertised filter must not return the whole history."""
+    (vault / "03-Tasks/Tasks.md").write_text(
+        f"- [x] **New work** ✅ {date.today().isoformat()} 09:00 ^task-20261201-001\n"
+        "- [x] **Old work** ✅ 2001-02-03 09:00 ^task-20010203-001\n",
+        encoding="utf-8",
+    )
+
+    quarter = _call("scan_work_for_evidence", {"include_goals": False, "date_range": "this-quarter"})
+    unknown = _call("scan_work_for_evidence", {"date_range": "recently"})
+    timeline = _call("timeline_analysis", {"period": "recently"})
+
+    assert [c["title"] for c in quarter["evidence_candidates"]] == ["New work"]
+    assert "evidence_candidates" not in unknown and "recently" in unknown["error"]
+    assert "recently" in timeline["error"]
+
+
+def test_a_note_for_undated_work_says_the_date_is_unknown(vault):
+    """Review finding: a finish date is never made up."""
+    (vault / "07-Archives/Tasks/Completed_2026-09-01.md").write_text(
+        "- [x] **Mentor a new hire** ^task-20260801-002\n", encoding="utf-8"
+    )
+
+    payload = _call(
+        "generate_evidence_from_work", {"work_id": "task-20260801-002", "work_type": "task"}
+    )
+
+    note = Path(payload["file_path"])
+    assert note.name == "Mentor_a_new_hire.md"
+    assert "**Date:** Unknown\n" in note.read_text(encoding="utf-8")
+
+
+def test_a_done_goal_note_carries_the_day_it_was_marked_done(vault):
+    """Review finding: a finish date comes from the work, not from today."""
+    payload = _call(
+        "generate_evidence_from_work",
+        {"work_id": "Q4-2026-goal-1", "work_type": "quarterly_goal"},
+    )
+
+    assert Path(payload["file_path"]).name == "2026-12-18-Renew_Aurora.md"
+
+
+def test_an_unreadable_old_archive_does_not_block_a_live_task(vault):
+    """Review finding: one task is looked up only as far as its own row."""
+    (vault / "07-Archives/Tasks/Completed_2026-01-01.md").write_bytes(b"\xff\xfe not text")
+
+    payload = _call(
+        "generate_evidence_from_work", {"work_id": "task-20261201-005", "work_type": "task"}
+    )
+
+    assert payload["success"] is True
+
+
+def test_a_note_is_never_written_through_a_link(vault, tmp_path_factory):
+    """Review finding: the note is created once, inside the Dex folder."""
+    achievements = vault / "05-Areas/Career/Evidence/Achievements"
+    arguments = {"work_id": "task-20261201-005", "work_type": "task"}
+    achievements.mkdir()
+    target = vault / "05-Areas/Career/elsewhere.md"
+    (achievements / "2026-12-18-Ship_the_A-B_pricing_test.md").symlink_to(target)
+
+    linked_note = _call("generate_evidence_from_work", arguments)
+
+    outside = tmp_path_factory.mktemp("outside")
+    (achievements / "2026-12-18-Ship_the_A-B_pricing_test.md").unlink()
+    achievements.rmdir()
+    achievements.symlink_to(outside, target_is_directory=True)
+
+    linked_folder = _call("generate_evidence_from_work", arguments)
+
+    assert linked_note["success"] is False and not target.exists()
+    assert linked_folder["success"] is False and list(outside.iterdir()) == []

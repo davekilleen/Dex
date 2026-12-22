@@ -20,8 +20,11 @@ marked Done in Dex's desktop app.
   career evidence, including tasks already moved to the archive.
 * **No promotion score before setup.** You are asked to run `/career-setup`
   instead of being told "Not Ready, 5 of 100".
-* **A note made from a task carries its title and finish date.** If Dex cannot
-  read the work, it writes nothing, and it never overwrites a note you have.
+* **A note made from a task carries its title and finish date.** With no
+  recorded date it says the date is unknown. If Dex cannot read the work and you
+  give no title, it writes nothing. It never overwrites a note you have.
+* **"This quarter" means this quarter**, and a date filter Dex cannot read is
+  refused instead of returning everything.
 
 ### Saving a task no longer waits for a search that never helped
 

@@ -91,7 +91,8 @@ core/mcp/
 - Long lists come 100 at a time; `limit` and `offset` fetch the rest
 
 `impact_level` filters goals only, and keeps a finished goal that has no rating.
-`date_range` filters tasks by completion date; undated ticks are kept.
+`date_range` filters tasks by completion date; undated ticks are kept. `this-quarter` is the calendar
+quarter, and a filter that cannot be read is refused.
 
 ### 6. `skills_gap_analysis()`
 **Purpose:** Compare the ladder's competencies with skills named on goals and tasks
@@ -100,7 +101,8 @@ core/mcp/
 **Purpose:** Write an achievement note from a quarter goal or a finished task
 
 Nothing is written when the work cannot be read and no `title` is given, and an
-existing note is never overwritten.
+existing note is never overwritten. A note carries the finish date the work
+records, or says it is unknown.
 
 ### 8. `promotion_readiness_score()`
 **Purpose:** Score readiness from evidence, high-impact goals, skills and time in role

@@ -4112,13 +4112,18 @@ def infer_goal_link(priority_title: str, priority_pillar: str,
 # TASK PARSING AND MANAGEMENT
 # ============================================================================
 
-def parse_tasks_file(filepath: Path) -> List[Dict[str, Any]]:
-    """Parse tasks from a markdown file"""
+def parse_tasks_file(filepath: Path, content: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Parse tasks from a markdown file.
+
+    Pass ``content`` when the caller also reads the lines, so line numbers and
+    text come from the same snapshot.
+    """
     tasks = []
     if not filepath.exists():
         return tasks
     
-    content = read_vault_text(filepath)
+    if content is None:
+        content = read_vault_text(filepath)
     lines = content.split('\n')
     
     current_section = None

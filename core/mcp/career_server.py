@@ -266,7 +266,7 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="generate_evidence_from_work",
-            description="Generate career evidence file from completed work (goal/priority/project). Pre-fills Achievement template with context from work data.",
+            description="Write a career evidence note from a quarter goal or a finished task, filled in from that work. For anything else, pass a title and the note starts as a template.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -413,24 +413,10 @@ async def handle_scan_evidence(arguments: dict) -> list[types.TextContent]:
     
     # Parse date range if provided
     date_range_arg = arguments.get('date_range')
-    date_range = None
-    if date_range_arg:
-        date_range = parse_date_range(date_range_arg)
-        if date_range == (None, None):
-            return [types.TextContent(
-                type="text",
-                text=json.dumps({
-                    "error": f"Invalid date range format: {date_range_arg}",
-                    "supported_formats": [
-                        "2025-Q4",
-                        "2025-01-01:2025-12-31",
-                        "last-90-days",
-                        "last-6-months",
-                        "last-12-months",
-                        "2025"
-                    ]
-                }, indent=2)
-            )]
+    wanted, refusal = _requested_range(date_range_arg)
+    if refusal:
+        return refusal
+    date_range = wanted if date_range_arg else None
     
     category = arguments.get('category')
     
@@ -622,8 +608,9 @@ async def handle_timeline_analysis(arguments: dict) -> list[types.TextContent]:
     period_arg = arguments.get('period', 'last-12-months')
     group_by = arguments.get('group_by', 'quarter')
     
-    # Parse period to get date range
-    date_range = parse_date_range(period_arg)
+    date_range, refusal = _requested_range(period_arg)
+    if refusal:
+        return refusal
     
     # Scan evidence
     evidence_files = scan_evidence_directory(EVIDENCE_DIR, date_range)
@@ -729,6 +716,9 @@ async def handle_timeline_analysis(arguments: dict) -> list[types.TextContent]:
 
 
 _GOAL_STATUS_WORDS = r'(Not started|Moving|Slipping|At risk|Done)'
+# The heading annotation, only where it ends the heading or precedes the goal ID,
+# so a title such as "Visit · Donegal" keeps its words.
+_INLINE_GOAL_STATUS = r'\s+·\s+' + _GOAL_STATUS_WORDS + r'(?=\s+\^|\s*$)'
 
 
 def _in_vault(path: Path) -> Path:
@@ -743,19 +733,15 @@ def _read_quarter_goals() -> list[dict]:
 
     goals = []
     current_goal = None
-    for line in quarter_goals_file.read_text().split('\n'):
-        # A section heading ends the goal, so later Status lines are not its own.
-        if re.match(r'#{1,3}\s', line):
+    for line in work_server.read_vault_text(quarter_goals_file).split('\n'):
+        if work_server._line_ends_goal_body(line):
             current_goal = None
 
-        inline = re.search(r'\s+·\s+' + _GOAL_STATUS_WORDS, line, re.IGNORECASE)
+        inline = re.search(_INLINE_GOAL_STATUS, line, re.IGNORECASE)
         heading = line[:inline.start()] + line[inline.end():] if inline else line
-        # Calendar (Q3-2026) and fiscal (FY27-Q2) quarters both occur.
-        # Matching only the first silently drops the goal ID; see
-        # GOAL_ID_PATTERN in work_server.py.
         goal_match = re.match(
             r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*'
-            r'(?:\s+\^((?:Q\d+-\d{4}|FY\d{2,4}-Q\d+)-goal-\d+))?',
+            r'(?:\s+\^(' + work_server.GOAL_ID_PATTERN + r'))?',
             heading,
         )
         if goal_match:
@@ -766,6 +752,7 @@ def _read_quarter_goals() -> list[dict]:
                 'pillar': goal_match.group(3).strip(),
                 'goal_id': goal_match.group(4),
                 'status': inline.group(1) if inline else None,
+                'completed_date': None,
                 'progress': 0,
                 'career_goal_id': None,
                 'skills_developed': [],
@@ -794,6 +781,12 @@ def _read_quarter_goals() -> list[dict]:
             re.IGNORECASE,
         ):
             current_goal['status'] = status.group(1)
+        elif done := re.match(
+            r'\s*(?:[-*]\s+)?(?:\*\*)?History:(?:\*\*)?\s*(\d{4}-\d{2}-\d{2})\s+Done\s+by\s',
+            line,
+            re.IGNORECASE,
+        ):
+            current_goal['completed_date'] = done.group(1)
         elif '**Progress:**' in line:
             if progress_match := re.search(r'(\d+)%', line):
                 current_goal['progress'] = int(progress_match.group(1))
@@ -804,6 +797,10 @@ def _read_quarter_goals() -> list[dict]:
         elif impact_match := re.search(r'\*\*Impact level:\*\*\s*(low|medium|high)', line):
             current_goal['impact_level'] = impact_match.group(1)
 
+    for goal in goals:
+        # A History line from before the goal was reopened is not a finish date.
+        if (goal['status'] or '').lower() != 'done':
+            goal['completed_date'] = None
     return goals
 
 
@@ -811,11 +808,12 @@ def _goal_finished(goal: dict) -> bool:
     return (goal['status'] or '').lower() == 'done' or goal['progress'] >= 80
 
 
-def _read_finished_tasks() -> list[dict]:
-    """Finished tasks from the task list, this week's page and the archive.
+def _task_rows():
+    """Each task once, from the task list, this week's page and the archive.
 
     A task's live row wins over its copies, so one that was reopened is not
-    counted from an older archived line.
+    counted from an older archived line. Files are read only as far as the
+    caller iterates.
     """
     week_page = _in_vault(WEEK_PRIORITIES_FILE)
     archive = BASE_DIR / ARCHIVES_DIR.name / 'Tasks'
@@ -824,13 +822,13 @@ def _read_finished_tasks() -> list[dict]:
         week_page,
         *sorted(archive.glob('Completed_*.md'), reverse=True),
     ]
-    finished = []
     seen = set()
     for source in sources:
         if not source.exists():
             continue
-        lines = source.read_text().split('\n')
-        for task in work_server.parse_tasks_file(source):
+        content = work_server.read_vault_text(source)
+        lines = content.split('\n')
+        for task in work_server.parse_tasks_file(source, content):
             task_id = task['task_id']
             if task_id in seen:
                 continue
@@ -839,24 +837,54 @@ def _read_finished_tasks() -> list[dict]:
                 continue
             if task_id:
                 seen.add(task_id)
-            if not task['completed']:
-                continue
-            stamp = re.search(
-                r'(?:✅|·\s*done)\s*(\d{4}-\d{2}-\d{2})',
-                lines[task['line_number'] - 1],
-                re.IGNORECASE,
-            )
-            finished.append({
-                'type': 'task',
-                'task_id': task_id,
-                'title': re.sub(r'\s*·\s*done\s+\d{4}-\d{2}-\d{2}', '', task['title']),
-                'completed_date': stamp.group(1) if stamp else None,
-                'pillar': task['pillar'],
-                'project': task['project'],
-                'goal_id': task['goal'],
-            })
+            yield task, lines[task['line_number'] - 1]
+
+
+def _finished_task(task: dict, line: str) -> dict:
+    stamp = re.search(r'(?:✅|·\s*done)\s*(\d{4}-\d{2}-\d{2})', line, re.IGNORECASE)
+    return {
+        'type': 'task',
+        'task_id': task['task_id'],
+        'title': re.sub(r'\s*·\s*done\s+\d{4}-\d{2}-\d{2}', '', task['title']),
+        'completed_date': stamp.group(1) if stamp else None,
+        'pillar': task['pillar'],
+        'project': task['project'],
+        'goal_id': task['goal'],
+    }
+
+
+def _read_finished_tasks() -> list[dict]:
+    finished = [_finished_task(task, line) for task, line in _task_rows() if task['completed']]
     finished.sort(key=lambda t: t['completed_date'] or '', reverse=True)
     return finished
+
+
+def _find_finished_task(task_id: str) -> dict | None:
+    for task, line in _task_rows():
+        if task['task_id'] == task_id:
+            return _finished_task(task, line) if task['completed'] else None
+    return None
+
+
+def _requested_range(value: str | None):
+    """The dates a filter asks for, and an error reply when it cannot be read."""
+    if not value:
+        return (None, None), None
+    wanted = parse_date_range(value)
+    if wanted != (None, None):
+        return wanted, None
+    return wanted, [types.TextContent(type="text", text=json.dumps({
+        "error": f"Invalid date range format: {value}",
+        "supported_formats": [
+            "2025-Q4",
+            "this-quarter",
+            "2025-01-01:2025-12-31",
+            "last-90-days",
+            "last-6-months",
+            "last-12-months",
+            "2025",
+        ],
+    }, indent=2))]
 
 
 async def handle_scan_work_for_evidence(arguments: dict) -> list[types.TextContent]:
@@ -865,6 +893,9 @@ async def handle_scan_work_for_evidence(arguments: dict) -> list[types.TextConte
     impact_level = arguments.get('impact_level', 'high')
     include_goals = arguments.get('include_goals', True)
     include_priorities = arguments.get('include_priorities', True)
+    wanted, refusal = _requested_range(date_range)
+    if refusal:
+        return refusal
 
     filtered_candidates = []
     for goal in _read_quarter_goals() if include_goals else []:
@@ -885,7 +916,6 @@ async def handle_scan_work_for_evidence(arguments: dict) -> list[types.TextConte
         reverse=True,
     )
 
-    wanted = parse_date_range(date_range) if date_range else (None, None)
     for task in _read_finished_tasks():
         # An undated tick is kept, as undated evidence files are.
         if task['completed_date'] and wanted != (None, None):
@@ -989,7 +1019,7 @@ async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]
     # Scan quarterly goals for skills_developed
     quarter_goals_file = BASE_DIR / '01-Quarter_Goals/Quarter_Goals.md'
     if quarter_goals_file.exists():
-        content = quarter_goals_file.read_text()
+        content = work_server.read_vault_text(quarter_goals_file)
         skills_match = re.findall(r'\*\*Skills developing:\*\*\s*(.+)', content)
         for match in skills_match:
             skills = [s.strip() for s in match.split(',')]
@@ -1003,7 +1033,7 @@ async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]
     # Scan 03-Tasks/Tasks.md for # Career: tags
     tasks_file = BASE_DIR / '03-Tasks/Tasks.md'
     if tasks_file.exists():
-        content = tasks_file.read_text()
+        content = work_server.read_vault_text(tasks_file)
         career_tags = re.findall(r'#\s*Career:\s*([^\n]+)', content)
         for skill in career_tags:
             skill = skill.strip()
@@ -1107,13 +1137,14 @@ async def handle_generate_evidence_from_work(arguments: dict) -> list[types.Text
     impact_details = arguments.get('impact_details', '[Add specific metrics and outcomes]')
     challenges = arguments.get('challenges', '[What was difficult and how you handled it]')
     
-    # 1. Read the work item
     work_data = {}
-    evidence_date = datetime.now().strftime('%Y-%m-%d')
+    # Only a finish date the work itself records; None is written as unknown.
+    evidence_date = None
 
     if work_type == 'quarterly_goal':
         goal = next((g for g in _read_quarter_goals() if g['goal_id'] == work_id), None)
         if goal:
+            evidence_date = goal['completed_date']
             work_data = {
                 'title': goal['title'],
                 'pillar': goal['pillar'],
@@ -1123,12 +1154,12 @@ async def handle_generate_evidence_from_work(arguments: dict) -> list[types.Text
             if goal['skills_developed']:
                 work_data['skills'] = goal['skills_developed']
     elif work_type == 'task':
-        task = next((t for t in _read_finished_tasks() if t['task_id'] == work_id), None)
+        task = _find_finished_task(work_id)
         if task:
             work_data = {'title': task['title']}
             if task['project'] or task['pillar']:
                 work_data['pillar'] = task['project'] or task['pillar']
-            evidence_date = task['completed_date'] or evidence_date
+            evidence_date = task['completed_date']
 
     title = title or work_data.get('title')
     if not title:
@@ -1141,16 +1172,17 @@ async def handle_generate_evidence_from_work(arguments: dict) -> list[types.Text
             ),
         }, indent=2))]
 
-    # 2. Generate evidence file content
     safe_title = re.sub(r'[\\/:*?"<>|\n]', '-', title)
-    filename = f"{evidence_date}-{safe_title.replace(' ', '_')[:50]}.md"
+    filename = f"{safe_title.replace(' ', '_')[:50]}.md"
+    if evidence_date:
+        filename = f"{evidence_date}-{filename}"
     filepath = EVIDENCE_DIR / 'Achievements' / filename
     
     skills_list = '\n'.join([f"- {skill}" for skill in work_data.get('skills', ['[Skill 1]', '[Skill 2]'])])
     
     evidence_content = f"""# {title}
 
-**Date:** {evidence_date}
+**Date:** {evidence_date or 'Unknown'}
 **Project:** {work_data.get('pillar', '[Project name]')}
 **Category:** Impact
 
@@ -1202,15 +1234,23 @@ async def handle_generate_evidence_from_work(arguments: dict) -> list[types.Text
 Generated from completed work: {work_id}
 """
     
-    # 3. Write file
-    filepath.parent.mkdir(parents=True, exist_ok=True)
-    if filepath.exists():
+    def refuse(error: str) -> list[types.TextContent]:
         return [types.TextContent(type="text", text=json.dumps({
             'success': False,
-            'error': 'A note with this name already exists, so it was left as it is.',
+            'error': error,
             'file_path': str(filepath),
         }, indent=2))]
-    filepath.write_text(evidence_content)
+
+    # A linked folder must not send the note somewhere outside the Dex folder.
+    if not filepath.parent.resolve().is_relative_to(BASE_DIR.resolve()):
+        return refuse('The evidence folder leads outside your Dex folder, so nothing was written.')
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        # Exclusive create: two chats saving at once cannot overwrite each other.
+        with filepath.open('x', encoding='utf-8') as note:
+            note.write(evidence_content)
+    except FileExistsError:
+        return refuse('A note with this name already exists, so it was left as it is.')
     
     result = {
         'success': True,

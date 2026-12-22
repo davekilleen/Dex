@@ -39,11 +39,15 @@ def parse_date_range(date_range: str) -> Tuple[Optional[date], Optional[date]]:
         - "last-6-months" -> last 6 months
         - "last-12-months" -> last 12 months
         - "2025" -> entire year
+        - "this-quarter" -> the calendar quarter today falls in
     
     Returns:
         (start_date, end_date) or (None, None) if invalid
     """
     today = date.today()
+    
+    if date_range == 'this-quarter':
+        date_range = get_quarter_label(today)
     
     # Handle "last-N-days"
     if match := re.match(r'last-(\d+)-days?', date_range):
@@ -317,7 +321,7 @@ def parse_evidence_file(filepath: Path) -> Dict[str, Any]:
         Dict with extracted fields or empty/partial dict if parsing fails
     """
     try:
-        content = filepath.read_text()
+        content = filepath.read_text(encoding='utf-8')
     except Exception as e:
         return {
             "filepath": str(filepath),
@@ -439,7 +443,7 @@ def parse_ladder_file(filepath: Path) -> Dict[str, Any]:
         }
     
     try:
-        content = filepath.read_text()
+        content = filepath.read_text(encoding='utf-8')
     except Exception as e:
         return {
             "error": f"Failed to read ladder file: {e}",
