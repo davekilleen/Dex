@@ -1,13 +1,17 @@
 name: Claude Auto Review
+# Automatic runs on pull requests are off: the review job fails about 2 seconds
+# in, before any model turn, so it reviews nothing. Run it by hand from the
+# Actions tab (Run workflow) with the pull request number.
 on:
-  pull_request:
-    types: [opened, synchronize]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to review
+        required: true
+        type: string
 
 jobs:
   review:
-    # Fork pull_request events do not receive an OIDC identity token, so the
-    # Claude action cannot start. Dex CI still runs for every pull request.
-    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -17,6 +21,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 1
+          ref: refs/pull/${{ inputs.pr_number }}/head
 
       - uses: anthropics/claude-code-action@v1
         # Cloud-agent PRs are opened by a GitHub App. The action refuses
@@ -30,7 +35,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
             REPO: ${{ github.repository }}
-            PR NUMBER: ${{ github.event.pull_request.number }}
+            PR NUMBER: ${{ inputs.pr_number }}
 
             Review this pull request against this repository's own standards:
             - Correctness first: potential bugs, edge cases, and failure modes.
