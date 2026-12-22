@@ -815,7 +815,7 @@ Company pages aggregate context about organizations you interact with.
 
 | Section | Source | How It Works |
 |---------|--------|--------------|
-| **Key Contacts** | Person pages | People with matching `Company Page` field |
+| **Key Contacts** | Person pages | People whose page names the company or links to it with `works_at` |
 | **Meeting History** | `00-Inbox/Meetings/` | Meetings where attendee emails match company domains |
 | **Related Tasks** | `03-Tasks/Tasks.md` | Tasks that reference the company page |
 
@@ -836,6 +836,8 @@ Add the `Company Page` field to person pages:
 ```
 
 When you run `refresh_company`, all people with this field will appear in the company's Key Contacts section.
+
+People pages Dex creates from your meetings carry a `works_at` link to the company instead. Those people appear too, marked "(suggested)" when Dex guessed the link from an email domain. A different company typed on the person's page wins over a suggested link.
 
 ### Domain Matching
 

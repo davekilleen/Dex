@@ -294,6 +294,7 @@ from core.action_dates import (
 from core.context.person_context import get_person_context as get_person_context_payload
 from core.context.session_boot import build_session_boot
 from core.entity_engine import (
+    canonical_relationship_target,
     create_page_if_absent,
     fingerprint_page,
     mutate_relationships,
@@ -301,6 +302,7 @@ from core.entity_engine import (
 )
 from core.entity_engine import index as entity_index
 from core.entity_engine import reroute as entity_reroute
+from core.entity_engine.contract import fold
 from core.gates.safety import evaluate_safety_gate
 from core.meeting_capture_match import match_capture_to_calendar
 from core.paths import (
@@ -1580,8 +1582,8 @@ def propagate_task_status_to_refs(task_title: str, completed: bool) -> List[str]
 # COMPANY AGGREGATION FUNCTIONS
 # ============================================================================
 
-def parse_person_page(filepath: Path) -> Dict[str, Any]:
-    """Parse a person page and extract key fields"""
+def _parse_person_page_with_links(filepath: Path) -> Dict[str, Any]:
+    """Parse a person page's key fields plus its ``works_at`` links."""
     if not filepath.exists():
         return {}
 
@@ -1595,6 +1597,11 @@ def parse_person_page(filepath: Path) -> Dict[str, Any]:
         'filepath': str(filepath),
         'company': entity.get('company'),
         'company_page': entity.get('company_page'),
+        'works_at': [
+            {'target': edge['target'], 'status': edge['status']}
+            for edge in entity.get('relationships') or []
+            if edge['type'] == 'works_at'
+        ],
         'role': entity.get('role'),
         'email': (entity.get('emails') or [None])[0],
         'last_interaction': entity.get('last_interaction'),
@@ -1603,47 +1610,70 @@ def parse_person_page(filepath: Path) -> Dict[str, Any]:
         'next_action_date': read_ambiguous_action_date(page_text),
     }
 
+def parse_person_page(filepath: Path) -> Dict[str, Any]:
+    """Parse a person page and extract key fields.
+
+    Tools return this to the user as is, so company links stay out of it.
+    """
+    person = _parse_person_page_with_links(filepath)
+    person.pop('works_at', None)
+    return person
+
+
 def read_all_people_pages() -> List[Dict[str, Any]]:
-    """Parse every External and Internal People page once."""
+    """Parse every External and Internal People page once, links included."""
     pages = []
     for subdir in ['External', 'Internal']:
         people_subdir = get_people_dir() / subdir
         if not people_subdir.exists():
             continue
         for person_file in people_subdir.glob('*.md'):
-            pages.append(parse_person_page(person_file))
+            pages.append(_parse_person_page_with_links(person_file))
     return pages
 
 
 def find_people_at_company(
     company_name: str,
     parsed_people: Optional[List[Dict[str, Any]]] = None,
+    page_stem: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Find all people pages that reference a company.
+    """Find all people pages that say the person works at a company.
 
     Callers matching many companies pass ``parsed_people`` from
     read_all_people_pages() so the People folder is read once, not once per
-    company.
+    company. ``page_stem`` is the company page's file name without ``.md``, for
+    pages whose name and file name differ.
+
+    A person matched only by a link Dex guessed from their email domain is
+    returned with ``suggested`` set. That guess is ignored once the page names
+    a company itself, so someone who changed jobs is not listed at the old one.
     """
     people = []
-    company_name_lower = company_name.lower().replace('_', ' ')
-    company_name_underscore = company_name.replace(' ', '_')
+    page_stem = page_stem or company_name.replace(' ', '_')
+    names = {
+        value.lower().replace('_', ' ') for value in (company_name, page_stem)
+    }
+    page_link = fold(canonical_relationship_target(f'[[{page_stem}]]'))
 
     if parsed_people is None:
         parsed_people = read_all_people_pages()
 
     for person in parsed_people:
-        # Match by company name or company page path
-        matches = False
-        if person.get('company'):
-            if company_name_lower in person['company'].lower():
-                matches = True
-        if person.get('company_page'):
-            if company_name_underscore in person['company_page'] or company_name_lower in person['company_page'].lower():
-                matches = True
+        company = (person.get('company') or '').lower()
+        company_page = (person.get('company_page') or '').lower().replace('_', ' ')
+        link_statuses = {
+            edge['status']
+            for edge in person.get('works_at') or []
+            if fold(edge['target']) == page_link
+        }
 
-        if matches:
+        if (
+            any(name in company or name in company_page for name in names)
+            or 'confirmed' in link_statuses
+        ):
             people.append(person)
+        elif link_statuses and not company and not company_page:
+            people.append({**person, 'suggested': True})
 
     return people
 
@@ -2459,6 +2489,23 @@ def _parse_meeting_file_python(content: str, filename: str, rel_path: str) -> Di
     }
 
 
+def _meeting_day(recorded: Optional[str], meeting_file: Path) -> str:
+    """Return a note's YYYY-MM-DD day, or '' when nothing records one.
+
+    Synced notes live in a dated folder under a file name with no date.
+    """
+    for source in (recorded, meeting_file.name, meeting_file.parent.name):
+        match = re.search(r'\d{4}-\d{2}-\d{2}', source or '')
+        if match:
+            return match.group(0)
+    return ''
+
+
+def _table_cell(value: str) -> str:
+    """Escape pipes, which would otherwise split a Markdown table cell."""
+    return value.replace('|', '\\|')
+
+
 def find_meetings_for_company(company_name: str, domains: List[str]) -> List[Dict[str, Any]]:
     """Find meetings that involve people from a company"""
     meetings = []
@@ -2482,13 +2529,12 @@ def find_meetings_for_company(company_name: str, domains: List[str]) -> List[Dic
 
         if matches:
             # Extract meeting info
-            lines = content.split('\n')
-            title = lines[0].lstrip('#').strip() if lines else meeting_file.stem
-            date = meeting_file.stem[:10] if len(meeting_file.stem) >= 10 else ''
-
+            entry = _parse_meeting_file_python(
+                content, meeting_file.name, str(meeting_file)
+            )
             meetings.append({
-                'date': date,
-                'title': title,
+                'date': _meeting_day(entry['date'], meeting_file),
+                'title': entry['title'],
                 'filepath': str(meeting_file)
             })
 
@@ -2521,7 +2567,9 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
     domains = get_company_domains(filepath)
     
     # Find people at this company
-    people = find_people_at_company(company_name)
+    people = find_people_at_company(
+        _structured_company_fields(filepath)[0], page_stem=filepath.stem
+    )
     
     # Find related meetings
     meetings = find_meetings_for_company(company_name, domains)
@@ -2533,7 +2581,7 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
     
     # Build Key Contacts section
     contacts_section = "## Key Contacts\n\n"
-    contacts_section += f"<!-- Auto-populated from People pages with company: {company_name} -->\n\n"
+    contacts_section += f"<!-- Auto-populated from People pages that name or link to: {company_name} -->\n\n"
     if people:
         contacts_section += "| Name | Role | Last Interaction |\n"
         contacts_section += "|------|------|------------------|\n"
@@ -2541,6 +2589,8 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
             name_link = f"[{person['name']}]({person['filepath']})"
             role = person.get('role') or '-'
             last = person.get('last_interaction') or '-'
+            if person.get('suggested'):
+                name_link += ' (suggested)'
             contacts_section += f"| {name_link} | {role} | {last} |\n"
     else:
         contacts_section += "*No contacts found. Add Company Page field to Person pages to link them here.*\n"
@@ -2553,7 +2603,7 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
         meetings_section += "| Date | Topic | Link |\n"
         meetings_section += "|------|-------|------|\n"
         for meeting in meetings:
-            meetings_section += f"| {meeting['date']} | {meeting['title']} | [{meeting['date']}]({meeting['filepath']}) |\n"
+            meetings_section += f"| {meeting['date'] or '-'} | {_table_cell(meeting['title'])} | [{meeting['date'] or 'Open'}]({meeting['filepath']}) |\n"
     else:
         meetings_section += "*No meetings found. Add domains to this company page for automatic matching.*\n"
     meetings_section += "\n*Meetings detected by email domain matching*"
@@ -2571,21 +2621,23 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
     else:
         tasks_section += "*No related tasks*\n"
     
-    # Replace sections in content
+    # Replace sections in content. The replacements are functions because
+    # re.sub reads backslashes in a replacement string, such as one in a
+    # meeting title, as escapes.
     # Key Contacts
     contacts_pattern = r'## Key Contacts\n.*?(?=\n## |\Z)'
     if re.search(contacts_pattern, content, re.DOTALL):
-        content = re.sub(contacts_pattern, contacts_section, content, flags=re.DOTALL)
+        content = re.sub(contacts_pattern, lambda _match: contacts_section, content, flags=re.DOTALL)
     
     # Meeting History
     meetings_pattern = r'## Meeting History\n.*?(?=\n## |\Z)'
     if re.search(meetings_pattern, content, re.DOTALL):
-        content = re.sub(meetings_pattern, meetings_section, content, flags=re.DOTALL)
+        content = re.sub(meetings_pattern, lambda _match: meetings_section, content, flags=re.DOTALL)
     
     # Related Tasks
     tasks_pattern = r'## Related Tasks\n.*?(?=\n## |\Z)'
     if re.search(tasks_pattern, content, re.DOTALL):
-        content = re.sub(tasks_pattern, tasks_section, content, flags=re.DOTALL)
+        content = re.sub(tasks_pattern, lambda _match: tasks_section, content, flags=re.DOTALL)
     
     # Update the Updated timestamp at the bottom
     content = re.sub(r'\*Updated: .*?\*', f'*Updated: {timestamp}*', content)
@@ -2631,7 +2683,7 @@ def list_companies() -> List[Dict[str, Any]]:
         
         # Count related items
         company['contacts'] = len(
-            find_people_at_company(company['name'], parsed_people)
+            find_people_at_company(company['name'], parsed_people, company_file.stem)
         )
         
         companies.append(company)
