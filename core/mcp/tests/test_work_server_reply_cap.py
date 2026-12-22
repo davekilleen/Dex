@@ -150,13 +150,14 @@ def test_list_companies_reads_the_people_folder_once(
     monkeypatch.setattr(work_server, "get_people_dir", lambda: people_root)
 
     parsed = []
-    real_parse = work_server.parse_person_page
+    real_parse = work_server.parse_entity_page
 
     def counting_parse(path):
-        parsed.append(path)
+        if people_root in path.parents:
+            parsed.append(path)
         return real_parse(path)
 
-    monkeypatch.setattr(work_server, "parse_person_page", counting_parse)
+    monkeypatch.setattr(work_server, "parse_entity_page", counting_parse)
 
     result = work_server.list_companies()
 
