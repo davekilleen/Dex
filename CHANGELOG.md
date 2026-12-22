@@ -9,6 +9,16 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### A skills gap can now point to work you already did
+
+Dex could list a skill as missing even when your career notes showed you
+using it. The career tool never reached meaning-based search.
+
+**What this fixes for you:** if you use local search, Dex can now match a
+skill to a career evidence note even without a tag. It shows the matching
+lines and the note they came from. If search is unavailable or takes too
+long, you still get the skills named on your goals and tasks.
+
 ### Career tools count the work you have finished
 
 The career tools never looked at your finished tasks, and missed a goal you
