@@ -26,6 +26,14 @@ shutil.copytree(SOURCE_FIXTURE_VAULT, RUNTIME_FIXTURE_VAULT)
 # disposable copy here before collection imports any product modules.
 os.environ["VAULT_PATH"] = str(RUNTIME_FIXTURE_VAULT)
 
+# Dex looks for qmd on PATH first and then in fixed install folders, so taking the
+# real one off PATH would not hide it. A qmd that always fails, found first, makes
+# Dex treat search as unavailable. PATH also reaches the servers that tests start
+# as separate programs, which a patched Python attribute would not. A test that
+# wants qmd supplies its own.
+QMD_OFF = Path(__file__).resolve().parent / "support" / "qmd-off"
+os.environ["PATH"] = os.pathsep.join([str(QMD_OFF), os.environ.get("PATH", os.defpath)])
+
 for relative in (
     "05-Areas/Meetings",
     "05-Areas/Meetings/Daily_Log",

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for an installed qmd during tests; core/tests/conftest.py says why.
+exit 1
