@@ -39,27 +39,31 @@ def parse_date_range(date_range: str) -> Tuple[Optional[date], Optional[date]]:
         - "last-6-months" -> last 6 months
         - "last-12-months" -> last 12 months
         - "2025" -> entire year
+        - "this-quarter" -> the calendar quarter today falls in
     
     Returns:
         (start_date, end_date) or (None, None) if invalid
     """
     today = date.today()
     
+    if date_range == 'this-quarter':
+        date_range = get_quarter_label(today)
+    
     # Handle "last-N-days"
-    if match := re.match(r'last-(\d+)-days?', date_range):
+    if match := re.fullmatch(r'last-(\d+)-days?', date_range):
         days = int(match.group(1))
         from datetime import timedelta
         return (today - timedelta(days=days), today)
     
     # Handle "last-N-months"
-    if match := re.match(r'last-(\d+)-months?', date_range):
+    if match := re.fullmatch(r'last-(\d+)-months?', date_range):
         months = int(match.group(1))
         from datetime import timedelta
         # Approximate: 30 days per month
         return (today - timedelta(days=months*30), today)
     
     # Handle "YYYY-QN"
-    if match := re.match(r'(\d{4})-Q([1-4])', date_range):
+    if match := re.fullmatch(r'(\d{4})-Q([1-4])', date_range):
         year = int(match.group(1))
         quarter = int(match.group(2))
         start_month = (quarter - 1) * 3 + 1
@@ -317,7 +321,7 @@ def parse_evidence_file(filepath: Path) -> Dict[str, Any]:
         Dict with extracted fields or empty/partial dict if parsing fails
     """
     try:
-        content = filepath.read_text()
+        content = filepath.read_text(encoding='utf-8')
     except Exception as e:
         return {
             "filepath": str(filepath),
@@ -439,7 +443,7 @@ def parse_ladder_file(filepath: Path) -> Dict[str, Any]:
         }
     
     try:
-        content = filepath.read_text()
+        content = filepath.read_text(encoding='utf-8')
     except Exception as e:
         return {
             "error": f"Failed to read ladder file: {e}",

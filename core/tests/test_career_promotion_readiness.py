@@ -136,7 +136,10 @@ def _required_skill_names(payload: dict) -> list[str]:
 def test_promotion_score_does_not_invent_skills_points_when_ladder_is_empty(
     tmp_path, monkeypatch
 ):
-    _enable_career_room(tmp_path, monkeypatch)
+    vault = _enable_career_room(tmp_path, monkeypatch)
+    (vault / "05-Areas" / "Career" / "Career_Ladder.md").write_text(
+        "# Career Ladder\n", encoding="utf-8"
+    )
 
     payload = _score()
     skills = payload["score_breakdown"]["skills_coverage"]
@@ -149,7 +152,10 @@ def test_promotion_score_does_not_invent_skills_points_when_ladder_is_empty(
 def test_promotion_score_does_not_invent_growth_velocity_when_evidence_is_empty(
     tmp_path, monkeypatch
 ):
-    _enable_career_room(tmp_path, monkeypatch)
+    vault = _enable_career_room(tmp_path, monkeypatch)
+    (vault / "05-Areas" / "Career" / "Career_Ladder.md").write_text(
+        STRUCTURED_LADDER, encoding="utf-8"
+    )
 
     payload = _score()
     velocity = payload["score_breakdown"]["growth_velocity"]
@@ -164,6 +170,9 @@ def test_promotion_score_counts_evidence_files_sitting_in_the_evidence_folder(
 ):
     vault = _enable_career_room(tmp_path, monkeypatch)
     evidence_dir = vault / "05-Areas" / "Career" / "Evidence"
+    (vault / "05-Areas" / "Career" / "Career_Ladder.md").write_text(
+        STRUCTURED_LADDER, encoding="utf-8"
+    )
     _write_evidence(evidence_dir / "2026-01-10 - Led API migration.md", "Led API migration")
     _write_evidence(evidence_dir / "2026-03-04 - Ran exec review.md", "Ran exec review")
     _write_evidence(evidence_dir / "2026-06-18 - Closed churn gap.md", "Closed churn gap")

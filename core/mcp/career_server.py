@@ -10,6 +10,10 @@ Tools:
 - parse_ladder: Parse career ladder into structured competency tree
 - analyze_coverage: Map evidence to competencies and calculate coverage
 - timeline_analysis: Track evidence trends and growth velocity over time
+- scan_work_for_evidence: Find finished tasks and goals that could become evidence
+- skills_gap_analysis: Compare ladder skills with active work
+- generate_evidence_from_work: Write an evidence note from a work item
+- promotion_readiness_score: Score readiness against the career ladder
 """
 
 import json
@@ -94,10 +98,16 @@ _repo_root = str(Path(__file__).parent.parent.parent)
 if _repo_root not in sys.path:
     sys.path.append(_repo_root)
 from core import capabilities as capability_rooms
+from core.entity_engine.write import create_page_if_absent
+from core.mcp import work_server
 from core.paths import (
+    ARCHIVES_DIR,
     CAREER_DIR,
     EVIDENCE_DIR,
+    QUARTER_GOALS_FILE,
+    TASKS_FILE,
     USER_PROFILE_FILE,
+    WEEK_PRIORITIES_FILE,
 )
 from core.paths import (
     VAULT_ROOT as BASE_DIR,
@@ -205,7 +215,7 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="scan_work_for_evidence",
-            description="Scan Work MCP data (quarterly goals, weekly priorities, tasks) to find completed high-impact work that could be career evidence. Returns completed goals/priorities with career metadata.",
+            description="Scan finished work that could be career evidence: quarterly goals that are Done or at 80% or more, and finished tasks. Impact level filters goals only; tasks have none.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -227,7 +237,8 @@ async def handle_list_tools() -> list[types.Tool]:
                         "type": "boolean",
                         "description": "Include completed weekly priorities (default: true)",
                         "default": True
-                    }
+                    },
+                    **work_server.REPLY_CAP_PROPERTIES,
                 }
             }
         ),
@@ -256,7 +267,7 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="generate_evidence_from_work",
-            description="Generate career evidence file from completed work (goal/priority/project). Pre-fills Achievement template with context from work data.",
+            description="Write a career evidence note from a quarter goal or a finished task, filled in from that work. For anything else, pass a title and the note starts as a template.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -403,24 +414,10 @@ async def handle_scan_evidence(arguments: dict) -> list[types.TextContent]:
     
     # Parse date range if provided
     date_range_arg = arguments.get('date_range')
-    date_range = None
-    if date_range_arg:
-        date_range = parse_date_range(date_range_arg)
-        if date_range == (None, None):
-            return [types.TextContent(
-                type="text",
-                text=json.dumps({
-                    "error": f"Invalid date range format: {date_range_arg}",
-                    "supported_formats": [
-                        "2025-Q4",
-                        "2025-01-01:2025-12-31",
-                        "last-90-days",
-                        "last-6-months",
-                        "last-12-months",
-                        "2025"
-                    ]
-                }, indent=2)
-            )]
+    wanted, refusal = _requested_range(date_range_arg)
+    if refusal:
+        return refusal
+    date_range = wanted if date_range_arg else None
     
     category = arguments.get('category')
     
@@ -532,9 +529,10 @@ async def handle_analyze_coverage(arguments: dict) -> list[types.TextContent]:
     
     # Scan evidence (with optional date range filter)
     date_range_arg = arguments.get('date_range')
-    date_range = None
-    if date_range_arg:
-        date_range = parse_date_range(date_range_arg)
+    wanted, refusal = _requested_range(date_range_arg)
+    if refusal:
+        return refusal
+    date_range = wanted if date_range_arg else None
     
     evidence_files = scan_evidence_directory(EVIDENCE_DIR, date_range)
     
@@ -612,8 +610,9 @@ async def handle_timeline_analysis(arguments: dict) -> list[types.TextContent]:
     period_arg = arguments.get('period', 'last-12-months')
     group_by = arguments.get('group_by', 'quarter')
     
-    # Parse period to get date range
-    date_range = parse_date_range(period_arg)
+    date_range, refusal = _requested_range(period_arg)
+    if refusal:
+        return refusal
     
     # Scan evidence
     evidence_files = scan_evidence_directory(EVIDENCE_DIR, date_range)
@@ -718,86 +717,213 @@ async def handle_timeline_analysis(arguments: dict) -> list[types.TextContent]:
     )]
 
 
+_GOAL_STATUS_WORDS = r'(Not started|Moving|Slipping|At risk|Done)'
+# The heading annotation, only where it ends the heading or precedes the goal ID,
+# so a title such as "Visit · Donegal" keeps its words.
+_INLINE_GOAL_STATUS = r'\s+·\s+' + _GOAL_STATUS_WORDS + r'(?=\s+\^|\s*$)'
+
+
+def _in_vault(path: Path) -> Path:
+    return BASE_DIR / path.parent.name / path.name
+
+
+def _read_quarter_goals() -> list[dict]:
+    """Read quarter goals, including the Status word Dex Desktop writes."""
+    quarter_goals_file = _in_vault(QUARTER_GOALS_FILE)
+    if not quarter_goals_file.exists():
+        return []
+
+    goals = []
+    current_goal = None
+    for line in work_server.read_vault_text(quarter_goals_file).split('\n'):
+        if work_server._line_ends_goal_body(line):
+            current_goal = None
+
+        inline = re.search(_INLINE_GOAL_STATUS, line, re.IGNORECASE)
+        heading = line[:inline.start()] + line[inline.end():] if inline else line
+        goal_match = re.match(
+            r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*'
+            r'(?:\s+\^(' + work_server.GOAL_ID_PATTERN + r'))?',
+            heading,
+        )
+        if goal_match:
+            current_goal = {
+                'type': 'quarterly_goal',
+                'goal_num': int(goal_match.group(1)),
+                'title': goal_match.group(2).strip(),
+                'pillar': goal_match.group(3).strip(),
+                'goal_id': goal_match.group(4),
+                'status': inline.group(1) if inline else None,
+                'completed_date': None,
+                'progress': 0,
+                'career_goal_id': None,
+                'skills_developed': [],
+                'impact_level': None,
+                'success_criteria': '',
+            }
+            goals.append(current_goal)
+            collecting_success = False
+            continue
+        if not current_goal:
+            continue
+
+        if collecting_success:
+            if line.strip() and not line.startswith('**'):
+                current_goal['success_criteria'] = (
+                    f"{current_goal['success_criteria']} {line.strip()}".strip()
+                )
+                continue
+            collecting_success = False
+
+        if '**What success looks like:**' in line:
+            collecting_success = True
+        elif status := re.match(
+            r'\s*(?:[-*]\s+)?(?:\*\*)?Status:(?:\*\*)?\s*' + _GOAL_STATUS_WORDS,
+            line,
+            re.IGNORECASE,
+        ):
+            current_goal['status'] = status.group(1)
+        elif done := re.match(
+            r'\s*(?:[-*]\s+)?(?:\*\*)?History:(?:\*\*)?\s*(\d{4}-\d{2}-\d{2})\s+Done\s+by\s',
+            line,
+            re.IGNORECASE,
+        ):
+            current_goal['completed_date'] = done.group(1)
+        elif '**Progress:**' in line:
+            if progress_match := re.search(r'(\d+)%', line):
+                current_goal['progress'] = int(progress_match.group(1))
+        elif career_match := re.search(r'\*\*Career goal:\*\*\s*(.+)', line):
+            current_goal['career_goal_id'] = career_match.group(1).strip()
+        elif skills_match := re.search(r'\*\*Skills developing:\*\*\s*(.+)', line):
+            current_goal['skills_developed'] = [s.strip() for s in skills_match.group(1).split(',')]
+        elif impact_match := re.search(r'\*\*Impact level:\*\*\s*(low|medium|high)', line):
+            current_goal['impact_level'] = impact_match.group(1)
+
+    for goal in goals:
+        # A History line from before the goal was reopened is not a finish date.
+        if (goal['status'] or '').lower() != 'done':
+            goal['completed_date'] = None
+    return goals
+
+
+def _goal_finished(goal: dict) -> bool:
+    return (goal['status'] or '').lower() == 'done' or goal['progress'] >= 80
+
+
+def _task_rows():
+    """Each task once, from the task list, this week's page and the archive.
+
+    A task's live row wins over its copies, so one that was reopened is not
+    counted from an older archived line. Files are read only as far as the
+    caller iterates.
+    """
+    week_page = _in_vault(WEEK_PRIORITIES_FILE)
+    archive = BASE_DIR / ARCHIVES_DIR.name / 'Tasks'
+    sources = [
+        _in_vault(TASKS_FILE),
+        week_page,
+        *sorted(archive.glob('Completed_*.md'), reverse=True),
+    ]
+    seen = set()
+    for source in sources:
+        if not source.exists():
+            continue
+        content = work_server.read_vault_text(source)
+        lines = content.split('\n')
+        for task in work_server.parse_tasks_file(source, content):
+            task_id = task['task_id']
+            if task_id in seen:
+                continue
+            # A week-page checkbox without an id is a planning tick, not a task.
+            if not task_id and source == week_page:
+                continue
+            if task_id:
+                seen.add(task_id)
+            yield task, lines[task['line_number'] - 1]
+
+
+def _finished_task(task: dict, line: str) -> dict:
+    stamp = re.search(r'(?:✅|·\s*done)\s*(\d{4}-\d{2}-\d{2})', line, re.IGNORECASE)
+    return {
+        'type': 'task',
+        'task_id': task['task_id'],
+        'title': re.sub(r'\s*·\s*done\s+\d{4}-\d{2}-\d{2}', '', task['title']),
+        'completed_date': stamp.group(1) if stamp else None,
+        'pillar': task['pillar'],
+        'project': task['project'],
+        'goal_id': task['goal'],
+    }
+
+
+def _read_finished_tasks() -> list[dict]:
+    finished = [_finished_task(task, line) for task, line in _task_rows() if task['completed']]
+    finished.sort(key=lambda t: t['completed_date'] or '', reverse=True)
+    return finished
+
+
+def _find_finished_task(task_id: str) -> dict | None:
+    for task, line in _task_rows():
+        if task['task_id'] == task_id:
+            return _finished_task(task, line) if task['completed'] else None
+    return None
+
+
+def _requested_range(value: str | None):
+    """The dates a filter asks for, and an error reply when it cannot be read."""
+    if not value:
+        return (None, None), None
+    wanted = parse_date_range(value)
+    if wanted != (None, None):
+        return wanted, None
+    return wanted, [types.TextContent(type="text", text=json.dumps({
+        "error": f"Invalid date range format: {value}",
+        "supported_formats": [
+            "2025-Q4",
+            "this-quarter",
+            "2025-01-01:2025-12-31",
+            "last-90-days",
+            "last-6-months",
+            "last-12-months",
+            "2025",
+        ],
+    }, indent=2))]
+
+
 async def handle_scan_work_for_evidence(arguments: dict) -> list[types.TextContent]:
     """Scan Work MCP data for completed high-impact work that could be career evidence"""
     date_range = arguments.get('date_range')
     impact_level = arguments.get('impact_level', 'high')
     include_goals = arguments.get('include_goals', True)
     include_priorities = arguments.get('include_priorities', True)
-    
-    evidence_candidates = []
-    
-    # Scan quarterly goals
-    if include_goals:
-        quarter_goals_file = BASE_DIR / '01-Quarter_Goals/Quarter_Goals.md'
-        if quarter_goals_file.exists():
-            content = quarter_goals_file.read_text()
-            
-            # Parse goals with career metadata
-            lines = content.split('\n')
-            current_goal = None
-            
-            for i, line in enumerate(lines):
-                # Match goal headers like ### 1. Launch Product v2.0 — **Growth** ^Q1-2026-goal-1
-                # Calendar (Q3-2026) and fiscal (FY27-Q2) quarters both occur.
-                # Matching only the first silently drops the goal ID; see
-                # GOAL_ID_PATTERN in work_server.py.
-                goal_match = re.match(
-                    r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*'
-                    r'(?:\s+\^((?:Q\d+-\d{4}|FY\d{2,4}-Q\d+)-goal-\d+))?',
-                    line,
-                )
-                if goal_match:
-                    if current_goal:
-                        evidence_candidates.append(current_goal)
-                    
-                    current_goal = {
-                        'type': 'quarterly_goal',
-                        'goal_num': int(goal_match.group(1)),
-                        'title': goal_match.group(2).strip(),
-                        'pillar': goal_match.group(3).strip(),
-                        'goal_id': goal_match.group(4) if goal_match.group(4) else None,
-                        'progress': 0,
-                        'career_goal_id': None,
-                        'skills_developed': [],
-                        'impact_level': None
-                    }
-                elif current_goal:
-                    # Extract metadata
-                    if '**Progress:**' in line:
-                        progress_match = re.search(r'(\d+)%', line)
-                        if progress_match:
-                            current_goal['progress'] = int(progress_match.group(1))
-                    elif '**Career goal:**' in line:
-                        career_match = re.search(r'\*\*Career goal:\*\*\s*(.+)', line)
-                        if career_match:
-                            current_goal['career_goal_id'] = career_match.group(1).strip()
-                    elif '**Skills developing:**' in line:
-                        skills_match = re.search(r'\*\*Skills developing:\*\*\s*(.+)', line)
-                        if skills_match:
-                            current_goal['skills_developed'] = [s.strip() for s in skills_match.group(1).split(',')]
-                    elif '**Impact level:**' in line:
-                        impact_match = re.search(r'\*\*Impact level:\*\*\s*(low|medium|high)', line)
-                        if impact_match:
-                            current_goal['impact_level'] = impact_match.group(1)
-            
-            # Add last goal
-            if current_goal:
-                evidence_candidates.append(current_goal)
-    
-    # Filter by impact level and completion
+    wanted, refusal = _requested_range(date_range)
+    if refusal:
+        return refusal
+
     filtered_candidates = []
-    for candidate in evidence_candidates:
-        # Must be completed (>= 80%) or have career metadata
-        if candidate['progress'] >= 80 or candidate.get('career_goal_id') or candidate.get('skills_developed'):
-            # Filter by impact level
-            if impact_level == 'high' and candidate.get('impact_level') != 'high':
+    for goal in _read_quarter_goals() if include_goals else []:
+        finished = _goal_finished(goal)
+        if not (finished or goal['career_goal_id'] or goal['skills_developed']):
+            continue
+        # Dex Desktop does not rate impact, so an unrated finished goal stays.
+        if impact_level == 'high' and goal['impact_level'] != 'high':
+            if goal['impact_level'] or not finished:
                 continue
-            filtered_candidates.append(candidate)
-    
+        goal.pop('success_criteria')
+        filtered_candidates.append(goal)
+
     # Sort by progress (completed first) and impact level
     impact_order = {'high': 3, 'medium': 2, 'low': 1, None: 0}
-    filtered_candidates.sort(key=lambda x: (x['progress'], impact_order.get(x.get('impact_level'), 0)), reverse=True)
+    filtered_candidates.sort(
+        key=lambda x: (_goal_finished(x), x['progress'], impact_order.get(x['impact_level'], 0)),
+        reverse=True,
+    )
+
+    for task in _read_finished_tasks():
+        # An undated tick is kept, as undated evidence files are.
+        if task['completed_date'] and wanted != (None, None):
+            if not wanted[0].isoformat() <= task['completed_date'] <= wanted[1].isoformat():
+                continue
+        filtered_candidates.append(task)
     
     result = {
         'success': True,
@@ -811,6 +937,9 @@ async def handle_scan_work_for_evidence(arguments: dict) -> list[types.TextConte
         'candidates_found': len(filtered_candidates),
         'evidence_candidates': filtered_candidates
     }
+    work_server.cap_reply(
+        result, [('evidence_candidates', result, 'evidence_candidates')], arguments
+    )
     
     return [types.TextContent(
         type="text",
@@ -892,7 +1021,7 @@ async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]
     # Scan quarterly goals for skills_developed
     quarter_goals_file = BASE_DIR / '01-Quarter_Goals/Quarter_Goals.md'
     if quarter_goals_file.exists():
-        content = quarter_goals_file.read_text()
+        content = work_server.read_vault_text(quarter_goals_file)
         skills_match = re.findall(r'\*\*Skills developing:\*\*\s*(.+)', content)
         for match in skills_match:
             skills = [s.strip() for s in match.split(',')]
@@ -906,7 +1035,7 @@ async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]
     # Scan 03-Tasks/Tasks.md for # Career: tags
     tasks_file = BASE_DIR / '03-Tasks/Tasks.md'
     if tasks_file.exists():
-        content = tasks_file.read_text()
+        content = work_server.read_vault_text(tasks_file)
         career_tags = re.findall(r'#\s*Career:\s*([^\n]+)', content)
         for skill in career_tags:
             skill = skill.strip()
@@ -934,7 +1063,7 @@ async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]
                         if skill not in qmd_skill_evidence:
                             qmd_skill_evidence[skill] = []
                         qmd_skill_evidence[skill].append({
-                            'filepath': r.get('filepath', ''),
+                            'filepath': r.get('path', ''),
                             'snippet': r.get('snippet', '')[:150],
                             'score': score
                         })
@@ -1010,57 +1139,53 @@ async def handle_generate_evidence_from_work(arguments: dict) -> list[types.Text
     impact_details = arguments.get('impact_details', '[Add specific metrics and outcomes]')
     challenges = arguments.get('challenges', '[What was difficult and how you handled it]')
     
-    # 1. Read work item details from appropriate file
     work_data = {}
-    
+    # Only a finish date the work itself records; None is written as unknown.
+    evidence_date = None
+
     if work_type == 'quarterly_goal':
-        quarter_goals_file = BASE_DIR / '01-Quarter_Goals/Quarter_Goals.md'
-        if quarter_goals_file.exists():
-            content = quarter_goals_file.read_text()
-            lines = content.split('\n')
-            
-            for i, line in enumerate(lines):
-                if f'^{work_id}' in line:
-                    # Extract goal details
-                    goal_match = re.match(r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*', line)
-                    if goal_match:
-                        work_data['title'] = goal_match.group(2).strip()
-                        work_data['pillar'] = goal_match.group(3).strip()
-                        
-                        # Look for metadata in following lines
-                        j = i + 1
-                        while j < len(lines) and not lines[j].startswith('###'):
-                            if '**What success looks like:**' in lines[j]:
-                                k = j + 1
-                                success_criteria = ''
-                                while k < len(lines) and lines[k].strip() and not lines[k].startswith('**'):
-                                    success_criteria += lines[k].strip() + ' '
-                                    k += 1
-                                work_data['success_criteria'] = success_criteria.strip()
-                            elif '**Skills developing:**' in lines[j]:
-                                skills_match = re.search(r'\*\*Skills developing:\*\*\s*(.+)', lines[j])
-                                if skills_match:
-                                    work_data['skills'] = [s.strip() for s in skills_match.group(1).split(',')]
-                            elif '**Career goal:**' in lines[j]:
-                                career_match = re.search(r'\*\*Career goal:\*\*\s*(.+)', lines[j])
-                                if career_match:
-                                    work_data['career_goal'] = career_match.group(1).strip()
-                            j += 1
-                    break
-    
+        goal = next((g for g in _read_quarter_goals() if g['goal_id'] == work_id), None)
+        if goal:
+            evidence_date = goal['completed_date']
+            work_data = {
+                'title': goal['title'],
+                'pillar': goal['pillar'],
+                'success_criteria': goal['success_criteria'],
+                'career_goal': goal['career_goal_id'],
+            }
+            if goal['skills_developed']:
+                work_data['skills'] = goal['skills_developed']
+    elif work_type == 'task':
+        task = _find_finished_task(work_id)
+        if task:
+            work_data = {'title': task['title']}
+            if task['project'] or task['pillar']:
+                work_data['pillar'] = task['project'] or task['pillar']
+            evidence_date = task['completed_date']
+
+    title = title or work_data.get('title')
     if not title:
-        title = work_data.get('title', 'Achievement')
-    
-    # 2. Generate evidence file content
-    evidence_date = datetime.now().strftime('%Y-%m-%d')
-    filename = f"{evidence_date}-{title.replace(' ', '_')[:50]}.md"
+        missing = 'finished task' if work_type == 'task' else work_type.replace('_', ' ')
+        return [types.TextContent(type="text", text=json.dumps({
+            'success': False,
+            'error': (
+                f"No {missing} with id {work_id} could be read, so nothing was "
+                "written. Check the id, or pass a title."
+            ),
+        }, indent=2))]
+
+    safe_title = re.sub(r'[\\/:*?"<>|\n]', '-', title)
+    filename = f"{safe_title.replace(' ', '_')[:50]}.md"
+    # The evidence reader takes a leading date from the name and skips README,
+    # so an undated title must not start the name.
+    filename = f"{evidence_date or 'Undated'}-{filename}"
     filepath = EVIDENCE_DIR / 'Achievements' / filename
     
     skills_list = '\n'.join([f"- {skill}" for skill in work_data.get('skills', ['[Skill 1]', '[Skill 2]'])])
     
     evidence_content = f"""# {title}
 
-**Date:** {evidence_date}
+**Date:** {evidence_date or 'Unknown'}
 **Project:** {work_data.get('pillar', '[Project name]')}
 **Category:** Impact
 
@@ -1112,9 +1237,19 @@ async def handle_generate_evidence_from_work(arguments: dict) -> list[types.Text
 Generated from completed work: {work_id}
 """
     
-    # 3. Write file
-    filepath.parent.mkdir(parents=True, exist_ok=True)
-    filepath.write_text(evidence_content)
+    def refuse(error: str) -> list[types.TextContent]:
+        return [types.TextContent(type="text", text=json.dumps({
+            'success': False,
+            'error': error,
+            'file_path': str(filepath),
+        }, indent=2))]
+
+    # Creates exclusively, never through a link, and removes a half-written note.
+    created = create_page_if_absent(filepath, evidence_content, allowed_root=BASE_DIR)
+    if created.status == 'unsafe_path':
+        return refuse('The evidence folder or note is a link, so nothing was written.')
+    if not created.changed:
+        return refuse('A note with this name already exists, so it was left as it is.')
     
     result = {
         'success': True,
@@ -1135,6 +1270,15 @@ async def handle_promotion_readiness_score(arguments: dict) -> list[types.TextCo
     """Calculate promotion readiness score"""
     target_level = arguments.get('target_level')
     time_in_role_months = arguments.get('time_in_role_months', 12)
+
+    # Without a ladder there is nothing to be ready for.
+    if not LADDER_FILE.exists():
+        return _feature_response(
+            CAREER_LADDER_FEATURE,
+            "off",
+            CAREER_TRACKING_OFF_MESSAGE,
+            note="Run /career-setup to create your career ladder",
+        )
     
     score_breakdown = {}
     
@@ -1153,15 +1297,10 @@ async def handle_promotion_readiness_score(arguments: dict) -> list[types.TextCo
     
     # 2. Work Delivery (0-30 points)
     # Count completed high-impact quarterly goals
-    high_impact_goals_completed = 0
-    quarter_goals_file = BASE_DIR / '01-Quarter_Goals/Quarter_Goals.md'
-    if quarter_goals_file.exists():
-        content = quarter_goals_file.read_text()
-        # Count goals with impact_level: high and progress >= 80%
-        high_impact_matches = re.findall(r'\*\*Impact level:\*\*\s*high.*?\*\*Progress:\*\*\s*(\d+)%', content, re.DOTALL)
-        for progress in high_impact_matches:
-            if int(progress) >= 80:
-                high_impact_goals_completed += 1
+    high_impact_goals_completed = sum(
+        1 for goal in _read_quarter_goals()
+        if goal['impact_level'] == 'high' and _goal_finished(goal)
+    )
     
     # Scoring: 0 goals=0pts, 1-2=10pts, 3-4=20pts, 5+=30pts
     if high_impact_goals_completed >= 5:
