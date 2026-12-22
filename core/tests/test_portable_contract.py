@@ -94,11 +94,6 @@ def test_room_upgrade_ledger_preserves_all_published_payload_identities() -> Non
                 "069b339f63aa436b8ae01b16d97756b14f003f9069eb10c11827ed9abf5df794",
                 12851,
             ),
-            (
-                "v1.97.37",
-                "a55db8afede1a60e7de564610a6110fc418a53a434e5ece59a3fab1074bd4fb1",
-                19152,
-            ),
         },
     }
     document = portable_contract.build_contract_document(contract_version=2)

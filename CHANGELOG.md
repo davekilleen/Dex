@@ -281,17 +281,17 @@ A meeting named something short, like a first name, was listing unrelated tasks 
 * **A meeting named Alex does not inherit every task that says Alex.** The Related tasks table only lists work that links to that note, not every task that happens to use the same word.
 * **Real links still show up.** A link to the note, a file path, or a Source line pointing at it still puts the task on the list.
 
-### Reviews, week plans and meeting notes search your notes for the right words
+### Daily and week reviews, week plans and meeting notes search for the right words
 
-With semantic search on, five of Dex's skills asked the search program (qmd)
+With semantic search on, four of Dex's skills asked the search program (qmd)
 for "3 results" in a way it does not understand. The 3 was added to your search
 words instead, so good matches could be missed.
 
 **What this fixes for you:**
 
 * **Dex searches for your words only.** Processing meetings, planning the week,
-  and the daily, week and quarter reviews now pass the number as a limit, so you
-  also get the number of matches each step asks for.
+  and the daily and week reviews now pass the number as a limit, so you also get
+  the number of matches each step asks for.
 
 ---
 ## [1.97.37] — Calendar and Reminders can ask on your Mac even when you are in VS Code (2026-11-23)
