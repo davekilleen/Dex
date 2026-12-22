@@ -30,11 +30,15 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+QMD_AVAILABILITY_TIMEOUT_SECONDS = 5
+QMD_SEARCH_TIMEOUT_SECONDS = 30
 
 # ---------------------------------------------------------------------------
 # QMD Binary Discovery (shared with qmd_indexer.py)
@@ -71,6 +75,44 @@ def _find_qmd() -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
+# Running QMD
+# ---------------------------------------------------------------------------
+
+
+def run_qmd(command: list[str], *, timeout: float, **kwargs) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for qmd that leaves nothing running when it gives up.
+
+    ``qmd`` is a launcher that starts another process to do the work, so killing
+    only the process we started leaves the real search running. On macOS and
+    Linux it gets its own process group, and the whole group is killed. Windows
+    keeps plain ``subprocess.run``.
+    """
+    if os.name != "posix":
+        return subprocess.run(command, capture_output=True, timeout=timeout, **kwargs)
+
+    with subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        **kwargs,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            # Also on Ctrl-C: the new group no longer receives the terminal's signal.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                # macOS can refuse killpg while the group is being reaped.
+                process.kill()
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+# ---------------------------------------------------------------------------
 # Availability Check
 # ---------------------------------------------------------------------------
 
@@ -92,12 +134,7 @@ def is_qmd_available() -> bool:
         return False
 
     try:
-        result = subprocess.run(
-            [qmd, "status"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+        result = run_qmd([qmd, "status"], text=True, timeout=QMD_AVAILABILITY_TIMEOUT_SECONDS)
         _qmd_available = result.returncode == 0
     except (subprocess.TimeoutExpired, Exception):
         _qmd_available = False
@@ -140,12 +177,7 @@ def _qmd_search(
         # json": releases before 2.5.3 only know the short form, and 2.9 keeps it.
         cmd = [qmd, search_type, query, "-n", str(limit), "--json"]
 
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        result = run_qmd(cmd, text=True, timeout=QMD_SEARCH_TIMEOUT_SECONDS)
 
         if result.returncode != 0:
             logger.debug(f"qmd {search_type} failed: {result.stderr.strip()}")
