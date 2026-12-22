@@ -230,7 +230,7 @@ def reap_orphans(*, living_session_ids: Iterable[str] | None = None) -> ReapResu
             continue
         if record.pgid in leased_pgids:
             continue
-        if record.ppid not in ORPHAN_PARENTS:
+        if not _adopts_orphans(record.ppid):
             continue
         if _reap_record(record):
             reaped.append(record.pid)
@@ -410,6 +410,21 @@ def _list_procfs(proc: Path) -> list[ProcessRecord] | None:
     return records
 
 
+def _adopts_orphans(pid: int) -> bool:
+    """True when a process with this parent has lost the one that started it."""
+
+    if pid in ORPHAN_PARENTS:
+        return True
+    # A Linux login session runs its own systemd, which registers as a child
+    # subreaper, so orphans land there and never reach PID 1.
+    try:
+        raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return False
+    arguments = raw.split(b"\x00")
+    return os.path.basename(arguments[0]) == b"systemd" and b"--user" in arguments[1:]
+
+
 def _read_procfs_record(pid_dir: Path) -> ProcessRecord | None:
     try:
         pid = int(pid_dir.name)
@@ -505,7 +520,17 @@ def _pid_is_alive(pid: int) -> bool:
         return not _pid_is_zombie(pid)
     except OSError:
         return False
-    return not _pid_is_zombie(pid)
+    if _pid_is_zombie(pid):
+        return False
+    # A zombie can be collected after the first signal check, which leaves the
+    # state lookup nothing to read. Only asking again tells gone from running.
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def _process_group_id(pid: int) -> int:

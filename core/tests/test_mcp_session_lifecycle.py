@@ -216,6 +216,24 @@ def test_pair_exit_event_requires_both_processes_to_exit(isolated_lifecycle: Pat
         process.wait(timeout=5)
 
 
+def test_process_collected_during_the_check_is_not_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The orphan sweep's result must not flip back to alive once a process is gone."""
+    process = subprocess.Popen([sys.executable, "-c", ""])
+    process.wait(timeout=5)
+    real_kill = os.kill
+    checks: list[int] = []
+
+    def zombie_then_collected(pid: int, signum: int) -> None:
+        # A zombie still accepts signal 0; by the next look it has been collected.
+        checks.append(pid)
+        if len(checks) > 1:
+            real_kill(pid, signum)
+
+    monkeypatch.setattr(lifecycle.os, "kill", zombie_then_collected)
+
+    assert not lifecycle._pid_is_alive(process.pid)
+
+
 def test_session_end_reaps_only_that_session_pair(isolated_lifecycle: Path) -> None:
     first, _first_marker, first_parent, first_child = _start_wrapper(isolated_lifecycle, "session-a")
     second, _second_marker, second_parent, second_child = _start_wrapper(isolated_lifecycle, "session-b")

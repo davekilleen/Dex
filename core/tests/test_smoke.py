@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -2221,9 +2222,15 @@ def test_read_only_tasks_directory_makes_task_lifecycle_broken(tmp_path: Path) -
 def test_hooks_are_syntax_checked_without_executing_commands(tmp_path: Path) -> None:
     vault = _write_valid_vault(tmp_path)
     sentinel = tmp_path / "hook-command-ran"
-    command = f"python -c \"from pathlib import Path; Path({str(sentinel)!r}).touch()\""
+    # The first command would really run here, so an untouched sentinel proves it
+    # was not executed. The second is installed nowhere, so its verdict does not
+    # depend on which programs this computer has.
+    runnable = shlex.join(
+        [sys.executable, "-c", f"from pathlib import Path; Path({str(sentinel)!r}).touch()"]
+    )
+    hooks = [{"command": runnable}, {"command": "dex-test-program-that-is-not-installed"}]
     (vault / ".claude" / "settings.json").write_text(
-        json.dumps({"hooks": {"SessionStart": [{"hooks": [{"command": command}]}]}}),
+        json.dumps({"hooks": {"SessionStart": [{"hooks": hooks}]}}),
         encoding="utf-8",
     )
 

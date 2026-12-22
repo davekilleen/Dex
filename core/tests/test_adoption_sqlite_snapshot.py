@@ -384,8 +384,13 @@ def test_concurrent_owner_write_is_reported_instead_of_rejected(tmp_path: Path) 
 
 
 def test_locked_rollback_journal_source_refuses_within_backup_deadline(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The deadline bounds the backup. The sync-folder check before it lists every
+    # parent folder, which takes seconds when the system temp folder is crowded.
+    monkeypatch.setattr(
+        "core.lifecycle.sqlite_snapshot.detect_sync_folder", lambda _path: None
+    )
     source = tmp_path / "locked.sqlite3"
     _create_database(source)
     owner = sqlite3.connect(source)
