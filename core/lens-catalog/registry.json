@@ -122,8 +122,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/week-plan/SKILL.md",
-        "sha256": "89018c83c114c1a16dd4da8021216b41c93d20c8ea2a351a69ab1a0e2c90f9eb",
-        "byte_size": 16791
+        "sha256": "77d412186289bc40b6d8de937a5c5d88cf64208a70eeb8d12d6502e1a0caed04",
+        "byte_size": 16776
       },
       "value": "Turns goals, capacity and open work into a weekly focus plan, so repeated work starts from priorities rather than a blank chat.",
       "jobs_served": [
@@ -193,8 +193,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/process-meetings/SKILL.md",
-        "sha256": "b7fb3d0bbe042b77dacd5c1ca8b1ed16d53265b850fc651931ace74c8fe14c81",
-        "byte_size": 24602
+        "sha256": "06ce7bc63776a8d156f8339af7463edca4b850e815beac8a2de498b0b1b00871",
+        "byte_size": 24582
       },
       "value": "Turns meeting material into people context and follow-up tasks, reducing the chance that decisions or promises disappear after the call.",
       "jobs_served": [
@@ -483,8 +483,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/daily-review/SKILL.md",
-        "sha256": "bae17f9f1bcdfbf78b67580b6c6b30c3072b4991722f444ab713b9b69264e501",
-        "byte_size": 20987
+        "sha256": "fa76e9be1a340c0d42a24dc88dad4adf08889281494e34887e43b489f6fd3530",
+        "byte_size": 20972
       },
       "value": "Closes the day the morning plan opened: what actually got done against what was intended, what a meeting left behind, and what tomorrow starts with \u2014 so the loop finishes instead of drifting.",
       "jobs_served": [
@@ -564,8 +564,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/week-review/SKILL.md",
-        "sha256": "692ed7813271a55ce1c9af105e14d381d1603761be17e682c182a476b33f064d",
-        "byte_size": 21293
+        "sha256": "3788cc4d1531e5dc08641c54014be15078aa6f1d19af00927a886b2fd5e6afe8",
+        "byte_size": 21278
       },
       "value": "Reviews the week in concrete finished work and the patterns behind it, and deliberately refuses to invent a completion percentage that would make a bad week look measured.",
       "jobs_served": [
