@@ -135,7 +135,10 @@ def _qmd_search(
         return []
 
     try:
-        cmd = [qmd, search_type, query, "--limit", str(limit)]
+        # qmd takes unknown flags as search words instead of rejecting them, so a
+        # wrong flag silently empties the results. "--json" rather than "--format
+        # json": releases before 2.5.3 only know the short form, and 2.9 keeps it.
+        cmd = [qmd, search_type, query, "-n", str(limit), "--json"]
 
         result = subprocess.run(
             cmd,
@@ -158,62 +161,24 @@ def _qmd_search(
         return []
 
 
+# Line-range header qmd puts above each snippet: "@@ -4,4 @@ (3 before, 1 after)"
+_QMD_SNIPPET_HEADER = re.compile(r"\A@@ [^\n]*(?:\n|\Z)")
+
+
 def _parse_qmd_output(output: str) -> list[dict]:
-    """
-    Parse QMD CLI output into normalized result dicts.
-    Handles both JSON output and text output formats.
-    """
+    """Turn the array printed by ``qmd ... --json`` into normalized result dicts."""
     if not output.strip():
         return []
 
-    results = []
-
-    # Try JSON parse first
-    try:
-        data = json.loads(output)
-        if isinstance(data, list):
-            for item in data:
-                results.append({
-                    "path": item.get("path", item.get("file", item.get("source", ""))),
-                    "score": float(item.get("score", item.get("relevance", 0.5))),
-                    "snippet": item.get("snippet", item.get("content", item.get("text", "")))[:500],
-                    "source": "qmd",
-                })
-            return results
-        elif isinstance(data, dict) and "results" in data:
-            return _parse_qmd_output(json.dumps(data["results"]))
-    except (json.JSONDecodeError, ValueError):
-        pass
-
-    # Parse text output — QMD typically outputs blocks per result
-    current_result: dict = {}
-    for line in output.strip().split("\n"):
-        line = line.strip()
-        if not line:
-            if current_result.get("path"):
-                results.append(current_result)
-                current_result = {}
-            continue
-
-        # Match patterns like "path/to/file.md" or "path/to/file.md (score: 0.85)"
-        score_match = re.search(r"\((?:score|relevance)[:\s]*([\d.]+)\)", line)
-        path_match = re.search(r"((?:[\w./-]+)?[\w-]+\.md)", line)
-
-        if path_match and not current_result.get("path"):
-            current_result = {
-                "path": path_match.group(1),
-                "score": float(score_match.group(1)) if score_match else 0.5,
-                "snippet": "",
-                "source": "qmd",
-            }
-        elif current_result.get("path"):
-            snippet = current_result.get("snippet", "")
-            current_result["snippet"] = (snippet + " " + line).strip()[:500]
-
-    if current_result.get("path"):
-        results.append(current_result)
-
-    return results
+    return [
+        {
+            "path": item["file"],
+            "score": float(item["score"]),
+            "snippet": _QMD_SNIPPET_HEADER.sub("", item.get("snippet", "")).strip()[:500],
+            "source": "qmd",
+        }
+        for item in json.loads(output)
+    ]
 
 
 # ---------------------------------------------------------------------------

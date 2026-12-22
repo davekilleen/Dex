@@ -9,6 +9,23 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Meaning-based search gives Dex the right notes, scores and text
+
+If you had turned on semantic search, Dex asked the search program (qmd) for
+its results in a way qmd does not understand. The number of results Dex wanted
+was treated as one of your search words, so good matches could be missed. Every
+match that did come back was given the same made-up score, without the lines
+that matched.
+
+**What this fixes for you:**
+
+* **Dex searches for your words only.** The result limit now reaches qmd as a
+  limit.
+* **Scores are the ones qmd reports.** Weak matches can now be told from strong
+  ones, so some that used to slip through are left out.
+* **Matches carry the lines that matched**, and notes in folders with spaces in
+  their names keep their whole path.
+
 ### Big notes folders stop stalling on companies and project tasks, and four huge replies are paged
 
 Listing companies re-read every People page once per company, and refreshing
