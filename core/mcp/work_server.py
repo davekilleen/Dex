@@ -4228,34 +4228,13 @@ def get_all_tasks() -> List[Dict[str, Any]]:
 def find_similar_tasks(item: str, existing_tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Find tasks similar to the given item.
     
-    Uses QMD semantic search when available for meaning-based dedup
-    (e.g., "Review Q1 metrics" matches "Check quarterly pipeline numbers").
-    Falls back to keyword overlap when QMD is not installed.
+    Compares wording only. qmd is left out on purpose: it scores a block of the
+    task list, not one task, and quotes the lines that share words with the new
+    item. Measured on made-up tasks, it caught no reworded duplicate, flagged
+    more different tasks, and added seconds to every save.
     """
     similar = []
     
-    # --- QMD semantic dedup (if available) ---
-    qmd_matches = set()
-    if HAS_QMD and is_qmd_available():
-        try:
-            results = vault_search(
-                query=item,
-                limit=5,
-                min_score=0.3,
-                fallback_glob="03-Tasks/**/*.md",
-                fallback_grep=item.split()[0] if item.split() else None
-            )
-            for r in results:
-                snippet = r.get('snippet', '')
-                filepath = r.get('filepath', '')
-                score = r.get('score', 0)
-                # Only care about task file matches
-                if 'Tasks' in filepath and score >= 0.4:
-                    qmd_matches.add(snippet[:80].strip())
-        except Exception:
-            pass  # Fall through to keyword matching
-    
-    # --- Standard keyword + sequence matching ---
     item_keywords = extract_keywords(item)
     
     for task in existing_tasks:
@@ -4271,23 +4250,14 @@ def find_similar_tasks(item: str, existing_tasks: List[Dict[str, Any]]) -> List[
         else:
             keyword_overlap = 0
         
-        # Boost score if QMD also flagged this task as semantically similar
-        qmd_boost = 0.0
-        if qmd_matches:
-            for qmd_snippet in qmd_matches:
-                if title.lower() in qmd_snippet.lower() or qmd_snippet.lower() in title.lower():
-                    qmd_boost = 0.15
-                    break
-        
-        similarity_score = (title_similarity * 0.6) + (keyword_overlap * 0.25) + qmd_boost
+        similarity_score = (title_similarity * 0.6) + (keyword_overlap * 0.25)
         
         if similarity_score >= DEDUP_CONFIG['similarity_threshold']:
             similar.append({
                 'title': title,
                 'section': task.get('section', ''),
                 'source': task.get('source', ''),
-                'similarity_score': round(similarity_score, 2),
-                'semantic_match': qmd_boost > 0
+                'similarity_score': round(similarity_score, 2)
             })
     
     similar.sort(key=lambda x: x['similarity_score'], reverse=True)
