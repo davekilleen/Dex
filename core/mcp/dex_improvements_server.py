@@ -46,13 +46,6 @@ from core.utils.learning_title import (
 )
 from core.utils.learning_title_backfill import backfill_vault
 
-# QMD semantic search (optional - gracefully degrade if not available)
-try:
-    from utils.qmd_query import is_qmd_available, vault_search
-    HAS_QMD = True
-except ImportError:
-    HAS_QMD = False
-
 # Analytics receipts must remain observable in both direct-launch and package
 # import modes. If the helper cannot load, callers receive only the fixed safe
 # receipt failure below.
@@ -155,9 +148,11 @@ def calculate_similarity(text1: str, text2: str) -> float:
 def find_similar_ideas(title: str, description: str) -> List[Dict[str, Any]]:
     """Find ideas similar to the given title/description.
     
-    Uses QMD semantic search when available for meaning-based dedup
-    (e.g., "Auto-suggest meeting prep" matches "Meeting intelligence assistant").
-    Falls back to SequenceMatcher when QMD is not installed.
+    Compares wording only. qmd is left out on purpose: it scores a block of the
+    backlog, not one idea, and quotes the lines that share words with the new
+    idea. Measured on made-up ideas, it caught no reworded duplicate and blocked
+    different ideas that share words, and a search can hold up a capture for 30
+    seconds.
     """
     if not BACKLOG_FILE.exists():
         return []
@@ -165,47 +160,17 @@ def find_similar_ideas(title: str, description: str) -> List[Dict[str, Any]]:
     similar = []
     ideas = parse_backlog_file()
     
-    # --- QMD semantic dedup (if available) ---
-    qmd_title_matches = set()
-    if HAS_QMD and is_qmd_available():
-        try:
-            results = vault_search(
-                query=f"{title} {description[:100]}",
-                limit=5,
-                min_score=0.3,
-                fallback_glob="System/Dex_Backlog.md"
-            )
-            for r in results:
-                snippet = r.get('snippet', '').lower()
-                score = r.get('score', 0)
-                if score >= 0.35:
-                    qmd_title_matches.add(snippet[:100])
-        except Exception:
-            pass
-    
     for idea in ideas:
         title_similarity = calculate_similarity(title, idea['title'])
         desc_similarity = calculate_similarity(description, idea.get('description', ''))
         
-        # Check if QMD flagged this idea as semantically similar
-        qmd_boost = 0.0
-        if qmd_title_matches:
-            idea_title_lower = idea['title'].lower()
-            for qmd_snippet in qmd_title_matches:
-                if idea_title_lower in qmd_snippet or any(
-                    word in qmd_snippet for word in idea_title_lower.split() if len(word) > 4
-                ):
-                    qmd_boost = 0.15
-                    break
-        
-        similarity_score = (title_similarity * 0.6) + (desc_similarity * 0.25) + qmd_boost
+        similarity_score = (title_similarity * 0.6) + (desc_similarity * 0.25)
         
         if similarity_score >= 0.5:
             similar.append({
                 'id': idea['id'],
                 'title': idea['title'],
-                'similarity': round(similarity_score, 2),
-                'semantic_match': qmd_boost > 0
+                'similarity': round(similarity_score, 2)
             })
     
     similar.sort(key=lambda x: x['similarity'], reverse=True)
