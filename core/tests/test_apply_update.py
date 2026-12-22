@@ -1905,6 +1905,85 @@ def test_update_plan_skips_release_entries_that_already_match_bytes_and_mode(
     assert "README.md" not in plan.replaced
 
 
+def _reinstall_retired_file_under_umask_002(fixture: dict[str, object]) -> Path:
+    """Have git write the retired file as it does on Ubuntu, whose umask is 002."""
+    vault = fixture["vault"]
+    retired = vault / "core/obsolete.py"
+    retired.unlink()
+    subprocess.run(
+        [
+            "git",
+            f"--git-dir={fixture['brain']}",
+            f"--work-tree={vault}",
+            "checkout",
+            "refs/dex/installed",
+            "--",
+            "core/obsolete.py",
+        ],
+        check=True,
+        capture_output=True,
+        umask=0o002,
+    )
+    assert retired.stat().st_mode & 0o777 == 0o775
+    return retired
+
+
+# Source: maintenance request, "an update on Linux removes shipped files Dex has
+# retired even when they were installed group-writable".
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not store the group-write bit")
+def test_delivered_release_removes_retired_file_installed_group_writable(
+    split_release_fixture: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    vault = split_release_fixture["vault"]
+    retired = _reinstall_retired_file_under_umask_002(split_release_fixture)
+    _equip_with_lifecycle_state(vault, "1.63.0")
+    _delivered, previewed = _deliver_and_preview_equipped_release(
+        split_release_fixture, tmp_path
+    )
+
+    service.execute_approved_delivered_release(
+        vault, previewed["preview"], previewed["approval_token"]
+    )
+
+    assert not retired.exists()
+
+    entry = service.read_lifecycle_state(vault)["ledger_state"]["adopted"][
+        DELIVERED_RELEASE_ITEM_ID
+    ]
+    receipt = load_adoption_receipt(vault, str(entry["tx_id"]))
+    service.rewind_adoption_by_receipt(
+        vault, receipt, rewind_acknowledgement_token(receipt)
+    )
+    assert retired.read_bytes() == b"OLD = True\n"
+    assert retired.stat().st_mode & 0o777 == 0o775
+
+
+# Source: the same request, "and still keeps any file the person changed".
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not store these permission bits")
+@pytest.mark.parametrize(
+    ("content", "mode"),
+    [
+        pytest.param(b"OLD = True\nMINE = 1\n", 0o775, id="edited-content"),
+        pytest.param(b"OLD = True\n", 0o664, id="executable-bit-removed"),
+        pytest.param(b"OLD = True\n", 0o700, id="made-private"),
+        pytest.param(b"OLD = True\n", 0o555, id="made-read-only"),
+    ],
+)
+def test_update_plan_keeps_retired_file_the_person_changed(
+    split_release_fixture: dict[str, object],
+    content: bytes,
+    mode: int,
+) -> None:
+    vault = split_release_fixture["vault"]
+    _write(vault, "core/obsolete.py", content, mode)
+
+    plan = apply_update.build_update_plan(vault, _verified(split_release_fixture))
+
+    assert "core/obsolete.py" in plan.kept
+    assert "core/obsolete.py" not in {entry.relative for entry in plan.entries}
+
+
 def test_update_plan_keeps_customised_and_missing_brain_files(
     split_release_fixture: dict[str, object],
 ) -> None:

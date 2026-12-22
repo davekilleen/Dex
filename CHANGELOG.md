@@ -62,6 +62,18 @@ up and use memory.
 **What this fixes for you:** starting a session on Linux now clears them, as it
 already did on a Mac.
 
+### Updates on Linux now clear out files Dex has retired
+
+When Dex stops shipping one of its own files, an update should remove your copy
+if you never changed it. On Linux setups where new files are writable by your
+group, as on a standard Ubuntu account, Dex mistook that for a change you had
+made. Old files stayed behind after the first update.
+
+**What this fixes for you:** those files are now removed. A file whose contents
+or other permissions you changed is still kept, and undoing the update brings
+the removed files back. Files an earlier update already left behind stay where
+they are.
+
 ### Saving a task no longer waits for a search that never helped
 
 If you had turned on semantic search, Dex ran a meaning-based search each time
