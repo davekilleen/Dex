@@ -1582,8 +1582,8 @@ def propagate_task_status_to_refs(task_title: str, completed: bool) -> List[str]
 # COMPANY AGGREGATION FUNCTIONS
 # ============================================================================
 
-def parse_person_page(filepath: Path) -> Dict[str, Any]:
-    """Parse a person page and extract key fields"""
+def _parse_person_page_with_links(filepath: Path) -> Dict[str, Any]:
+    """Parse a person page's key fields plus its ``works_at`` links."""
     if not filepath.exists():
         return {}
 
@@ -1610,15 +1610,25 @@ def parse_person_page(filepath: Path) -> Dict[str, Any]:
         'next_action_date': read_ambiguous_action_date(page_text),
     }
 
+def parse_person_page(filepath: Path) -> Dict[str, Any]:
+    """Parse a person page and extract key fields.
+
+    Tools return this to the user as is, so company links stay out of it.
+    """
+    person = _parse_person_page_with_links(filepath)
+    person.pop('works_at', None)
+    return person
+
+
 def read_all_people_pages() -> List[Dict[str, Any]]:
-    """Parse every External and Internal People page once."""
+    """Parse every External and Internal People page once, links included."""
     pages = []
     for subdir in ['External', 'Internal']:
         people_subdir = get_people_dir() / subdir
         if not people_subdir.exists():
             continue
         for person_file in people_subdir.glob('*.md'):
-            pages.append(parse_person_page(person_file))
+            pages.append(_parse_person_page_with_links(person_file))
     return pages
 
 
