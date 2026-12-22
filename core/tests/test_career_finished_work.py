@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from core.mcp import career_server
+from core.utils import qmd_query
 
 DESKTOP_GOALS = """# Quarter Goals
 
@@ -187,3 +188,20 @@ def test_a_note_the_person_already_has_is_left_as_it_is(vault):
 
     assert again["success"] is False
     assert note.read_text(encoding="utf-8") == "# My own words\n"
+
+
+def test_skills_gap_names_the_note_a_semantic_search_matched(vault, monkeypatch):
+    """A search result says where it was found under "path"; qmd gives a qmd:// address."""
+    (vault / "05-Areas/Career/Career_Ladder.md").write_text(LADDER, encoding="utf-8")
+    note = "qmd://vault/05-Areas/Career/Evidence/Achievements/2026-12-18 - Roadmap.md"
+    # What `qmd query --json` returns, read by Dex's own parser.
+    found = qmd_query._parse_qmd_output(json.dumps(
+        [{"score": 0.81, "file": note, "snippet": "Set the two-quarter product direction."}]
+    ))
+    monkeypatch.setattr(career_server, "HAS_QMD", True)
+    monkeypatch.setattr(career_server, "is_qmd_available", lambda: True, raising=False)
+    monkeypatch.setattr(career_server, "vault_search", lambda **kwargs: found, raising=False)
+
+    payload = _call("skills_gap_analysis")
+
+    assert [hit["filepath"] for hit in payload["semantic_evidence"]["Product Strategy"]] == [note]

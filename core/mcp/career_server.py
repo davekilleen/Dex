@@ -1031,7 +1031,7 @@ async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]
                         if skill not in qmd_skill_evidence:
                             qmd_skill_evidence[skill] = []
                         qmd_skill_evidence[skill].append({
-                            'filepath': r.get('filepath', ''),
+                            'filepath': r.get('path', ''),
                             'snippet': r.get('snippet', '')[:150],
                             'score': score
                         })
