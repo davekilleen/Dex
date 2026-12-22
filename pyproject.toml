@@ -25,6 +25,11 @@ relative_files = true
 [tool.pytest.ini_options]
 testpaths = ["core/tests"]
 python_files = ["test_*.py"]
+# A full run writes several GiB under the system temp folder, often held in memory.
+# "failed" removes each passing test's tmp_path as it finishes, so a killed run
+# leaves little behind; the count keeps only the newest run that left anything.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 markers = [
     "fuzz: slower property-based and large-fixture cases run by nightly quality",
     "serial_sensitive: process-sensitive tests that run without parallel workers in CI",
