@@ -551,9 +551,9 @@ def test_neighbors_derives_inverse_without_storing_a_second_edge(
         connection.execute(
             """
             INSERT INTO edges(src_id, edge_type, dst_id, dst_ref, source_path)
-            VALUES (?, 'works_at', ?, NULL, ?)
+            VALUES (?, 'works_at', ?, ?, ?)
             """,
-            (alice_id, bob_id, alice_id),
+            (alice_id, bob_id, bob_id, alice_id),
         )
 
     assert entity_index.neighbors(
