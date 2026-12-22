@@ -50,20 +50,20 @@ def parse_date_range(date_range: str) -> Tuple[Optional[date], Optional[date]]:
         date_range = get_quarter_label(today)
     
     # Handle "last-N-days"
-    if match := re.match(r'last-(\d+)-days?', date_range):
+    if match := re.fullmatch(r'last-(\d+)-days?', date_range):
         days = int(match.group(1))
         from datetime import timedelta
         return (today - timedelta(days=days), today)
     
     # Handle "last-N-months"
-    if match := re.match(r'last-(\d+)-months?', date_range):
+    if match := re.fullmatch(r'last-(\d+)-months?', date_range):
         months = int(match.group(1))
         from datetime import timedelta
         # Approximate: 30 days per month
         return (today - timedelta(days=months*30), today)
     
     # Handle "YYYY-QN"
-    if match := re.match(r'(\d{4})-Q([1-4])', date_range):
+    if match := re.fullmatch(r'(\d{4})-Q([1-4])', date_range):
         year = int(match.group(1))
         quarter = int(match.group(2))
         start_month = (quarter - 1) * 3 + 1

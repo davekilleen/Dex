@@ -8,7 +8,9 @@ gets a ticked box and a completion stamp.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
 from datetime import date
 from pathlib import Path
 
@@ -209,17 +211,17 @@ def test_skills_gap_names_the_note_a_semantic_search_matched(vault, monkeypatch)
 
 
 def test_a_status_line_outside_the_goal_does_not_finish_it(vault):
-    """Review finding: only a goal's own lines may award delivery points."""
+    """Only a goal's own lines say whether it is done."""
     (vault / "01-Quarter_Goals/Quarter_Goals.md").write_text(
         "### 1. Visit · Donegal — **Customers** ^Q4-2026-goal-1\n"
-        "- **Skills developing:** Travel\n\n---\n**Status:** Done\n\n"
+        "- **Skills developing:** Travel\n- **Impact level:** high\n\n---\n**Status:** Done\n\n"
         "### 2. Hire a lead — **Team** ^Q4-2026-goal-2\n"
-        "- **Skills developing:** Hiring\n\n#### Notes\n**Status:** Done\n",
+        "- **Skills developing:** Hiring\n- **Impact level:** high\n\n#### Notes\n**Status:** Done\n",
         encoding="utf-8",
     )
 
     goals = [
-        c for c in _call("scan_work_for_evidence", {"impact_level": "all"})["evidence_candidates"]
+        c for c in _call("scan_work_for_evidence")["evidence_candidates"]
         if c["type"] == "quarterly_goal"
     ]
 
@@ -230,7 +232,7 @@ def test_a_status_line_outside_the_goal_does_not_finish_it(vault):
 
 
 def test_vault_files_are_read_as_utf8_on_a_windows_codec(vault, monkeypatch):
-    """Review finding: a locale decoder must not lose completion marks or headings."""
+    """A locale decoder must not lose completion marks or headings."""
     read_text = Path.read_text
     # Stands in for Windows, where a read without an encoding uses cp1252.
     monkeypatch.setattr(
@@ -251,7 +253,7 @@ def test_vault_files_are_read_as_utf8_on_a_windows_codec(vault, monkeypatch):
 
 
 def test_this_quarter_leaves_out_older_work_and_an_unknown_filter_is_refused(vault):
-    """Review finding: the advertised filter must not return the whole history."""
+    """A date filter never widens to the whole history."""
     (vault / "03-Tasks/Tasks.md").write_text(
         f"- [x] **New work** ✅ {date.today().isoformat()} 09:00 ^task-20261201-001\n"
         "- [x] **Old work** ✅ 2001-02-03 09:00 ^task-20010203-001\n",
@@ -268,7 +270,7 @@ def test_this_quarter_leaves_out_older_work_and_an_unknown_filter_is_refused(vau
 
 
 def test_a_note_for_undated_work_says_the_date_is_unknown(vault):
-    """Review finding: a finish date is never made up."""
+    """A finish date is never made up."""
     (vault / "07-Archives/Tasks/Completed_2026-09-01.md").write_text(
         "- [x] **Mentor a new hire** ^task-20260801-002\n", encoding="utf-8"
     )
@@ -278,12 +280,12 @@ def test_a_note_for_undated_work_says_the_date_is_unknown(vault):
     )
 
     note = Path(payload["file_path"])
-    assert note.name == "Mentor_a_new_hire.md"
+    assert note.name == "Undated-Mentor_a_new_hire.md"
     assert "**Date:** Unknown\n" in note.read_text(encoding="utf-8")
 
 
 def test_a_done_goal_note_carries_the_day_it_was_marked_done(vault):
-    """Review finding: a finish date comes from the work, not from today."""
+    """A finish date comes from the work, not from today."""
     payload = _call(
         "generate_evidence_from_work",
         {"work_id": "Q4-2026-goal-1", "work_type": "quarterly_goal"},
@@ -293,7 +295,7 @@ def test_a_done_goal_note_carries_the_day_it_was_marked_done(vault):
 
 
 def test_an_unreadable_old_archive_does_not_block_a_live_task(vault):
-    """Review finding: one task is looked up only as far as its own row."""
+    """Later archives are not read once the task's own row is found."""
     (vault / "07-Archives/Tasks/Completed_2026-01-01.md").write_bytes(b"\xff\xfe not text")
 
     payload = _call(
@@ -304,7 +306,7 @@ def test_an_unreadable_old_archive_does_not_block_a_live_task(vault):
 
 
 def test_a_note_is_never_written_through_a_link(vault, tmp_path_factory):
-    """Review finding: the note is created once, inside the Dex folder."""
+    """A link must not carry the note elsewhere."""
     achievements = vault / "05-Areas/Career/Evidence/Achievements"
     arguments = {"work_id": "task-20261201-005", "work_type": "task"}
     achievements.mkdir()
@@ -322,3 +324,57 @@ def test_a_note_is_never_written_through_a_link(vault, tmp_path_factory):
 
     assert linked_note["success"] is False and not target.exists()
     assert linked_folder["success"] is False and list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("title", ["2026-03-01 rollout", "README"])
+def test_an_undated_note_reads_back_whole_and_undated(vault, title):
+    """The evidence reader takes dates and skips files by their names."""
+    (vault / "07-Archives/Tasks/Completed_2026-09-01.md").write_text(
+        f"- [x] **{title}** ^task-20260801-002\n", encoding="utf-8"
+    )
+    _call("generate_evidence_from_work", {"work_id": "task-20260801-002", "work_type": "task"})
+
+    found = _call("scan_evidence")["evidence_files"]
+
+    assert [(e["title"], e["date"]) for e in found] == [(title, None)]
+
+
+def test_a_note_that_fails_to_save_leaves_nothing_behind(vault, monkeypatch):
+    """A part-written note would count as evidence and block the retry."""
+    arguments = {"work_id": "task-20261201-005", "work_type": "task"}
+
+    class FullDisk:
+        def __init__(self, descriptor, *args, **kwargs):
+            self.descriptor = descriptor
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            os.close(self.descriptor)
+
+        def write(self, data):
+            os.write(self.descriptor, data[:10])
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(os, "fdopen", FullDisk)
+        failed = _call("generate_evidence_from_work", arguments)
+
+    assert "error" in failed and _notes(vault) == []
+    assert _call("generate_evidence_from_work", arguments)["success"] is True
+
+
+@pytest.mark.parametrize("value", ["recently", "2026-Q10", "last-9-daysago", "last-2-monthsx"])
+def test_every_date_filter_refuses_what_it_cannot_read_in_full(vault, value):
+    """A half-read filter would report a different period than the one asked for."""
+    (vault / "05-Areas/Career/Career_Ladder.md").write_text(LADDER, encoding="utf-8")
+
+    replies = [
+        _call("analyze_coverage", {"date_range": value}),
+        _call("scan_evidence", {"date_range": value}),
+        _call("scan_work_for_evidence", {"date_range": value}),
+        _call("timeline_analysis", {"period": value}),
+    ]
+
+    assert all(value in reply["error"] for reply in replies)

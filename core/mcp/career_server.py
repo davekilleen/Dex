@@ -98,6 +98,7 @@ _repo_root = str(Path(__file__).parent.parent.parent)
 if _repo_root not in sys.path:
     sys.path.append(_repo_root)
 from core import capabilities as capability_rooms
+from core.entity_engine.write import create_page_if_absent
 from core.mcp import work_server
 from core.paths import (
     ARCHIVES_DIR,
@@ -528,9 +529,10 @@ async def handle_analyze_coverage(arguments: dict) -> list[types.TextContent]:
     
     # Scan evidence (with optional date range filter)
     date_range_arg = arguments.get('date_range')
-    date_range = None
-    if date_range_arg:
-        date_range = parse_date_range(date_range_arg)
+    wanted, refusal = _requested_range(date_range_arg)
+    if refusal:
+        return refusal
+    date_range = wanted if date_range_arg else None
     
     evidence_files = scan_evidence_directory(EVIDENCE_DIR, date_range)
     
@@ -1174,8 +1176,9 @@ async def handle_generate_evidence_from_work(arguments: dict) -> list[types.Text
 
     safe_title = re.sub(r'[\\/:*?"<>|\n]', '-', title)
     filename = f"{safe_title.replace(' ', '_')[:50]}.md"
-    if evidence_date:
-        filename = f"{evidence_date}-{filename}"
+    # The evidence reader takes a leading date from the name and skips README,
+    # so an undated title must not start the name.
+    filename = f"{evidence_date or 'Undated'}-{filename}"
     filepath = EVIDENCE_DIR / 'Achievements' / filename
     
     skills_list = '\n'.join([f"- {skill}" for skill in work_data.get('skills', ['[Skill 1]', '[Skill 2]'])])
@@ -1241,15 +1244,11 @@ Generated from completed work: {work_id}
             'file_path': str(filepath),
         }, indent=2))]
 
-    # A linked folder must not send the note somewhere outside the Dex folder.
-    if not filepath.parent.resolve().is_relative_to(BASE_DIR.resolve()):
-        return refuse('The evidence folder leads outside your Dex folder, so nothing was written.')
-    filepath.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        # Exclusive create: two chats saving at once cannot overwrite each other.
-        with filepath.open('x', encoding='utf-8') as note:
-            note.write(evidence_content)
-    except FileExistsError:
+    # Creates exclusively, never through a link, and removes a half-written note.
+    created = create_page_if_absent(filepath, evidence_content, allowed_root=BASE_DIR)
+    if created.status == 'unsafe_path':
+        return refuse('The evidence folder or note is a link, so nothing was written.')
+    if not created.changed:
         return refuse('A note with this name already exists, so it was left as it is.')
     
     result = {
