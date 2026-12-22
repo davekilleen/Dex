@@ -26,6 +26,17 @@ that matched.
 * **Matches carry the lines that matched**, and notes in folders with spaces in
   their names keep their whole path.
 
+### A search that takes too long now really stops
+
+Dex gives up on a meaning-based search that takes too long, but only the small
+program that started it was being stopped. The search itself could carry on in
+the background for many minutes, using a lot of your computer's processor and
+memory.
+
+**What this fixes for you:** on Mac and Linux, when Dex stops waiting, the
+search and everything it started are ended. This also covers its index refresh
+and health check. Windows behaves as before.
+
 ### Big notes folders stop stalling on companies and project tasks, and four huge replies are paged
 
 Listing companies re-read every People page once per company, and refreshing

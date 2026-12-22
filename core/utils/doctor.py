@@ -6534,14 +6534,14 @@ def _qmd_binary(_context: DoctorContext) -> str | None:
 
 
 def _qmd_status(binary: str) -> tuple[bool, str]:
-    result = subprocess.run(
+    from core.utils.qmd_query import run_qmd
+
+    result = run_qmd(
         [binary, "status"],
-        capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         timeout=QMD_STATUS_TIMEOUT_SECONDS,
-        check=False,
     )
     detail = _one_line(result.stdout if result.returncode == 0 else result.stderr or result.stdout)
     return result.returncode == 0, detail

@@ -5634,28 +5634,23 @@ def test_qmd_nonzero_status_is_broken_without_breaking_doctor_self(monkeypatch, 
     assert _check(report, "doctor.self")["verdict"] == "OK"
 
 
-def test_qmd_adapters_use_existing_discovery_and_status_command(monkeypatch, context):
+@pytest.mark.skipif(os.name != "posix", reason="shell stand-ins")
+def test_qmd_adapters_use_existing_discovery_and_status_command(monkeypatch, context, tmp_path):
     from core.utils import qmd_query
 
     monkeypatch.setattr(qmd_query, "_find_qmd", lambda: "/tmp/qmd")
     assert doctor._qmd_binary(context) == "/tmp/qmd"
 
-    observed = []
+    # Real stand-ins: healthy only when asked for `status`.
+    healthy = tmp_path / "healthy-qmd"
+    healthy.write_text('#!/bin/sh\n[ "$*" = status ] && echo healthy\n')
+    broken = tmp_path / "broken-qmd"
+    broken.write_text("#!/bin/sh\necho status failed >&2\nexit 1\n")
+    healthy.chmod(0o755)
+    broken.chmod(0o755)
 
-    def run(command, **_kwargs):
-        observed.append(command)
-        return subprocess.CompletedProcess(command, 0, stdout="healthy\n", stderr="")
-
-    monkeypatch.setattr(doctor.subprocess, "run", run)
-    assert doctor._qmd_status("/tmp/qmd") == (True, "healthy")
-    assert observed == [["/tmp/qmd", "status"]]
-
-    monkeypatch.setattr(
-        doctor.subprocess,
-        "run",
-        lambda command, **_kwargs: subprocess.CompletedProcess(command, 1, stdout="", stderr="status failed\n"),
-    )
-    assert doctor._qmd_status("/tmp/qmd") == (False, "status failed")
+    assert doctor._qmd_status(str(healthy)) == (True, "healthy")
+    assert doctor._qmd_status(str(broken)) == (False, "status failed")
 
 
 def test_integrations_skip_cleanly_when_engine_and_task_sync_are_absent(context):

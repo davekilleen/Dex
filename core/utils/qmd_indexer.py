@@ -19,7 +19,12 @@ import shutil
 import subprocess
 import threading
 
+from .qmd_query import run_qmd
+
 logger = logging.getLogger(__name__)
+
+QMD_UPDATE_TIMEOUT_SECONDS = 30
+QMD_EMBED_TIMEOUT_SECONDS = 60
 
 # Cache the QMD binary path (None = not checked, False = not found)
 _qmd_path = None
@@ -63,23 +68,13 @@ def _run_reindex():
 
     try:
         # Update FTS index (changed files only)
-        result = subprocess.run(
-            [qmd, "update"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        result = run_qmd([qmd, "update"], text=True, timeout=QMD_UPDATE_TIMEOUT_SECONDS)
         if result.returncode != 0:
             logger.debug(f"qmd update returned {result.returncode}: {result.stderr.strip()}")
             return
 
         # Update vector embeddings (changed chunks only)
-        result = subprocess.run(
-            [qmd, "embed"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        result = run_qmd([qmd, "embed"], text=True, timeout=QMD_EMBED_TIMEOUT_SECONDS)
         if result.returncode != 0:
             logger.debug(f"qmd embed returned {result.returncode}: {result.stderr.strip()}")
 
