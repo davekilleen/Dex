@@ -100,9 +100,13 @@ if _repo_root not in sys.path:
 from core import capabilities as capability_rooms
 from core.mcp import work_server
 from core.paths import (
+    ARCHIVES_DIR,
     CAREER_DIR,
     EVIDENCE_DIR,
+    QUARTER_GOALS_FILE,
+    TASKS_FILE,
     USER_PROFILE_FILE,
+    WEEK_PRIORITIES_FILE,
 )
 from core.paths import (
     VAULT_ROOT as BASE_DIR,
@@ -727,9 +731,13 @@ async def handle_timeline_analysis(arguments: dict) -> list[types.TextContent]:
 _GOAL_STATUS_WORDS = r'(Not started|Moving|Slipping|At risk|Done)'
 
 
+def _in_vault(path: Path) -> Path:
+    return BASE_DIR / path.parent.name / path.name
+
+
 def _read_quarter_goals() -> list[dict]:
     """Read quarter goals, including the Status word Dex Desktop writes."""
-    quarter_goals_file = BASE_DIR / '01-Quarter_Goals/Quarter_Goals.md'
+    quarter_goals_file = _in_vault(QUARTER_GOALS_FILE)
     if not quarter_goals_file.exists():
         return []
 
@@ -809,10 +817,11 @@ def _read_finished_tasks() -> list[dict]:
     A task's live row wins over its copies, so one that was reopened is not
     counted from an older archived line.
     """
-    archive = BASE_DIR / '07-Archives/Tasks'
+    week_page = _in_vault(WEEK_PRIORITIES_FILE)
+    archive = BASE_DIR / ARCHIVES_DIR.name / 'Tasks'
     sources = [
-        BASE_DIR / '03-Tasks/Tasks.md',
-        BASE_DIR / '02-Week_Priorities/Week_Priorities.md',
+        _in_vault(TASKS_FILE),
+        week_page,
         *sorted(archive.glob('Completed_*.md'), reverse=True),
     ]
     finished = []
@@ -826,7 +835,7 @@ def _read_finished_tasks() -> list[dict]:
             if task_id in seen:
                 continue
             # A week-page checkbox without an id is a planning tick, not a task.
-            if not task_id and source.parent.name == '02-Week_Priorities':
+            if not task_id and source == week_page:
                 continue
             if task_id:
                 seen.add(task_id)

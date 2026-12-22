@@ -18,12 +18,11 @@ Instead of having the LLM read and parse 20+ evidence files every assessment, th
 
 ```
 core/mcp/
-├── career_server.py          # Main MCP server with 4 tools
-├── career_parser.py           # Parsing utilities (dates, markdown, matching)
-└── test_career_parser.py      # Test suite
+├── career_server.py          # Main MCP server with 8 tools
+└── career_parser.py          # Parsing utilities (dates, markdown, matching)
 ```
 
-## The 4 Tools
+## The 8 Tools
 
 ### 1. `scan_evidence()`
 **Purpose:** Aggregate all career evidence files with structured parsing
@@ -83,6 +82,31 @@ core/mcp/
 - Staleness flags (no evidence in 90+ days)
 - Growth velocity (accelerating/stable/decelerating)
 
+### 5. `scan_work_for_evidence()`
+**Purpose:** Find finished work that could become evidence
+
+**Returns:**
+- Quarter goals marked `**Status:** Done` or at 80% progress or more (and goals carrying a career goal or skills)
+- Finished tasks from the task list, this week's page and `07-Archives/Tasks/Completed_*.md`
+- Long lists come 100 at a time; `limit` and `offset` fetch the rest
+
+`impact_level` filters goals only, and keeps a finished goal that has no rating.
+`date_range` filters tasks by completion date; undated ticks are kept.
+
+### 6. `skills_gap_analysis()`
+**Purpose:** Compare the ladder's competencies with skills named on goals and tasks
+
+### 7. `generate_evidence_from_work()`
+**Purpose:** Write an achievement note from a quarter goal or a finished task
+
+Nothing is written when the work cannot be read and no `title` is given, and an
+existing note is never overwritten.
+
+### 8. `promotion_readiness_score()`
+**Purpose:** Score readiness from evidence, high-impact goals, skills and time in role
+
+Needs `Career_Ladder.md` (created by `/career-setup`); without it no score is given.
+
 ## How `/career-coach` Uses It
 
 ### Before (LLM-only):
@@ -121,13 +145,10 @@ Already added to `System/.mcp.json.example`:
 
 ## Testing
 
-Run the test suite:
+Run the career tests from the repository root:
 ```bash
-cd core/mcp
-python test_career_parser.py
+pytest core/tests/test_career_finished_work.py core/tests/test_career_promotion_readiness.py
 ```
-
-All tests should pass with ✓ markers.
 
 ## Data Flow Example
 
@@ -153,10 +174,11 @@ All tests should pass with ✓ markers.
 
 ## What It Doesn't Do
 
-❌ Score promotion readiness (LLM interprets)  
 ❌ Judge evidence quality (LLM coaches)  
 ❌ Make recommendations (LLM advises)  
 ❌ Predict timeline (too context-dependent)
+
+The readiness score is a fixed tally to discuss, not a decision.
 
 The MCP provides **data**, the LLM provides **wisdom**.
 

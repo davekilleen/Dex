@@ -9,6 +9,20 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Career tools count the work you have finished
+
+The career tools never looked at your finished tasks, and missed a goal you
+marked Done in Dex's desktop app.
+
+**What this fixes for you:**
+
+* **Finished tasks and Done goals show up** when you ask what could become
+  career evidence, including tasks already moved to the archive.
+* **No promotion score before setup.** You are asked to run `/career-setup`
+  instead of being told "Not Ready, 5 of 100".
+* **A note made from a task carries its title and finish date.** If Dex cannot
+  read the work, it writes nothing, and it never overwrites a note you have.
+
 ### Saving a task no longer waits for a search that never helped
 
 If you had turned on semantic search, Dex ran a meaning-based search each time
