@@ -837,7 +837,7 @@ Add the `Company Page` field to person pages:
 
 When you run `refresh_company`, all people with this field will appear in the company's Key Contacts section.
 
-People pages Dex creates from your meetings carry a `works_at` link to the company instead. Those people appear too, marked "(suggested)" when Dex guessed the link from an email domain. A different company typed on the person's page wins over a suggested link.
+Dex marks a company it infers from a work email as "(suggested)" in the Company field on a new external person page. A suggested company link still appears in Key Contacts as "(suggested)". A company you type on the person's page wins over a suggestion, and a confirmed link still counts. Dex matches full company names or page references, not parts of names.
 
 ### Domain Matching
 
@@ -847,7 +847,7 @@ Add domains to company pages for automatic meeting detection:
 | **Domains** | acme.com, acmecorp.com |
 ```
 
-Meetings with attendees from these email domains will appear in Meeting History.
+Meeting History matches a full company name in the meeting's Company field or a listed domain in the note. A company name mentioned only in the title or notes is not enough to link the meeting.
 
 ### Example Workflow
 

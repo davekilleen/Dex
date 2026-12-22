@@ -1632,6 +1632,12 @@ def read_all_people_pages() -> List[Dict[str, Any]]:
     return pages
 
 
+def _company_page_link(value: str) -> str:
+    value = value.strip()
+    target = value if value.startswith('[[') else f'[[{value}]]'
+    return fold(canonical_relationship_target(target))
+
+
 def find_people_at_company(
     company_name: str,
     parsed_people: Optional[List[Dict[str, Any]]] = None,
@@ -1650,17 +1656,18 @@ def find_people_at_company(
     """
     people = []
     page_stem = page_stem or company_name.replace(' ', '_')
-    names = {
-        value.lower().replace('_', ' ') for value in (company_name, page_stem)
-    }
-    page_link = fold(canonical_relationship_target(f'[[{page_stem}]]'))
+    names = {_folded_company_text(value) for value in (company_name, page_stem)}
+    page_link = _company_page_link(page_stem)
 
     if parsed_people is None:
         parsed_people = read_all_people_pages()
 
     for person in parsed_people:
-        company = (person.get('company') or '').lower()
-        company_page = (person.get('company_page') or '').lower().replace('_', ' ')
+        company = _folded_company_text(person.get('company') or '')
+        company_page = person.get('company_page') or ''
+        # The sync field describes the guess; only the relationship can confirm it.
+        if company.endswith(' (suggested)'):
+            company = ''
         link_statuses = {
             edge['status']
             for edge in person.get('works_at') or []
@@ -1668,7 +1675,8 @@ def find_people_at_company(
         }
 
         if (
-            any(name in company or name in company_page for name in names)
+            (company and company in names)
+            or (company_page and _company_page_link(company_page) == page_link)
             or 'confirmed' in link_statuses
         ):
             people.append(person)
@@ -2506,32 +2514,34 @@ def _table_cell(value: str) -> str:
     return value.replace('|', '\\|')
 
 
-def find_meetings_for_company(company_name: str, domains: List[str]) -> List[Dict[str, Any]]:
-    """Find meetings that involve people from a company"""
+def find_meetings_for_company(
+    company_name: str, domains: List[str], page_stem: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Find meetings with an explicit company field or a whole domain."""
     meetings = []
     roots = [get_meetings_dir(), get_archived_meetings_dir()]
-    if not any(root.exists() for root in roots):
-        return meetings
-
-    company_name_lower = company_name.lower()
+    page_stem = page_stem or company_name.replace(' ', '_')
+    names = {_folded_company_text(value) for value in (company_name, page_stem)}
+    page_link = _company_page_link(page_stem)
+    domain_tokens = '|'.join(re.escape(domain) for domain in domains if domain)
+    # Keep legacy notes with a domain in prose, but not inside another host.
+    domain_match = (
+        re.compile(rf'(?<![\w.-])(?:[\w-]+\.)*(?:{domain_tokens})(?![\w-]|\.[\w-])', re.I)
+        if domain_tokens else None
+    )
 
     for meeting_file in _iter_meeting_note_files(roots[0]) + _iter_meeting_note_files(roots[1]):
         content = read_vault_text(meeting_file)
-        content_lower = content.lower()
-
-        # Check if company name or any domain appears in meeting
-        matches = company_name_lower in content_lower
-        if not matches:
-            for domain in domains:
-                if domain.lower() in content_lower:
-                    matches = True
-                    break
-
-        if matches:
-            # Extract meeting info
-            entry = _parse_meeting_file_python(
-                content, meeting_file.name, str(meeting_file)
+        entry = _parse_meeting_file_python(content, meeting_file.name, str(meeting_file))
+        company = entry['company']
+        if not company:
+            inline = re.search(r'^\*\*Company:\*\*[ \t]*(.+)$', content, re.MULTILINE | re.I)
+            company = inline.group(1) if inline else None
+        if (
+            isinstance(company, str) and (
+                _folded_company_text(company) in names or _company_page_link(company) == page_link
             )
+        ) or (domain_match and domain_match.search(content)):
             meetings.append({
                 'date': _meeting_day(entry['date'], meeting_file),
                 'title': entry['title'],
@@ -2563,16 +2573,9 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
     content = read_vault_text(filepath)
     company_name = filepath.stem.replace('_', ' ')
     
-    # Get domains for meeting matching
-    domains = get_company_domains(filepath)
-    
-    # Find people at this company
-    people = find_people_at_company(
-        _structured_company_fields(filepath)[0], page_stem=filepath.stem
-    )
-    
-    # Find related meetings
-    meetings = find_meetings_for_company(company_name, domains)
+    name, domains = _structured_company_fields(filepath)
+    people = find_people_at_company(name, page_stem=filepath.stem)
+    meetings = find_meetings_for_company(name, domains, page_stem=filepath.stem)
     
     # Find related tasks
     tasks = find_tasks_for_page(company_path)
@@ -2598,7 +2601,7 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
     
     # Build Meeting History section
     meetings_section = "## Meeting History\n\n"
-    meetings_section += "<!-- Auto-populated from meetings where attendee emails match domains -->\n\n"
+    meetings_section += "<!-- Auto-populated from meetings that name this company or match its domains -->\n\n"
     if meetings:
         meetings_section += "| Date | Topic | Link |\n"
         meetings_section += "|------|-------|------|\n"
@@ -2606,7 +2609,7 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
             meetings_section += f"| {meeting['date'] or '-'} | {_table_cell(meeting['title'])} | [{meeting['date'] or 'Open'}]({meeting['filepath']}) |\n"
     else:
         meetings_section += "*No meetings found. Add domains to this company page for automatic matching.*\n"
-    meetings_section += "\n*Meetings detected by email domain matching*"
+    meetings_section += "\n*Meetings matched by company or domain*"
     
     # Build Related Tasks section
     tasks_section = "## Related Tasks\n\n"

@@ -217,10 +217,17 @@ function planPersonPage(contact, reserved = new Set()) {
     }
   }
 
+  const domain = registrableDomain(contact.domain);
+  let company = null;
+  if (contact.location === 'external' && domain.includes('.') && !isFreemail(domain)) {
+    const companyPath = companyPageForDomain(domain);
+    const name = (companyPath && parseEntityPage(companyPath).name) || companyNameFromDomain(domain);
+    if (name) company = `${name} (suggested)`;
+  }
   const content = renderPersonPage(
     canonicalName,
     null,
-    null,
+    company,
     contact.emails,
     [],
     contact.location,
