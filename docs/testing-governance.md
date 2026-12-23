@@ -39,6 +39,11 @@ Ordinary pull-request tests run with `-m "not fuzz"`. Fast property tests remain
 suite; deliberately slow or large cases use `@pytest.mark.fuzz` and run in
 `nightly-quality.yml`.
 
+`npm run test:hooks` runs at most two test files at once. Many hooks start their own
+processes, and running a file per available core on macOS can delay startup even when
+Dex stops the analytics helper on time. The test still times the whole session hook
+against 3,750 ms and checks that the stalled helper is gone when the hook returns.
+
 Release builds also run the shipped smoke runner against an isolated vault. Any
 `BROKEN` journey blocks the release; `UNKNOWN` remains visible without being treated as
 a pass.
