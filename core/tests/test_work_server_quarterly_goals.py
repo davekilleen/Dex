@@ -103,7 +103,7 @@ def test_milestone_list_keeps_boxes_around_progress_and_drops_a_later_section(
     assert goals[0]["milestones"] == [
         {"title": "First milestone", "completed": True}
     ]
-    assert goals[1]["progress"] == 5
+    assert goals[1]["progress"] == 33
     assert goals[1]["milestones"] == [
         {"title": "First milestone of the last goal", "completed": False},
         {"title": "Second milestone still part of the goal", "completed": True},
@@ -244,7 +244,7 @@ def test_progress_for_a_bulleted_goal_leaves_the_page_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The next Progress line down the page belongs to a different goal."""
-    goals_text = BULLETED_GOALS + "\n" + HEADING_GOAL
+    goals_text = BULLETED_GOALS + "\n" + HEADING_GOAL.replace("- [ ] Publish the guide\n", "")
     _use_goals_file(tmp_path, monkeypatch, goals_text)
 
     def update(goal_id: str) -> dict:

@@ -106,6 +106,24 @@ def test_an_unrated_done_goal_is_not_hidden_by_the_impact_filter(vault):
     assert payload["evidence_candidates"][0]["title"] == "Renew Aurora"
 
 
+# The page may still say 100% from before milestones set the percentage.
+# The bulleted goal below it keeps its own milestones.
+@pytest.mark.parametrize(("last_mark", "titles"), [(" ", []), ("x", ["Win Borealis"])])
+def test_a_goal_with_open_milestones_is_not_finished_work(vault, last_mark, titles):
+    (vault / "01-Quarter_Goals/Quarter_Goals.md").write_text(
+        "### 1. Win Borealis — **Customers** ^Q4-2026-goal-1\n\n"
+        f"**Key milestones:**\n- [x] Pilot agreed\n- [{last_mark}] Contract signed\n\n"
+        "**Progress:** 100% 🟢\n\n"
+        "- Ship the pricing pilot · Moving ^Q4-2026-goal-8\n"
+        "\t- Key milestones:\n\t\t- [ ] Invite the first cohort\n",
+        encoding="utf-8",
+    )
+
+    found = _call("scan_work_for_evidence")["evidence_candidates"]
+
+    assert [c["title"] for c in found if c["type"] == "quarterly_goal"] == titles
+
+
 def test_scan_reads_archived_tasks_once_and_honours_the_dates(vault):
     (vault / "07-Archives/Tasks/Completed_2026-09-01.md").write_text(
         "- [x] **Hire two designers** ✅ 2026-08-28 09:00 ^task-20260801-001\n"
