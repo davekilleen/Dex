@@ -35,10 +35,10 @@ run_pytest_pass() {
     return 1
   fi
 
-  # pytest separates its summary counts with commas ("87 failed, 6964 passed,
-  # 2 deselected, 1 warning in 628.93s"), so only the last count is a bare word,
-  # and that one is often an uncounted "deselected" or "warning". Matching bare
-  # words alone read the whole suite as zero tests.
+  # pytest writes a comma after every summary count but the last ("87 failed,
+  # 6964 passed, 2 deselected, 1 warning in 628.93s"), and the last is often a
+  # "deselected" or "warning" that is not a test outcome. Without the comma
+  # stripped, a full run totals zero and fails as "collected no tests".
   local outcome_count
   outcome_count="$(
     awk '

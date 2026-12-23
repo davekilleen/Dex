@@ -173,6 +173,50 @@ plus spread-derived headroom, statistic argued in that PR) so the provisional
 multiplier does not silently become permanent. A provisional number left
 unrevisited is how the original budget survived 17 failing nights.
 
+### Epilogue — the honest gate failed on 25 nights inside a run that was already red *(2026-12-23)*
+
+From 2026-08-12 the nightly was red every night for another reason (F2's
+epilogue), so a failure of this step did not change the run's result. The
+benchmark's readings are kept in each run's artifacts. Across the 91 nights
+that still have them (2026-09-24 to 2026-12-23), **25 nights exceeded at least
+one ceiling**, the first on 2026-10-01 and the latest on 2026-12-23:
+
+| stage | ceiling | median | 95th percentile | max | nights over |
+|---|---|---|---|---|---|
+| `adoption_and_rewind` | 22.09s | 18.25s | 24.02s | 34.97s | 11 |
+| `build_inventory` | 24.76s | 18.99s | 26.91s | 32.78s | 9 |
+| `collect_adoption_report` | 24.18s | 18.66s | 28.72s | 32.53s | 10 |
+| `customization_assessment` | 29.01s | 21.45s | 29.87s | 34.91s | 6 |
+| `total_measured` | 100.06s | 79.18s | 102.16s | 124.67s | 6 |
+
+The ceilings are 2.5x a projected median, so the medians should sit near 40%
+of them. They sit near 80%. Every stage had become about twice as slow, which
+left the runner's ordinary night-to-night spread enough to cross a ceiling one
+night in four.
+
+The cause was code. #620 (`8decb8ed`, 2026-08-31) changed how a path is
+matched against a directory rule of the ownership contract: from a prefix test
+to splitting the path and matching it segment by segment, so that a rule can
+hold a `*`. Two of the 135 rules hold one. Inventory resolves every file
+against every rule, so every stage that builds an inventory paid for it. On
+one machine, medians of three rounds at 100k files:
+
+| code | `total_measured` | `build_inventory` |
+|---|---|---|
+| 2026-08-12, when the ceilings were set | 30.0s | 6.5s |
+| main on 2026-12-23 | 54.0s | 11.9s |
+| main with literal rules back on the prefix test | 35.8s | 8.4s |
+
+`git bisect` over the first-parent history named #620 alone. Literal rules now
+take the prefix test again; a rule with a wildcard keeps segment matching.
+
+**The gate worked and was wasted.** It failed on a real regression again and
+again for at least twelve weeks, beside a job that failed every night whatever
+the code did. The dated follow-up above was not done either: the ceilings in
+`core/lifecycle/performance-budget-v1.json` are still the provisional ones of
+2026-08-12, and the recalibration is still owed, from nights measured after
+this fix.
+
 ---
 
 ## F2 — The nightly flaky-test detector passes when it runs no tests *(confirmed)*
@@ -203,6 +247,40 @@ anything.*
 run's pytest summary line before comparing, and fail closed if the summary is
 missing. Left out of this PR because it can turn the nightly red on its first
 run for reasons unrelated to the bridge canary.
+
+### Epilogue — the floor landed the next day and could not pass *(2026-12-23)*
+
+The floor was added on 2026-08-12, and the nightly has failed on every one of
+its 135 runs since. Each of the 90 runs whose artifacts are still kept stopped
+at this step, in its first pass. The floor totalled a count only when the word
+after it was exactly `passed`, `failed`, `skipped`, `xfailed`, `xpassed`,
+`error` or `errors`. pytest writes a comma after every count but the last:
+
+```
+87 failed, 6964 passed, 15 skipped, 2 deselected, 1 xfailed, 1 warning in 628.93s (0:10:28)
+```
+
+Only the last count is followed by a bare word, and here that word is
+`warning`, which the floor does not total. Every real run therefore read as
+zero tests, the step printed *"collected no tests; refusing a false green"*,
+and the second pass never started. A suite with no failures at all would have
+failed the same way.
+
+The floor's own tests passed throughout, because the pytest they replayed was
+invented: `1 failed, 2 passed in 0.01s` ends on a counted word. They now replay
+output that pytest printed.
+
+The same job also checked out a single commit with no tags, so 83 tests that
+check out old releases or read release tags failed in it every night, and four
+more could not commit in a fixture repository because git on a Linux runner has
+no author to fall back on. Those were repeatable failures, which this step
+allows, so they would have stayed invisible once the floor was fixed. The job
+now fetches the full history and the fixture sets its own author.
+
+This is the lesson recorded under F1 a second time: **a gate that has never
+once passed is as broken as a gate that has never once failed.** A step that is
+red every night hides whatever else breaks behind it: the three steps after
+this one are skipped whenever it fails.
 
 ---
 
