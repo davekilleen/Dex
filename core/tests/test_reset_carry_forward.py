@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 import yaml
 
 from core.tests.test_provision_parity import (
+    REPO_ROOT,
     _invoke_provision,
     _prepare_provision_vault,
     _run_provision,
@@ -262,30 +264,147 @@ def test_reset_dry_run_reports_the_merge_plan_without_writing(
     assert (vault / "System/user-profile.yaml").read_bytes() == profile_before
 
 
-def test_crashed_onboarding_without_marker_keeps_replace_behavior(
-    tmp_path: Path,
-) -> None:
+# What Dex Desktop's own setup leaves behind: real answers, no completion marker.
+DESKTOP_PROFILE = {
+    "name": "Priya Raman",
+    "role": "Head of Product",
+    "company": "Lumastack",
+    "location": "London",
+    "interests": ["pricing"],
+    "timezone": "Europe/London",
+    "working_hours": "08:30-17:00",
+    "working_style": "Direct and brief",
+    "role_context": {"focus_areas": ["renewals", "activation"]},
+    "journaling": {"morning": True},
+}
+
+
+def _prepare_unmarked_vault(
+    tmp_path: Path, profile_text: str | None
+) -> tuple[Path, Path]:
     vault, overlay = _prepare_completed_vault(tmp_path)
     (vault / "System/.onboarding-complete").unlink()
+    profile = vault / "System/user-profile.yaml"
+    if profile_text is None:
+        profile.unlink()
+    else:
+        profile.write_text(profile_text, encoding="utf-8")
+    return vault, overlay
+
+
+def test_reset_keeps_unanswered_settings_in_a_desktop_made_folder(
+    tmp_path: Path,
+) -> None:
+    """DES-3891: a filled-in folder without the marker lost settings on reset."""
+    vault, overlay = _prepare_unmarked_vault(
+        tmp_path, yaml.safe_dump(DESKTOP_PROFILE, sort_keys=False)
+    )
 
     summary = _run_provision(vault, "--onboard", "--profile", str(overlay))
 
-    assert summary["profile_plan"]["mode"] == "replace"
+    assert summary["profile_plan"]["mode"] == "merge"
+    assert summary["profile_plan"]["carried_from"] == "filled-in-profile"
     profile = yaml.safe_load(
         (vault / "System/user-profile.yaml").read_text(encoding="utf-8")
     )
-    # Replace-from-answers: nothing outside the answers survives, so a broken
-    # first run cannot fossilize junk into the profile.
-    assert "work_email" not in profile
-    assert "working_context" not in profile
-    assert profile["entity_creation"] == {"mode": "suggest"}
-    assert profile["journaling"] == {"morning": False, "evening": False, "weekly": False}
-    marker = json.loads(
-        (vault / "System/.onboarding-complete").read_text(encoding="utf-8")
-    )
-    assert marker["completed_at"] != ORIGINAL_COMPLETED_AT
-    assert "last_reconfigured_at" not in marker
+    assert profile["location"] == "London"
+    assert profile["interests"] == ["pricing"]
+    assert profile["timezone"] == "Europe/London"
+    assert profile["working_hours"] == "08:30-17:00"
+    assert profile["working_style"] == "Direct and brief"
+    assert profile["role_context"]["focus_areas"] == ["renewals", "activation"]
+    assert profile["journaling"]["morning"] is True
+    assert profile["role"] == "Chief Product Officer"
+    assert profile["company"] == "NewCo"
     pillars = yaml.safe_load(
         (vault / "System/pillars.yaml").read_text(encoding="utf-8")
     )
-    assert "priority_limits" not in pillars
+    assert pillars["priority_limits"] == {"P0": 2, "P1": 4, "P2": 8}
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "saved"),
+    (
+        ("journaling", "morning", True),
+        ("meeting_sources", "primary", "granola"),
+        ("analytics", "enabled", False),
+    ),
+)
+def test_reset_keeps_one_changed_default_without_a_marker(
+    tmp_path: Path, section: str, key: str, saved: object
+) -> None:
+    """Review of DES-3922: a choice counts even where the template has a value."""
+    template = yaml.safe_load(
+        (REPO_ROOT / "System/user-profile-template.yaml").read_text(encoding="utf-8")
+    )
+    template[section][key] = saved
+    vault, overlay = _prepare_unmarked_vault(
+        tmp_path, yaml.safe_dump(template, sort_keys=False)
+    )
+
+    summary = _run_provision(vault, "--onboard", "--profile", str(overlay))
+
+    assert summary["profile_plan"]["mode"] == "merge"
+    profile = yaml.safe_load(
+        (vault / "System/user-profile.yaml").read_text(encoding="utf-8")
+    )
+    assert profile[section][key] == saved
+    assert profile["role"] == "Chief Product Officer"
+
+
+@pytest.mark.parametrize("blank_template_copy", (False, True))
+def test_first_time_setup_is_built_from_the_answers_alone(
+    tmp_path: Path, blank_template_copy: bool
+) -> None:
+    """A blank copy of the template holds nobody's answers, so it is no reset."""
+    template_text = (REPO_ROOT / "System/user-profile-template.yaml").read_text(
+        encoding="utf-8"
+    )
+    vault, overlay = _prepare_unmarked_vault(
+        tmp_path, template_text if blank_template_copy else None
+    )
+
+    summary = _run_provision(vault, "--onboard", "--profile", str(overlay))
+
+    assert summary["profile_plan"]["mode"] == (
+        "replace" if blank_template_copy else "create"
+    )
+    assert summary["profile_plan"]["carried_from"] is None
+    profile = yaml.safe_load(
+        (vault / "System/user-profile.yaml").read_text(encoding="utf-8")
+    )
+    assert profile["entity_creation"] == {"mode": "suggest"}
+    marker = json.loads(
+        (vault / "System/.onboarding-complete").read_text(encoding="utf-8")
+    )
+    assert "last_reconfigured_at" not in marker
+
+
+def test_retry_after_a_crashed_first_setup_carries_nothing_from_the_crash(
+    tmp_path: Path,
+) -> None:
+    """A half-finished first setup must not fossilize junk into the profile."""
+    vault, overlay = _prepare_unmarked_vault(tmp_path, None)
+    crashed_answers = tmp_path / "crashed-profile.json"
+    crashed_answers.write_text(
+        json.dumps({**RESET_OVERLAY, "timezone": "Mars/Base", "name": "Wrong"}),
+        encoding="utf-8",
+    )
+    crashed = _invoke_provision(
+        vault,
+        "--onboard",
+        "--profile",
+        str(crashed_answers),
+        env={**os.environ, "DEX_TX_TEST_STOP_AFTER": "after-apply"},
+    )
+    assert crashed.returncode != 0
+    assert (vault / "System/user-profile.yaml").is_file()
+
+    summary = _run_provision(vault, "--onboard", "--profile", str(overlay))
+
+    assert summary["profile_plan"]["mode"] == "create"
+    profile = yaml.safe_load(
+        (vault / "System/user-profile.yaml").read_text(encoding="utf-8")
+    )
+    assert profile["name"] == "Dana"
+    assert profile["entity_creation"] == {"mode": "suggest"}

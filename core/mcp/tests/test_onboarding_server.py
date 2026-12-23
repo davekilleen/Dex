@@ -1776,9 +1776,10 @@ class TestCapabilityStep:
         )
         assert onboarding_server._capability_states({})["quarter_goals"] is True
 
-    def test_unanswered_rooms_use_contract_defaults_without_a_completion_marker(
+    def test_unanswered_room_turned_off_stays_off_without_a_completion_marker(
         self, tmp_path, monkeypatch
     ):
+        """Review of DES-3922: a switch saved without a name is still a choice."""
         system = tmp_path / "System"
         system.mkdir()
         (system / "user-profile.yaml").write_text(
@@ -1792,7 +1793,8 @@ class TestCapabilityStep:
 
         states = onboarding_server._capability_states({})
 
-        assert states["career"] is True
+        assert states["career"] is False
+        assert states["companies"] is True
 
     def test_onboarding_step_8_asks_nothing_now_that_every_room_is_on(self):
         """All three rooms default on, so step 8 has no question left to ask.
@@ -2100,8 +2102,20 @@ class TestResetFinalizeOverCompletedVault:
         assert marker["last_reconfigured_at"]
 
 
+def _record_analytics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, object]]:
+    events: list[tuple[str, object]] = []
+    monkeypatch.setattr(
+        onboarding_server,
+        "_fire_analytics_event",
+        lambda event_name, properties=None: events.append((event_name, properties)),
+    )
+    return events
+
+
 class TestTransitionCapsuleOnReset:
-    """Finalize over a completed vault snapshots first and verifies after."""
+    """Finalize over saved settings snapshots first and verifies after."""
 
     def test_reset_finalize_creates_a_capsule_and_reports_verification(
         self, tmp_path, monkeypatch
@@ -2158,6 +2172,142 @@ class TestTransitionCapsuleOnReset:
         assert "transition_capsule" not in payload["data"]
         assert "transition_verification" not in payload["data"]
         assert not (tmp_path / "System/.dex/transition-capsules").exists()
+
+    def test_desktop_made_folder_gets_the_snapshot_check_and_count(
+        self, tmp_path, monkeypatch
+    ):
+        """DES-3891: Dex Desktop's own setup never writes the completion marker."""
+        _seed_completed_reset_vault(tmp_path, monkeypatch)
+        (tmp_path / "System/.onboarding-complete").unlink()
+        answers = onboarding_server.load_session()
+        _call_tool("start_onboarding_session", {"force_new": True})
+        started = onboarding_server.load_session()
+        answers["started_as_reset"] = started["started_as_reset"]
+        onboarding_server.save_session(answers)
+        profile_before = (tmp_path / "System/user-profile.yaml").read_bytes()
+        events = _record_analytics(monkeypatch)
+
+        preview = _call_tool("finalize_onboarding", {"dry_run": True})["data"]
+
+        assert preview["profile_write_mode"] == "merge"
+        assert preview["would_create_transition_capsule"] is True
+        assert "work_email" not in {
+            change["key"] for change in preview["profile_changes"]
+        }
+        assert events == []
+
+        payload = _call_tool("finalize_onboarding", {})
+
+        assert payload["success"] is True, payload
+        summary = payload["data"]
+        from core.customization_migration.transition import read_transition_capsule
+
+        stored = read_transition_capsule(
+            tmp_path, summary["transition_capsule"]["capsule_id"]
+        )
+        assert stored.files["System/user-profile.yaml"] == profile_before
+        verification = summary["transition_verification"]
+        assert verification["verified"] is True, verification
+        assert verification["lost"] == []
+        assert summary["settings_carry_forward"] == {
+            "carried_from": "filled-in-profile",
+            "carried_forward_count": verification["carried_forward_count"],
+            "verified": True,
+        }
+        profile = yaml.safe_load(
+            (tmp_path / "System/user-profile.yaml").read_text(encoding="utf-8")
+        )
+        assert profile["work_email"] == "dana@example.org"
+        assert profile["journaling"]["morning"] is True
+        assert profile["capabilities"]["career"] == {"enabled": False}
+        assert events == [
+            ("onboarding_completed", None),
+            ("reset_settings_carried_forward", None),
+        ]
+
+    def test_first_setup_that_saved_its_meeting_choice_is_not_counted_as_a_reset(
+        self, tmp_path, monkeypatch
+    ):
+        """core/onboarding/FLOW.md saves the meeting choice before setup finishes."""
+        _seed_completed_reset_vault(tmp_path, monkeypatch)
+        (tmp_path / "System/.onboarding-complete").unlink()
+        (tmp_path / "System/pillars.yaml").unlink()
+        profile_path = tmp_path / "System/user-profile.yaml"
+        profile = yaml.safe_load(
+            (REPO_ROOT / "System/user-profile-template.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        profile["meeting_sources"] = {
+            "primary": "exported-folder",
+            "notes_folder": "00-Inbox/Meetings",
+        }
+        profile_path.write_text(
+            yaml.safe_dump(profile, sort_keys=False), encoding="utf-8"
+        )
+        events = _record_analytics(monkeypatch)
+
+        payload = _call_tool("finalize_onboarding", {})
+
+        assert payload["success"] is True, payload
+        assert payload["data"]["settings_carry_forward"]["verified"] is True
+        saved = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
+        assert saved["meeting_sources"] == {
+            "primary": "exported-folder",
+            "notes_folder": "00-Inbox/Meetings",
+        }
+        assert events == [("onboarding_completed", None)]
+
+    def test_retry_after_a_crashed_first_setup_takes_no_snapshot(
+        self, tmp_path, monkeypatch
+    ):
+        """The half-written profile is rolled back before anyone judges it."""
+        _seed_completed_reset_vault(tmp_path, monkeypatch)
+        for name in ("user-profile.yaml", "pillars.yaml", ".onboarding-complete"):
+            (tmp_path / "System" / name).unlink()
+        events = _record_analytics(monkeypatch)
+        monkeypatch.setenv("DEX_TX_TEST_STOP_AFTER", "mid-apply:0")
+        crashed = _call_tool("finalize_onboarding", {})
+        assert crashed["success"] is False
+        assert (tmp_path / "System/user-profile.yaml").is_file()
+        monkeypatch.delenv("DEX_TX_TEST_STOP_AFTER")
+
+        payload = _call_tool("finalize_onboarding", {})
+
+        assert payload["success"] is True, payload
+        assert payload["data"]["receipt"]["profile_plan"]["mode"] == "create"
+        assert "transition_capsule" not in payload["data"]
+        assert "settings_carry_forward" not in payload["data"]
+        assert not (tmp_path / "System/.dex/transition-capsules").exists()
+        assert events == [("onboarding_completed", None)]
+
+    @pytest.mark.parametrize("marked", (False, True))
+    @pytest.mark.parametrize(
+        "unreadable",
+        (
+            b'name: "Dana\ntimezone: Europe/Dublin\n',
+            "name: Zoë\n".encode("latin-1"),
+            b"name: Dana\nstarted: 2026-13-45\n",
+        ),
+        ids=("broken-yaml", "not-utf-8", "impossible-date"),
+    )
+    def test_unreadable_settings_stop_the_reset_before_it_starts(
+        self, tmp_path, monkeypatch, unreadable, marked
+    ):
+        """Settings Dex cannot read are not settings it may treat as absent."""
+        _seed_completed_reset_vault(tmp_path, monkeypatch)
+        if not marked:
+            (tmp_path / "System/.onboarding-complete").unlink()
+        profile_path = tmp_path / "System/user-profile.yaml"
+        profile_path.write_bytes(unreadable)
+
+        payload = _call_tool("finalize_onboarding", {})
+
+        assert payload["success"] is False
+        assert payload["error"].startswith("Refusing to change settings")
+        assert "user-profile.yaml" in payload["error"]
+        assert profile_path.read_bytes() == unreadable
+        assert not (tmp_path / "System/.dex/tx").exists()
 
     def test_verify_transition_tool_flags_a_mutation_outside_the_manifest(
         self, tmp_path, monkeypatch

@@ -48,6 +48,7 @@ SAFE_ANALYTICS_EVENT_NAMES = frozenset(
         "quarter_plan_completed",
         "quarter_review_completed",
         "relationship_radar_run",
+        "reset_settings_carried_forward",
         "resume_compiled",
         "resume_builder_used",
         "session_started",

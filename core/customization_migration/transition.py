@@ -1,6 +1,6 @@
 """Transition capsules: pre-change snapshots of the reset-owned config files.
 
-A reset (re-onboarding over a vault that completed onboarding) rewrites
+A reset (re-onboarding over a vault that holds saved settings) rewrites
 ``System/user-profile.yaml``, ``System/pillars.yaml``, and the room-enable
 map. Before the provisioner mutates anything, this module captures that
 pre-change state so the outcome can be verified against a transition
@@ -105,10 +105,18 @@ def _flatten(value: object, prefix: str = "") -> dict[str, object]:
 def effective_room_map(vault_root: Path) -> dict[str, bool]:
     """The room-enable states a user actually experiences right now."""
     profile_path = Path(vault_root) / "System/user-profile.yaml"
-    return {
-        room: capability_rooms.enabled(room, profile_path=profile_path)
-        for room in capability_rooms.room_ids()
-    }
+    try:
+        return {
+            room: capability_rooms.enabled(room, profile_path=profile_path)
+            for room in capability_rooms.room_ids()
+        }
+    except capability_rooms.CapabilityError:
+        raise
+    except ValueError as error:
+        # enabled() lets bytes that are not UTF-8 and impossible dates through.
+        raise TransitionCapsuleError(
+            "System/user-profile.yaml is not readable as settings"
+        ) from error
 
 
 def _read_config_bytes(root: Path, relative: str) -> bytes | None:
@@ -323,7 +331,7 @@ def _latest_capsule_id(root: Path) -> str:
     if not ids:
         raise TransitionCapsuleError(
             "no transition capsule exists; one is created when finalize runs "
-            "on a vault that already completed onboarding"
+            "on a vault that already holds saved settings"
         )
     return ids[-1]
 
@@ -341,7 +349,7 @@ def _flatten_state(
             continue
         try:
             loaded = yaml.safe_load(raw.decode("utf-8")) or {}
-        except (UnicodeDecodeError, yaml.YAMLError) as error:
+        except (ValueError, yaml.YAMLError) as error:
             raise TransitionCapsuleError(
                 f"{relative} is not readable as settings"
             ) from error
@@ -456,7 +464,7 @@ def _restore_changes(
             yaml.safe_load(current.decode("utf-8")) if current is not None else {}
         ) or {}
         captured_loaded = yaml.safe_load(captured.decode("utf-8")) or {}
-    except (UnicodeDecodeError, yaml.YAMLError):
+    except (ValueError, yaml.YAMLError):
         return None
     if not isinstance(current_loaded, dict) or not isinstance(captured_loaded, dict):
         return None
