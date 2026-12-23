@@ -341,7 +341,7 @@ def _flatten_state(
             continue
         try:
             loaded = yaml.safe_load(raw.decode("utf-8")) or {}
-        except (UnicodeDecodeError, yaml.YAMLError) as error:
+        except (ValueError, yaml.YAMLError) as error:
             raise TransitionCapsuleError(
                 f"{relative} is not readable as settings"
             ) from error
@@ -456,7 +456,7 @@ def _restore_changes(
             yaml.safe_load(current.decode("utf-8")) if current is not None else {}
         ) or {}
         captured_loaded = yaml.safe_load(captured.decode("utf-8")) or {}
-    except (UnicodeDecodeError, yaml.YAMLError):
+    except (ValueError, yaml.YAMLError):
         return None
     if not isinstance(current_loaded, dict) or not isinstance(captured_loaded, dict):
         return None

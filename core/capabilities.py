@@ -98,6 +98,11 @@ def _read_profile(
         if strict:
             raise CapabilityError(f"Could not safely read profile: {path}") from exc
         return {}
+    except ValueError as exc:
+        # Bytes that are not UTF-8 and impossible dates are not YAMLErrors.
+        if strict:
+            raise CapabilityError(f"Could not safely read profile: {path}") from exc
+        raise
     if not isinstance(parsed, dict):
         if strict:
             raise CapabilityError(f"Profile must contain an object: {path}")
@@ -514,22 +519,25 @@ def _is_blank(value: object) -> bool:
 
 
 def _holds_answer(value: object, shipped: object) -> bool:
-    if isinstance(value, dict) and value:
+    if isinstance(value, dict):
         defaults = shipped if isinstance(shipped, dict) else {}
         return any(
             _holds_answer(child, defaults.get(key)) for key, child in value.items()
         )
-    return not _is_blank(value) and _is_blank(shipped)
+    if _is_blank(value) and _is_blank(shipped):
+        return False
+    return value != shipped
 
 
 def profile_holds_answers(vault_root: Path | str) -> bool:
-    """Whether the saved profile fills in anything the template leaves blank.
+    """Whether any setting saved in the profile differs from the template.
 
     Dex Desktop's own setup saves a profile without the completion marker, so
-    the marker alone cannot say whether a reset has settings to keep. Values
-    that only differ from a non-blank template default do not count: template
-    defaults change between releases, so an untouched older copy would look
-    filled in. An interrupted setup must be recovered before asking, or its
+    the marker alone cannot say whether a reset has settings to keep. A key
+    the profile lacks is not a difference. Template defaults change between
+    releases, so an untouched older copy can count as saved settings; keeping
+    it loses nothing, while rebuilding could drop a choice such as a room
+    turned off. An interrupted setup must be recovered before asking, or its
     half-written profile counts too.
 
     Raises CapabilityError when the profile cannot be read, so a caller never
@@ -1113,7 +1121,7 @@ def render_missing_companies_compatibility_pin(
 
     try:
         profile = yaml.safe_load(original) or {}
-    except yaml.YAMLError as exc:
+    except (ValueError, yaml.YAMLError) as exc:
         raise CapabilityError("Profile must contain valid YAML") from exc
     if not isinstance(profile, dict):
         raise CapabilityError("Profile must contain an object")

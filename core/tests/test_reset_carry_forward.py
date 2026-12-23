@@ -322,6 +322,36 @@ def test_reset_keeps_unanswered_settings_in_a_desktop_made_folder(
     assert pillars["priority_limits"] == {"P0": 2, "P1": 4, "P2": 8}
 
 
+@pytest.mark.parametrize(
+    ("section", "key", "saved"),
+    (
+        ("journaling", "morning", True),
+        ("meeting_sources", "primary", "granola"),
+        ("analytics", "enabled", False),
+    ),
+)
+def test_reset_keeps_one_changed_default_without_a_marker(
+    tmp_path: Path, section: str, key: str, saved: object
+) -> None:
+    """Review of DES-3922: a choice counts even where the template has a value."""
+    template = yaml.safe_load(
+        (REPO_ROOT / "System/user-profile-template.yaml").read_text(encoding="utf-8")
+    )
+    template[section][key] = saved
+    vault, overlay = _prepare_unmarked_vault(
+        tmp_path, yaml.safe_dump(template, sort_keys=False)
+    )
+
+    summary = _run_provision(vault, "--onboard", "--profile", str(overlay))
+
+    assert summary["profile_plan"]["mode"] == "merge"
+    profile = yaml.safe_load(
+        (vault / "System/user-profile.yaml").read_text(encoding="utf-8")
+    )
+    assert profile[section][key] == saved
+    assert profile["role"] == "Chief Product Officer"
+
+
 @pytest.mark.parametrize("blank_template_copy", (False, True))
 def test_first_time_setup_is_built_from_the_answers_alone(
     tmp_path: Path, blank_template_copy: bool

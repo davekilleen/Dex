@@ -1776,9 +1776,10 @@ class TestCapabilityStep:
         )
         assert onboarding_server._capability_states({})["quarter_goals"] is True
 
-    def test_unanswered_rooms_use_contract_defaults_without_a_completion_marker(
+    def test_unanswered_room_turned_off_stays_off_without_a_completion_marker(
         self, tmp_path, monkeypatch
     ):
+        """Review of DES-3922: a switch saved without a name is still a choice."""
         system = tmp_path / "System"
         system.mkdir()
         (system / "user-profile.yaml").write_text(
@@ -1792,7 +1793,8 @@ class TestCapabilityStep:
 
         states = onboarding_server._capability_states({})
 
-        assert states["career"] is True
+        assert states["career"] is False
+        assert states["companies"] is True
 
     def test_onboarding_step_8_asks_nothing_now_that_every_room_is_on(self):
         """All three rooms default on, so step 8 has no question left to ask.
@@ -2177,6 +2179,11 @@ class TestTransitionCapsuleOnReset:
         """DES-3891: Dex Desktop's own setup never writes the completion marker."""
         _seed_completed_reset_vault(tmp_path, monkeypatch)
         (tmp_path / "System/.onboarding-complete").unlink()
+        answers = onboarding_server.load_session()
+        _call_tool("start_onboarding_session", {"force_new": True})
+        started = onboarding_server.load_session()
+        answers["started_as_reset"] = started["started_as_reset"]
+        onboarding_server.save_session(answers)
         profile_before = (tmp_path / "System/user-profile.yaml").read_bytes()
         events = _record_analytics(monkeypatch)
 
@@ -2218,6 +2225,39 @@ class TestTransitionCapsuleOnReset:
             ("reset_settings_carried_forward", None),
         ]
 
+    def test_first_setup_that_saved_its_meeting_choice_is_not_counted_as_a_reset(
+        self, tmp_path, monkeypatch
+    ):
+        """core/onboarding/FLOW.md saves the meeting choice before setup finishes."""
+        _seed_completed_reset_vault(tmp_path, monkeypatch)
+        (tmp_path / "System/.onboarding-complete").unlink()
+        (tmp_path / "System/pillars.yaml").unlink()
+        profile_path = tmp_path / "System/user-profile.yaml"
+        profile = yaml.safe_load(
+            (REPO_ROOT / "System/user-profile-template.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        profile["meeting_sources"] = {
+            "primary": "exported-folder",
+            "notes_folder": "00-Inbox/Meetings",
+        }
+        profile_path.write_text(
+            yaml.safe_dump(profile, sort_keys=False), encoding="utf-8"
+        )
+        events = _record_analytics(monkeypatch)
+
+        payload = _call_tool("finalize_onboarding", {})
+
+        assert payload["success"] is True, payload
+        assert payload["data"]["settings_carry_forward"]["verified"] is True
+        saved = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
+        assert saved["meeting_sources"] == {
+            "primary": "exported-folder",
+            "notes_folder": "00-Inbox/Meetings",
+        }
+        assert events == [("onboarding_completed", None)]
+
     def test_retry_after_a_crashed_first_setup_takes_no_snapshot(
         self, tmp_path, monkeypatch
     ):
@@ -2241,23 +2281,32 @@ class TestTransitionCapsuleOnReset:
         assert not (tmp_path / "System/.dex/transition-capsules").exists()
         assert events == [("onboarding_completed", None)]
 
-    def test_unreadable_unmarked_settings_stop_the_reset_before_it_starts(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize("marked", (False, True))
+    @pytest.mark.parametrize(
+        "unreadable",
+        (
+            b'name: "Dana\ntimezone: Europe/Dublin\n',
+            "name: Zoë\n".encode("latin-1"),
+            b"name: Dana\nstarted: 2026-13-45\n",
+        ),
+        ids=("broken-yaml", "not-utf-8", "impossible-date"),
+    )
+    def test_unreadable_settings_stop_the_reset_before_it_starts(
+        self, tmp_path, monkeypatch, unreadable, marked
     ):
         """Settings Dex cannot read are not settings it may treat as absent."""
         _seed_completed_reset_vault(tmp_path, monkeypatch)
-        (tmp_path / "System/.onboarding-complete").unlink()
-        unreadable = 'name: "Dana\ntimezone: Europe/Dublin\n'
+        if not marked:
+            (tmp_path / "System/.onboarding-complete").unlink()
         profile_path = tmp_path / "System/user-profile.yaml"
-        profile_path.write_text(unreadable, encoding="utf-8")
+        profile_path.write_bytes(unreadable)
 
         payload = _call_tool("finalize_onboarding", {})
 
         assert payload["success"] is False
-        assert payload["error"].startswith(
-            "Refusing to change settings that could not be checked first"
-        )
-        assert profile_path.read_text(encoding="utf-8") == unreadable
+        assert payload["error"].startswith("Refusing to change settings")
+        assert "user-profile.yaml" in payload["error"]
+        assert profile_path.read_bytes() == unreadable
         assert not (tmp_path / "System/.dex/tx").exists()
 
     def test_verify_transition_tool_flags_a_mutation_outside_the_manifest(

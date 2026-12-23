@@ -69,7 +69,7 @@ Say this honestly — do not promise more:
   In `System/pillars.yaml`, `priority_limits` survives, and a pillar kept under
   the same name keeps its keywords and description. This includes a folder Dex
   Desktop set up, which has settings but no completion marker. Only a vault whose
-  profile was never filled in is built from the answers alone.
+  profile still matches the starting template is built from the answers alone.
 - **Added if missing:** any folders and starter files the new role needs.
   Finalizing only creates what is not already there.
 - **Left alone:** every existing folder and file. A reset does not rename, merge

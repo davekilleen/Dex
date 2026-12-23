@@ -118,10 +118,11 @@ as your time zone, working hours and journal choice, went blank, and no copy was
 kept.
 
 **What this fixes for you:** everything you do not answer again now stays as it
-was, and rooms you turned off stay off. Dex takes a snapshot of your settings
-first, checks the result against it, and can put it back. If Dex cannot read
-your saved settings, it stops instead of writing over them. Settings an earlier
-reset already blanked are not brought back.
+was, and rooms you turned off stay off. The same goes for a meeting tool or
+notes folder you picked while setting up for the first time. Dex takes a
+snapshot of your settings first, checks the result against it, and can put it
+back. If Dex cannot read your saved settings, it stops instead of writing over
+them. Settings an earlier reset already blanked are not brought back.
 
 ### A skills gap can now point to work you already did
 

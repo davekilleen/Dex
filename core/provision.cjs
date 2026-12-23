@@ -1461,7 +1461,7 @@ function provision(options) {
     const onboardingCompleted = fs.existsSync(markerPath);
     // A folder Dex Desktop set up holds saved settings without the marker.
     // Recovery above has already rolled back anything an interrupted setup
-    // wrote, so a filled-in profile here was never left by a crash.
+    // wrote, so a profile holding saved settings was never left by a crash.
     let carriedFrom = null;
     if (onboardingCompleted) carriedFrom = 'completion-marker';
     else if (capabilityAuthority.profile_holds_answers === true) carriedFrom = 'filled-in-profile';

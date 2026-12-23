@@ -6061,8 +6061,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/reset/SKILL.md",
-        "sha256": "66a821b1da51c830d9f17991524d408c4988e805530b19c25be581af8f41c25d",
-        "byte_size": 6419
+        "sha256": "a9853ed80d8d81c05d6766357656d1be6fabb9574173d94daa9e4688487f564a",
+        "byte_size": 6435
       },
       "value": "Restructure an existing Dex vault for a new role or changed preferences, without losing data.",
       "jobs_served": [

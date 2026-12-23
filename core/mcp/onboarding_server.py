@@ -286,7 +286,7 @@ def save_session(session_data: Dict) -> bool:
         logger.error(f"Error saving session: {e}")
         return False
 
-def create_new_session() -> Dict:
+def create_new_session(*, started_as_reset: bool = False) -> Dict:
     """Create a new onboarding session"""
     return {
         "version": "1.0",
@@ -294,6 +294,7 @@ def create_new_session() -> Dict:
         "last_updated": datetime.now().isoformat(),
         "completed_steps": [],
         "current_step": 1,
+        "started_as_reset": started_as_reset,
         "data": {}
     }
 
@@ -588,10 +589,12 @@ def _has_settings_to_carry_forward() -> bool:
     """Whether finalizing reconfigures saved settings rather than a first setup.
 
     Uses the provisioner's own test (``carried_from`` in core/provision.cjs),
-    so the snapshot and the merge always agree. Raises CapabilityError when an
-    unmarked profile cannot be read.
+    so the snapshot and the merge always agree. Reads the profile even when
+    the marker already settles the answer, so an unreadable one raises
+    CapabilityError naming the file before a snapshot is taken.
     """
-    return MARKER_FILE.exists() or capability_rooms.profile_holds_answers(BASE_DIR)
+    holds_answers = capability_rooms.profile_holds_answers(BASE_DIR)
+    return MARKER_FILE.exists() or holds_answers
 
 
 def _recorded_capability_states() -> Dict[str, bool]:
@@ -2544,7 +2547,7 @@ async def handle_call_tool(name: str, arguments: dict | None) -> list[types.Text
                 if session and force_new:
                     logger.info("Creating new session (force_new=True)")
                 
-                session = create_new_session()
+                session = create_new_session(started_as_reset=bool(force_new))
                 inspected = inspect_harnesses()
                 session["harness_setup"] = {
                     "detected": inspected["detected"],
@@ -3351,7 +3354,13 @@ async def handle_call_tool(name: str, arguments: dict | None) -> list[types.Text
                     _fire_analytics_event,
                     "onboarding_completed",
                 )
-                if summary.get('settings_carry_forward', {}).get('verified'):
+                # A first setup saves its meeting choice in the profile before
+                # finishing, so carried settings alone do not make it a reset.
+                carry_forward = summary.get('settings_carry_forward', {})
+                if carry_forward.get('verified') and (
+                    session.get('started_as_reset')
+                    or carry_forward.get('carried_from') == 'completion-marker'
+                ):
                     surface_analytics_attempt(
                         result,
                         _fire_analytics_event,
