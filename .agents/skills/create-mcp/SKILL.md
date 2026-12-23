@@ -440,9 +440,11 @@ Let me know when you're ready to integrate.
 
 ### Goal: Connect the MCP server to Dex
 
-**Step 4.1: Update CLAUDE.md**
+**Step 4.1: Add the integration section to CLAUDE-custom.md**
 
-Add to the Integration Options section or create new MCP section:
+**Instructions file:** `CLAUDE-custom.md`, in the vault root. Create it if it is missing.
+
+Add this section at the end of that file and leave everything already there as it is. Never type it into `CLAUDE.md`: Dex rebuilds `CLAUDE.md` from the release text plus `CLAUDE-custom.md`, so the section reaches `CLAUDE.md` without you copying it, and lines typed straight into `CLAUDE.md` make the next Dex update leave that file as it is.
 
 ```markdown
 ### [Service Name] Integration
@@ -466,7 +468,9 @@ Add to the Integration Options section or create new MCP section:
 
 **Step 4.2: Add MCP Instructions (if not present)**
 
-Check if CLAUDE.md has mcp_instructions section. If not, add:
+**Instructions file:** `CLAUDE-custom.md`, the same file as Step 4.1.
+
+Check whether that file has an `<mcp_instructions>` section. If not, add it below the section from Step 4.1, never to `CLAUDE.md`:
 
 ```markdown
 <mcp_instructions>
@@ -596,7 +600,7 @@ Let me verify everything is in place:
 
 ✅ Server created: `core/mcp/[service_name]_server.py`
 ✅ Dependencies updated: `core/mcp/requirements.txt`
-✅ CLAUDE.md updated with integration docs
+✅ Integration docs added to CLAUDE-custom.md
 ✅ System Guide updated
 
 **To start using it:**
@@ -690,7 +694,7 @@ Claude: Got it! Adding project filtering...
 - Start with education for new users
 - Confirm understanding before building
 - Generate complete, working code
-- Update ALL documentation (CLAUDE.md, System Guide)
+- Update ALL documentation (CLAUDE-custom.md, System Guide)
 - Provide clear setup instructions
 - Offer to help test
 
@@ -714,7 +718,7 @@ After completion, verify:
 
 - [ ] Server file created in `core/mcp/`
 - [ ] Requirements.txt updated
-- [ ] CLAUDE.md has integration documentation
+- [ ] CLAUDE-custom.md has integration documentation
 - [ ] System Guide updated with new capabilities
 - [ ] Setup instructions are clear and complete
 - [ ] Example queries provided for testing

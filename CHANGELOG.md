@@ -9,6 +9,28 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Adding a tool no longer holds back your next update
+
+When Dex connected a tool for you with `/create-mcp` or `/integrate-mcp`, or
+set up a shared workflow with `/diff-adopt`, it wrote its notes about the new
+tool or workflow straight into `CLAUDE.md`. Dex rebuilds that file at every
+update from its own text plus your `CLAUDE-custom.md`, and it will not
+overwrite lines it finds only there. So the next update finished but left
+`CLAUDE.md` as it was, without the release's new instructions, and asked you
+to move the lines.
+
+**What this fixes for you:**
+
+* **The notes now go in `CLAUDE-custom.md`**, the file for your own
+  instructions. Dex copies them into `CLAUDE.md`, and updates keep them.
+* **`/diff-remove` takes a workflow's notes out of `CLAUDE-custom.md`**, so
+  they do not come back. It still removes notes an earlier adoption left in
+  `CLAUDE.md`.
+
+Notes these commands already wrote into `CLAUDE.md` stay there until they are
+moved. If an update says it kept `CLAUDE.md`, ask Dex to carry the listed
+lines into `CLAUDE-custom.md`.
+
 ### A goal's percentage now follows its milestones
 
 Finishing one numbered weekly priority saved 0% over the progress on the quarter

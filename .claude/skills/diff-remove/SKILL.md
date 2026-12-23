@@ -5,7 +5,7 @@ description: "Remove a previously adopted DexDiff workflow — deletes its gener
 
 ## What This Command Does
 
-**In plain English:** Undo a DexDiff adoption. Removes the skills, CLAUDE.md sections, and templates that were created when you adopted a workflow. Your data (meeting notes, people pages, etc.) is never deleted.
+**In plain English:** Undo a DexDiff adoption. Removes the skills, instruction sections, and templates that were created when you adopted a workflow. Your data (meeting notes, people pages, etc.) is never deleted.
 
 **When to use it:**
 - You adopted a workflow and want to remove it
@@ -64,7 +64,7 @@ Stop here. Do not attempt to guess what to delete.
 Extract:
 - `files_created` — every file created during adoption
 - `folders_created` — every folder created
-- `claude_md_sections` — every CLAUDE.md section title added
+- `claude_md_sections` — the title of every instruction section the adoption added
 
 ### Step 3: Check What Still Exists
 
@@ -72,8 +72,9 @@ For each file in `files_created`:
 - Check if the file still exists
 - If it's been modified since adoption, flag it
 
-For each CLAUDE.md section in `claude_md_sections`:
-- Check if the section title still appears in CLAUDE.md
+For each title in `claude_md_sections`:
+- Check if a heading with that title is in `CLAUDE-custom.md`
+- If it is not there, check `CLAUDE.md`: an adoption made by an older Dex typed its section straight into that file
 
 ### Step 4: Preview the Removal
 
@@ -84,7 +85,7 @@ Removing [diff_name] will:
     - .claude/skills/meeting-prep/SKILL.md
     - .claude/skills/process-meeting/SKILL.md
 
-  Remove from CLAUDE.md:
+  Remove from CLAUDE-custom.md:
     - "Meeting Workflow" section
 
   NOT deleted (your data is safe):
@@ -105,12 +106,18 @@ For each file in `files_created`:
 - If the parent directory is now empty AND inside `.claude/skills/`, delete the empty directory
 - Do NOT delete directories outside `.claude/skills/`
 
-### Step 6: Remove CLAUDE.md Sections
+### Step 6: Remove Instruction Sections
+
+**Instructions file:** `CLAUDE-custom.md`, in the vault root.
 
 For each section in `claude_md_sections`:
-- Search CLAUDE.md for a heading with that title
+- Search that file for a heading with that title
 - Remove the heading and all content until the next heading of equal or higher level
-- If the section can't be found, skip and note it
+- Leave everything else in the file as it is
+- If the heading is not there but is in `CLAUDE.md`, an older Dex typed the section straight into `CLAUDE.md`: remove it from `CLAUDE.md` the same way
+- If the section can't be found in either file, skip and note it
+
+Never remove a section from `CLAUDE.md` while it is still in `CLAUDE-custom.md`: Dex rebuilds `CLAUDE.md` from the release text plus `CLAUDE-custom.md`, so the section leaves `CLAUDE.md` without you deleting it there, and a section removed only from `CLAUDE.md` comes back at the next Dex update.
 
 ### Step 7: Clean Up
 
@@ -122,7 +129,7 @@ Delete `.dex/adoptions/$ARGUMENTS.json`.
 Done. [diff_name] removed.
 
   Files deleted: [count]
-  CLAUDE.md sections removed: [count]
+  Instruction sections removed: [count]
   Your data in [folders] was not touched.
 ```
 

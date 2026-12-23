@@ -315,7 +315,7 @@ Example config:
 Run `/create-mcp` to create a new MCP server integration through a guided wizard. No coding required — describe what you want to connect, and the wizard will:
 1. Design the integration with you
 2. Generate the MCP server code
-3. Update CLAUDE.md and System Guide
+3. Update CLAUDE-custom.md and System Guide
 4. Provide setup instructions
 
 ### Naming Your Custom MCP Servers (Important for Updates)
