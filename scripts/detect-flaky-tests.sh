@@ -35,12 +35,18 @@ run_pytest_pass() {
     return 1
   fi
 
+  # pytest separates its summary counts with commas ("87 failed, 6964 passed,
+  # 2 deselected, 1 warning in 628.93s"), so only the last count is a bare word,
+  # and that one is often an uncounted "deselected" or "warning". Matching bare
+  # words alone read the whole suite as zero tests.
   local outcome_count
   outcome_count="$(
     awk '
       {
         for (i = 1; i < NF; i++) {
-          if ($i ~ /^[0-9]+$/ && $(i + 1) ~ /^(passed|failed|skipped|xfailed|xpassed|error|errors)$/) {
+          outcome = $(i + 1)
+          sub(/,$/, "", outcome)
+          if ($i ~ /^[0-9]+$/ && outcome ~ /^(passed|failed|skipped|xfailed|xpassed|error|errors)$/) {
             total += $i
           }
         }

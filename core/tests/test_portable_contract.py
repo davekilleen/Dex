@@ -1072,6 +1072,10 @@ def _gate_fixture(tmp_path: Path) -> Path:
     root = tmp_path / "repository"
     root.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    # Git on a Linux runner cannot guess an author from the host name, so the
+    # commit below needs an identity of its own.
+    subprocess.run(["git", "config", "user.name", "Dex Tests"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "tests@example.com"], cwd=root, check=True)
     for relative in (
         "scripts/check-portable-contract.py",
         "scripts/check-portable-contract.sh",
