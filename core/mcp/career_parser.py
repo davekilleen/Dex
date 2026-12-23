@@ -307,6 +307,29 @@ def extract_bullet_list_under_heading(content: str, heading: str) -> List[str]:
     return items
 
 
+def extract_plain_list_competencies(section: str) -> List[Dict[str, Any]]:
+    """
+    Turn a section's plain bullets into competencies, one per top-level bullet.
+    
+    Indented bullets become further requirements of the bullet above them.
+    """
+    competencies = []
+    for line in section.split('\n'):
+        match = re.match(r'(\s*)- (.+)', line)
+        if not match:
+            continue
+        text = match.group(2).strip()
+        if match.group(1) and competencies:
+            competencies[-1]["target_level_requirements"].append(text)
+        else:
+            competencies.append({
+                "category": text,
+                "target_level_requirements": [text]
+            })
+    
+    return competencies
+
+
 # ============================================================================
 # EVIDENCE FILE PARSING
 # ============================================================================
@@ -473,6 +496,10 @@ def parse_ladder_file(filepath: Path) -> Dict[str, Any]:
                 "category": comp_name,
                 "target_level_requirements": requirements
             })
+    
+    # career-setup keeps a plain list when the person names no categories.
+    if not competencies:
+        competencies = extract_plain_list_competencies(target_section)
     
     return {
         "filepath": str(filepath),

@@ -48,6 +48,9 @@ core/mcp/
 - List of competencies with requirements
 - Competency count
 
+Reads the `## Target Level: <level>` section. Each `###` heading with bullets is a
+competency; if there are none, each plain bullet is one.
+
 ### 3. `analyze_coverage()`
 **Purpose:** Map evidence to competencies and calculate coverage
 
@@ -121,6 +124,7 @@ records, or says it is unknown.
 **Purpose:** Score readiness from evidence, high-impact goals, skills and time in role
 
 Needs `Career_Ladder.md` (created by `/career-setup`); without it no score is given.
+If no target-level expectations can be read from it, the tool says so and gives no score.
 
 ## How `/career-coach` Uses It
 

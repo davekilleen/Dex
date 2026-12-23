@@ -1331,6 +1331,20 @@ async def handle_promotion_readiness_score(arguments: dict) -> list[types.TextCo
             CAREER_TRACKING_OFF_MESSAGE,
             note="Run /career-setup to create your career ladder",
         )
+
+    # Scoring an unread ladder would report every skill as missing.
+    ladder_data = parse_ladder_file(LADDER_FILE)
+    competencies = ladder_data.get("competencies") or []
+    if not competencies:
+        return _feature_response(
+            CAREER_LADDER_FEATURE,
+            "broken",
+            "Dex could not read any target-level expectations in your career ladder, "
+            "so it gave no promotion score.",
+            error=ladder_data.get("error", "No target-level expectations found"),
+            note="List each expectation as a bullet under '## Target Level: <your target level>' "
+            "in Career_Ladder.md",
+        )
     
     score_breakdown = {}
     
@@ -1372,9 +1386,7 @@ async def handle_promotion_readiness_score(arguments: dict) -> list[types.TextCo
     }
     
     # 3. Skills Coverage (0-25 points)
-    ladder_data = parse_ladder_file(LADDER_FILE)
-    competencies = ladder_data.get("competencies") or []
-    coverage_analysis = analyze_competency_coverage(evidence_files, competencies) if competencies else {}
+    coverage_analysis = analyze_competency_coverage(evidence_files, competencies)
     skills_score = _score_skills_from_coverage(coverage_analysis, len(competencies))
     score_breakdown['skills_coverage'] = {
         'score': skills_score,
