@@ -9,6 +9,24 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### `/xray` now shows you where your own rules are safe
+
+Ask `/xray` how to customize Dex and it told you to type your rules into
+`CLAUDE.md`, and promised they would survive updates. The rules did survive,
+but the next update then left `CLAUDE.md` as it was, without the release's new
+instructions, and asked you to move your lines.
+
+**What this fixes for you:**
+
+* **`/xray` now sends you to `CLAUDE-custom.md`**, the file for your own
+  instructions. Dex copies your rules into `CLAUDE.md` when you send your next
+  message, and updates keep them.
+* **It gives a truer size for `CLAUDE.md`**, the instructions Dex reads in every
+  chat: more than twice what it said before.
+
+If you already typed rules into `CLAUDE.md` on its advice, ask Dex to move them
+to `CLAUDE-custom.md`.
+
 ### Adding a tool no longer holds back your next update
 
 When Dex connected a tool for you with `/create-mcp` or `/integrate-mcp`, or

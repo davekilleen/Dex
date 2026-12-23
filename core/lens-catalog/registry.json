@@ -1576,8 +1576,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/xray/SKILL.md",
-        "sha256": "f3c3a2814cb46fee020241d06ffb5ced5ef0e0a7e65f36cc01084f4c5e63e596",
-        "byte_size": 25294
+        "sha256": "926062c69b0edde4e13df2b1b6c5d36d6731aab40265d824c7b059af26962315",
+        "byte_size": 26022
       },
       "value": "Explains what the system just did and why \u2014 which files it read, which tools ran, what was loaded before the conversation even started \u2014 so the person learns their own setup instead of trusting it blindly.",
       "jobs_served": [
