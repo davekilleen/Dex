@@ -816,7 +816,7 @@ Company pages aggregate context about organizations you interact with.
 | Section | Source | How It Works |
 |---------|--------|--------------|
 | **Key Contacts** | Person pages | People whose page names the company or links to it with `works_at` |
-| **Meeting History** | `00-Inbox/Meetings/` | Meetings where attendee emails match company domains |
+| **Meeting History** | `00-Inbox/Meetings/` | Meetings that name the company or match its domains |
 | **Related Tasks** | `03-Tasks/Tasks.md` | Tasks that reference the company page |
 
 ### MCP Tools for Companies
@@ -837,7 +837,7 @@ Add the `Company Page` field to person pages:
 
 When you run `refresh_company`, all people with this field will appear in the company's Key Contacts section.
 
-People pages Dex creates from your meetings carry a `works_at` link to the company instead. Those people appear too, marked "(suggested)" when Dex guessed the link from an email domain. A different company typed on the person's page wins over a suggested link.
+Dex marks a company it infers from a work email as "(suggested)" in the Company field on a new external person page. A suggested company link still appears in Key Contacts as "(suggested)". A company you type on the person's page wins over a suggestion, and a confirmed link still counts. Dex matches the full company name or a link to its page, not part of a name. Someone at "Acme Inc" also counts for Acme, unless Acme Inc has a company page of its own.
 
 ### Domain Matching
 
@@ -847,7 +847,7 @@ Add domains to company pages for automatic meeting detection:
 | **Domains** | acme.com, acmecorp.com |
 ```
 
-Meetings with attendees from these email domains will appear in Meeting History.
+Meetings with attendees from these email domains will appear in Meeting History, and so will meetings that mention the full company name. When a similar company has its own page, such as Acme Labs beside Acme, each meeting goes to the company it names.
 
 ### Example Workflow
 

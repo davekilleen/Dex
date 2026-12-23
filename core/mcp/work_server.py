@@ -1632,6 +1632,26 @@ def read_all_people_pages() -> List[Dict[str, Any]]:
     return pages
 
 
+_LEGAL_FORM_RE = re.compile(
+    r'(?: (?:inc|incorporated|corp|corporation|co|company|ltd|limited|llc|llp|plc|gmbh|ag|sa|bv))+$'
+)
+
+
+def _company_key(value: str) -> str:
+    """Return one comparison key for a company's name, page link or page path."""
+    link = re.fullmatch(r'\[[^\[\]]*\]\((.+)\)', value.strip())
+    target = link.group(1).strip('<>') if link else value
+    if target.casefold().endswith('.md'):
+        target = f'[[{target}]]'
+    name = canonical_relationship_target(target).removeprefix('[[').removesuffix(']]')
+    return re.sub(r'[\s_,.]+', ' ', fold(name)).strip()
+
+
+def _company_page_stems() -> Dict[str, str]:
+    """Map each company page's comparison key to its file name without ``.md``."""
+    return {_company_key(page.stem): page.stem for page in COMPANIES_DIR.glob('*.md')}
+
+
 def find_people_at_company(
     company_name: str,
     parsed_people: Optional[List[Dict[str, Any]]] = None,
@@ -1650,17 +1670,25 @@ def find_people_at_company(
     """
     people = []
     page_stem = page_stem or company_name.replace(' ', '_')
-    names = {
-        value.lower().replace('_', ' ') for value in (company_name, page_stem)
-    }
+    own_keys = {_company_key(value) for value in (company_name, page_stem)}
     page_link = fold(canonical_relationship_target(f'[[{page_stem}]]'))
 
     if parsed_people is None:
         parsed_people = read_all_people_pages()
 
+    def names_this_company(value: str) -> bool:
+        key = _company_key(value)
+        # "Acme Inc" is Acme, unless Acme Inc has a page of its own.
+        return key in own_keys or (
+            _LEGAL_FORM_RE.sub('', key) in own_keys and key not in _company_page_stems()
+        )
+
     for person in parsed_people:
-        company = (person.get('company') or '').lower()
-        company_page = (person.get('company_page') or '').lower().replace('_', ' ')
+        company = person.get('company') or ''
+        company_page = person.get('company_page') or ''
+        # The sync field describes the guess; only the relationship can confirm it.
+        if company.endswith(' (suggested)'):
+            company = ''
         link_statuses = {
             edge['status']
             for edge in person.get('works_at') or []
@@ -1668,7 +1696,10 @@ def find_people_at_company(
         }
 
         if (
-            any(name in company or name in company_page for name in names)
+            names_this_company(company)
+            or names_this_company(
+                company_page if company_page.startswith('[') else f'[[{company_page}]]'
+            )
             or 'confirmed' in link_statuses
         ):
             people.append(person)
@@ -2506,32 +2537,39 @@ def _table_cell(value: str) -> str:
     return value.replace('|', '\\|')
 
 
-def find_meetings_for_company(company_name: str, domains: List[str]) -> List[Dict[str, Any]]:
-    """Find meetings that involve people from a company"""
+def find_meetings_for_company(
+    company_name: str, domains: List[str], page_stem: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Find meetings that name a company in full or mention one of its domains."""
     meetings = []
     roots = [get_meetings_dir(), get_archived_meetings_dir()]
-    if not any(root.exists() for root in roots):
-        return meetings
+    page_stem = page_stem or company_name.replace(' ', '_')
+    own_keys = {_company_key(value) for value in (company_name, page_stem)}
+    similar = [
+        stem for key, stem in _company_page_stems().items()
+        if key not in own_keys and any(own in key for own in own_keys)
+    ]
 
-    company_name_lower = company_name.lower()
+    def any_of(names: List[str]) -> str:
+        return '|'.join(
+            r',?[\s_]+'.join(map(re.escape, words))
+            for name in names
+            if (words := re.findall(r'[^\s_,]+', fold(name)))
+        )
+
+    # Similar names come first so "Acme Labs" is read whole, never as "Acme".
+    name_match = re.compile(
+        rf'(?<![\w-])(?:(?:{any_of(similar) or "(?!)"})|(?P<own>{any_of([company_name, page_stem])}))(?![\w-])'
+    )
+    domain_match = re.compile(
+        rf'(?<![\w-])(?:{any_of(domains) or "(?!)"})(?![\w-]|\.\w)'
+    )
 
     for meeting_file in _iter_meeting_note_files(roots[0]) + _iter_meeting_note_files(roots[1]):
         content = read_vault_text(meeting_file)
-        content_lower = content.lower()
-
-        # Check if company name or any domain appears in meeting
-        matches = company_name_lower in content_lower
-        if not matches:
-            for domain in domains:
-                if domain.lower() in content_lower:
-                    matches = True
-                    break
-
-        if matches:
-            # Extract meeting info
-            entry = _parse_meeting_file_python(
-                content, meeting_file.name, str(meeting_file)
-            )
+        text = fold(content)
+        if domain_match.search(text) or any(m['own'] for m in name_match.finditer(text)):
+            entry = _parse_meeting_file_python(content, meeting_file.name, str(meeting_file))
             meetings.append({
                 'date': _meeting_day(entry['date'], meeting_file),
                 'title': entry['title'],
@@ -2563,16 +2601,9 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
     content = read_vault_text(filepath)
     company_name = filepath.stem.replace('_', ' ')
     
-    # Get domains for meeting matching
-    domains = get_company_domains(filepath)
-    
-    # Find people at this company
-    people = find_people_at_company(
-        _structured_company_fields(filepath)[0], page_stem=filepath.stem
-    )
-    
-    # Find related meetings
-    meetings = find_meetings_for_company(company_name, domains)
+    name, domains = _structured_company_fields(filepath)
+    people = find_people_at_company(name, page_stem=filepath.stem)
+    meetings = find_meetings_for_company(name, domains, page_stem=filepath.stem)
     
     # Find related tasks
     tasks = find_tasks_for_page(company_path)
@@ -2598,7 +2629,7 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
     
     # Build Meeting History section
     meetings_section = "## Meeting History\n\n"
-    meetings_section += "<!-- Auto-populated from meetings where attendee emails match domains -->\n\n"
+    meetings_section += "<!-- Auto-populated from meetings that name this company or match its domains -->\n\n"
     if meetings:
         meetings_section += "| Date | Topic | Link |\n"
         meetings_section += "|------|-------|------|\n"
@@ -2606,7 +2637,7 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
             meetings_section += f"| {meeting['date'] or '-'} | {_table_cell(meeting['title'])} | [{meeting['date'] or 'Open'}]({meeting['filepath']}) |\n"
     else:
         meetings_section += "*No meetings found. Add domains to this company page for automatic matching.*\n"
-    meetings_section += "\n*Meetings detected by email domain matching*"
+    meetings_section += "\n*Meetings matched by company or domain*"
     
     # Build Related Tasks section
     tasks_section = "## Related Tasks\n\n"
