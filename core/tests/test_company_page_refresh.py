@@ -7,7 +7,10 @@ meeting with a cut-off file name as its date and ``---`` as its title.
 
 from __future__ import annotations
 
+import re
+import shutil
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 
@@ -44,10 +47,10 @@ def _add_person(
     company: str | None = None,
     works_at: str | None = None,
     status: str = "suggested",
+    file_stem: str | None = None,
 ) -> None:
-    page = (
-        vault / "05-Areas" / "People" / "External" / f"{name.replace(' ', '_')}.md"
-    )
+    file_stem = file_stem or name.replace(" ", "_")
+    page = vault / "05-Areas" / "People" / "External" / f"{file_stem}.md"
     page.write_text(render_person_page(name, company=company), encoding="utf-8")
     if works_at:
         upsert_frontmatter(
@@ -71,6 +74,42 @@ def _table_rows(vault: Path, heading: str, company: str = "Acme_Inc") -> list[st
     section = page.read_text(encoding="utf-8").split(f"## {heading}\n")[1]
     section = section.split("\n## ")[0]
     return [line for line in section.splitlines() if line.startswith("| ")][1:]
+
+
+def _where_links_lead(vault: Path, heading: str) -> dict[str, str | None]:
+    """Follow each row's link from the company page, as a Markdown viewer does.
+
+    A viewer splits a table row at each pipe with no backslash before it, reads
+    a link target up to the first space, decodes its percent signs and looks
+    for the file from the page's own folder. Returns the vault path reached for
+    each link's text, or None when it reaches no file. A row with no link in
+    any one cell is returned whole, with None.
+    """
+    page_folder = vault / "05-Areas" / "Companies"
+    reached: dict[str, str | None] = {}
+    for row in _table_rows(vault, heading):
+        cells = [cell.replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", row)]
+        link = next(
+            (
+                found
+                for cell in cells
+                if (
+                    found := re.search(
+                        r"\[([^\]]*)\]\(((?:[^\s()]|\([^\s()]*\))+)\)", cell
+                    )
+                )
+            ),
+            None,
+        )
+        if link is None:
+            reached[row] = None
+            continue
+        note = (page_folder / unquote(link[2])).resolve()
+        found_in_vault = note.is_file() and note.is_relative_to(vault.resolve())
+        reached[link[1]] = (
+            note.relative_to(vault.resolve()).as_posix() if found_in_vault else None
+        )
+    return reached
 
 
 def test_company_refresh_lists_people_whose_pages_say_they_work_there(
@@ -212,3 +251,61 @@ def test_company_refresh_keeps_the_usual_ways_to_write_one_company(vault: Path) 
     assert [
         row.split(" | ")[1] for row in _table_rows(vault, "Meeting History", "Northwind")
     ] == ["Northwind Labs joins Northwind", "Renewal", "Scope", "Northwind kickoff"]
+
+
+def test_company_refresh_links_reach_each_note_after_the_vault_moves(
+    vault: Path,
+) -> None:
+    """Every contact and meeting row holds a link that opens its note.
+
+    Source: a fault found on 2026-12-23 by rendering a refreshed page built
+    from made-up data. Each row held the note's full path on that computer, so
+    no link survived moving or syncing the vault. Markdown also ends a target
+    at the first space, so a note named the way the guide names one, such as
+    "2026-06-12 - Pricing review.md", showed as raw text.
+    """
+    _add_person(vault, "Rita Lee", company="Acme, Inc.")
+    # The file name Dex gives a second Jane Doe when one already has a page.
+    _add_person(
+        vault, "Jane Doe", company="Acme, Inc.", file_stem="Jane_Doe_(acme.com)"
+    )
+    # A display name as a video call shows it.
+    _add_person(
+        vault, "Dee Park | Acme", company="Acme, Inc.", file_stem="Dee_Park"
+    )
+    notes = {
+        "00-Inbox/Meetings/2026-06-12 - Pricing review.md": (
+            "# Pricing review\n\nPricing call with jane@acme.com.\n"
+        ),
+        # As the background sync writes it: dated folder, no spaces.
+        "00-Inbox/Meetings/2026-06-08/acme-kickoff.md": (
+            "---\ndate: 2026-06-08\ntime: 10:00\ntype: meeting-note\n"
+            'title: "Acme kickoff"\n'
+            "attendees:\n  - name: Jane Doe\n    email: jane@acme.com\n---\n\n"
+            "# Acme kickoff\n\n**Date:** 2026-06-08 10:00\n"
+        ),
+        "07-Archives/Meetings/2026-05-20 - Q2 plan (draft).md": (
+            "# Q2 plan (draft)\n\nRenewal owner: jane@acme.com.\n"
+        ),
+    }
+    for path, text in notes.items():
+        note = vault / path
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(text, encoding="utf-8")
+
+    work_server.refresh_company_page("Acme_Inc")
+    moved = vault / "Synced copy"
+    moved.mkdir()
+    for folder in ("00-Inbox", "05-Areas", "07-Archives"):
+        shutil.move(vault / folder, moved / folder)
+
+    assert _where_links_lead(moved, "Key Contacts") == {
+        "Rita Lee": "05-Areas/People/External/Rita_Lee.md",
+        "Jane Doe": "05-Areas/People/External/Jane_Doe_(acme.com).md",
+        "Dee Park | Acme": "05-Areas/People/External/Dee_Park.md",
+    }
+    assert _where_links_lead(moved, "Meeting History") == {
+        "2026-06-12": "00-Inbox/Meetings/2026-06-12 - Pricing review.md",
+        "2026-06-08": "00-Inbox/Meetings/2026-06-08/acme-kickoff.md",
+        "2026-05-20": "07-Archives/Meetings/2026-05-20 - Q2 plan (draft).md",
+    }

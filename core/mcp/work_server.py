@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 try:
     import yaml
@@ -2537,6 +2537,20 @@ def _table_cell(value: str) -> str:
     return value.replace('|', '\\|')
 
 
+def _page_link(label: str, target: str, from_page: Path) -> str:
+    """Return a Markdown link from one vault page to another, for a table cell.
+
+    The target is relative to the linking page, so the link still opens after
+    the vault folder moves or syncs to another computer. It is percent-encoded
+    because Markdown ends an unencoded target at the first space.
+    """
+    relative = Path(os.path.relpath(target, from_page.parent)).as_posix()
+    # Parentheses are encoded although a URL path allows them: an unmatched one
+    # ends the target early. The other punctuation stays readable.
+    encoded = quote(relative, safe="/!$&'*+,;=:@")
+    return f'[{_table_cell(label)}]({encoded})'
+
+
 def find_meetings_for_company(
     company_name: str, domains: List[str], page_stem: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
@@ -2617,7 +2631,7 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
         contacts_section += "| Name | Role | Last Interaction |\n"
         contacts_section += "|------|------|------------------|\n"
         for person in people:
-            name_link = f"[{person['name']}]({person['filepath']})"
+            name_link = _page_link(person['name'], person['filepath'], filepath)
             role = person.get('role') or '-'
             last = person.get('last_interaction') or '-'
             if person.get('suggested'):
@@ -2634,7 +2648,8 @@ def refresh_company_page(company_path: str) -> Dict[str, Any]:
         meetings_section += "| Date | Topic | Link |\n"
         meetings_section += "|------|-------|------|\n"
         for meeting in meetings:
-            meetings_section += f"| {meeting['date'] or '-'} | {_table_cell(meeting['title'])} | [{meeting['date'] or 'Open'}]({meeting['filepath']}) |\n"
+            link = _page_link(meeting['date'] or 'Open', meeting['filepath'], filepath)
+            meetings_section += f"| {meeting['date'] or '-'} | {_table_cell(meeting['title'])} | {link} |\n"
     else:
         meetings_section += "*No meetings found. Add domains to this company page for automatic matching.*\n"
     meetings_section += "\n*Meetings matched by company or domain*"

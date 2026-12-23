@@ -220,7 +220,7 @@ def test_work_company_refresh_only_replaces_existing_sections_and_keeps_raw_foot
     assert result["success"] is True
     text = page.read_text(encoding="utf-8")
     assert "User note." in text
-    assert f"| [Pat]({pat}) | Lead | 2026-07-22 |" in text
+    assert "| [Pat](../People/External/Pat.md) | Lead | 2026-07-22 |" in text
     assert "## Meeting History" not in text
     assert "## Related Tasks" not in text
     assert "<!-- dex:auto:" not in text

@@ -35,6 +35,18 @@ as the title.
 
 Refresh a company page to see it; pages you do not refresh stay as they are.
 
+### Links on a company page open the note
+
+Refreshing a company page wrote each contact and meeting as a link to where
+the file sat on your computer. A meeting note with a space in its file name,
+such as "2026-12-12 - Pricing review.md", showed as plain text, not a link.
+The other links stopped working once the vault moved or synced to another
+computer.
+
+**What this fixes for you:** every contact and meeting on a refreshed company
+page is a link that opens its note, wherever your vault lives. Refresh a
+company page to see it; pages you do not refresh stay as they are.
+
 ### Career tools count the work you have finished
 
 The career tools never looked at your finished tasks, and missed a goal you
