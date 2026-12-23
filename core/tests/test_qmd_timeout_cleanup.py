@@ -73,6 +73,11 @@ def _availability(qmd: str) -> None:
     assert qmd_query.is_qmd_available() is False
 
 
+def _model_check(qmd: str) -> None:
+    qmd_query._qmd_models_complete = False
+    assert qmd_query.missing_qmd_models() == {"embedding", "generation", "reranking"}
+
+
 def _reindex(qmd: str) -> None:
     qmd_indexer._run_reindex()
 
@@ -87,21 +92,25 @@ def _doctor_status(qmd: str) -> None:
     [
         (_search, ()),
         (_availability, ()),
+        (_model_check, ()),
         (_reindex, ()),
         (_reindex, ("update",)),
         (_doctor_status, ()),
     ],
-    ids=["search", "availability", "reindex-update", "reindex-embed", "doctor-status"],
+    ids=["search", "availability", "model-check", "reindex-update", "reindex-embed", "doctor-status"],
 )
 def test_timed_out_qmd_leaves_nothing_running(tmp_path, monkeypatch, call, quick_commands):
     pid_file = tmp_path / "worker.pid"
     qmd = _install_qmd(tmp_path, quick_commands, pid_file)
     monkeypatch.setattr(qmd_query, "_qmd_path", str(qmd))
     monkeypatch.setattr(qmd_query, "_qmd_available", None)
+    # Otherwise the model check comes first and the search and embed never start.
+    monkeypatch.setattr(qmd_query, "_qmd_models_complete", True)
     monkeypatch.setattr(qmd_indexer, "_qmd_path", str(qmd))
     for module, name in (
         (qmd_query, "QMD_SEARCH_TIMEOUT_SECONDS"),
         (qmd_query, "QMD_AVAILABILITY_TIMEOUT_SECONDS"),
+        (qmd_query, "QMD_MODEL_CHECK_TIMEOUT_SECONDS"),
         (qmd_indexer, "QMD_UPDATE_TIMEOUT_SECONDS"),
         (qmd_indexer, "QMD_EMBED_TIMEOUT_SECONDS"),
         (doctor, "QMD_STATUS_TIMEOUT_SECONDS"),

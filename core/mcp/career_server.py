@@ -40,7 +40,14 @@ from core.mcp.analytics_receipts import (
 
 # QMD semantic search (optional - gracefully degrade if not available)
 try:
-    from core.utils.qmd_query import QMD_SEARCH_TIMEOUT_SECONDS, is_qmd_available, locate_qmd_results, vault_search
+    from core.utils.qmd_query import (
+        QMD_SEARCH_TIMEOUT_SECONDS,
+        QMD_SETUP_UNFINISHED,
+        is_qmd_available,
+        locate_qmd_results,
+        missing_qmd_models,
+        vault_search,
+    )
     HAS_QMD = True
 except ImportError:
     HAS_QMD = False
@@ -1144,7 +1151,9 @@ async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]
             active_skills[skill]['last_seen'] = datetime.now()
     
     qmd_skill_evidence = {}
-    if required_skills and HAS_QMD and is_qmd_available():
+    search_ready = bool(required_skills) and HAS_QMD and is_qmd_available()
+    setup_unfinished = search_ready and bool(missing_qmd_models())
+    if search_ready and not setup_unfinished:
         deadline = monotonic() + QMD_SEARCH_TIMEOUT_SECONDS
         for skill in required_skills:
             if monotonic() >= deadline:
@@ -1212,6 +1221,8 @@ async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]
         'semantic_evidence': qmd_skill_evidence if qmd_skill_evidence else None,
         'semantic_search_used': bool(qmd_skill_evidence)
     }
+    if setup_unfinished:
+        result['semantic_search_notice'] = QMD_SETUP_UNFINISHED
     
     return [types.TextContent(
         type="text",

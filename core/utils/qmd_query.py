@@ -32,6 +32,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from time import monotonic
@@ -43,6 +44,12 @@ logger = logging.getLogger(__name__)
 
 QMD_AVAILABILITY_TIMEOUT_SECONDS = 5
 QMD_SEARCH_TIMEOUT_SECONDS = 30
+QMD_MODEL_CHECK_TIMEOUT_SECONDS = 10
+
+QMD_SETUP_UNFINISHED = (
+    "Semantic search isn't finished setting up, so this answer does not use it. "
+    "Run /enable-semantic-search to finish."
+)
 
 # ---------------------------------------------------------------------------
 # QMD Binary Discovery (shared with qmd_indexer.py)
@@ -172,9 +179,122 @@ def is_qmd_available() -> bool:
 
 def reset_cache():
     """Reset cached availability state. Useful after install/uninstall."""
-    global _qmd_path, _qmd_available
+    global _qmd_path, _qmd_available, _qmd_models_complete
     _qmd_path = None
     _qmd_available = None
+    _qmd_models_complete = False
+
+
+# ---------------------------------------------------------------------------
+# Model Check
+# ---------------------------------------------------------------------------
+
+# What each kind of model is for, as `qmd doctor` names it, with the setting that
+# replaces it and the default. The defaults serve only releases before 2.5, which
+# have no `doctor`; they were the same from 1.0 on.
+_QMD_MODELS = {
+    "embedding": (
+        "QMD_EMBED_MODEL",
+        "hf:ggml-org/embeddinggemma-300M-GGUF/embeddinggemma-300M-Q8_0.gguf",
+    ),
+    "generation": (
+        "QMD_GENERATE_MODEL",
+        "hf:tobil/qmd-query-expansion-1.7B-gguf/qmd-query-expansion-1.7B-q4_k_m.gguf",
+    ),
+    "reranking": (
+        "QMD_RERANK_MODEL",
+        "hf:ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf",
+    ),
+}
+_KIND = "(?:" + "|".join(_QMD_MODELS) + ")"
+# "generation: hf:user/repo/file.gguf", or "embedding+generation: ..." when shared
+_QMD_ABSENT_MODEL = re.compile(rf"\b({_KIND}(?:\+{_KIND})*): (.+?)(?=; |\. Next:| \()")
+
+# Only a complete set is remembered, so finishing setup needs no restart.
+_qmd_models_complete = False
+
+
+def no_download_env() -> dict[str, str]:
+    """Environment in which qmd uses the models it has and can fetch no other.
+
+    The model check decides whether to start qmd at all. This covers what the
+    check can miss, such as a file with the right name from another repository.
+    """
+    nowhere = "http://127.0.0.1:9/"
+    return {**os.environ, "HF_ENDPOINT": nowhere, "MODEL_ENDPOINT": nowhere}
+
+
+def missing_qmd_models() -> set[str]:
+    """Kinds of model qmd would have to download; all of them if it cannot be told."""
+    global _qmd_models_complete
+    if _qmd_models_complete:
+        return set()
+    qmd = _find_qmd()
+    if not qmd:
+        return set(_QMD_MODELS)
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
+            # On the real index `doctor` also re-embeds a few notes, which loads
+            # the embedding model or downloads it. An empty index has none.
+            result = run_qmd(
+                [qmd, "doctor"],
+                encoding="utf-8",
+                errors="replace",
+                timeout=QMD_MODEL_CHECK_TIMEOUT_SECONDS,
+                env={
+                    **no_download_env(),
+                    "INDEX_PATH": str(Path(scratch) / "index.sqlite"),
+                    "QMD_DOCTOR_DEVICE_PROBE": "0",
+                },
+            )
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.debug(f"qmd model check error: {e}")
+        return set(_QMD_MODELS)
+
+    missing = _missing_from_report(result.stdout)
+    if missing is None and "Unknown command" in result.stderr:
+        missing = {
+            kind
+            for kind, (setting, default) in _QMD_MODELS.items()
+            if not _model_file_exists(os.environ.get(setting) or default)
+        }
+    if missing is None:
+        return set(_QMD_MODELS)
+    _qmd_models_complete = not missing
+    return missing
+
+
+def _missing_from_report(report: str) -> Optional[set[str]]:
+    """Read the "model cache" line of `qmd doctor`, or None when it says nothing usable."""
+    line = next((line for line in report.splitlines() if " model cache: " in line), "")
+    if "downloaded and valid GGUF" in line:
+        return set()
+    absent = _QMD_ABSENT_MODEL.findall(line)
+    if not absent:
+        return None
+    # `doctor` looks for a file named like the end of the setting, so it reports a
+    # model set as "hf:user/repo:quant" as missing even when it is there.
+    return {
+        kind
+        for kinds, model in absent
+        if not (re.fullmatch(r"hf:[^/]+/[^/]+", model) and _model_file_exists(model))
+        for kind in kinds.split("+")
+    }
+
+
+def _model_file_exists(model: str) -> bool:
+    """Whether the file for a qmd model setting is on this computer."""
+    if not model.startswith("hf:"):
+        return Path(model).is_file()
+    user, repo, *file = model.removeprefix("hf:").split("/")
+    if file:
+        start, end = "hf_", file[-1]
+    else:
+        repo, _, quant = repo.partition(":")
+        start, end = f"hf_{user}_{re.sub('-gguf$', '', repo, flags=re.IGNORECASE)}", f"{quant}.gguf"
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "qmd" / "models"
+    names = [path.name.lower() for path in cache.iterdir()] if cache.is_dir() else []
+    return any(name.startswith(start.lower()) and name.endswith(end.lower()) for name in names)
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +320,9 @@ def _qmd_search(
     qmd = _find_qmd()
     if not qmd:
         return []
+    if search_type != "search" and missing_qmd_models():
+        logger.info("QMD search skipped: its models are not downloaded")
+        return []
 
     try:
         # qmd takes unknown flags as search words instead of rejecting them, so a
@@ -207,7 +330,13 @@ def _qmd_search(
         # json": releases before 2.5.3 only know the short form, and 2.9 keeps it.
         cmd = [qmd, search_type, query, "-n", str(limit), "--json"]
 
-        result = run_qmd(cmd, text=True, timeout=QMD_SEARCH_TIMEOUT_SECONDS, deadline=deadline)
+        result = run_qmd(
+            cmd,
+            text=True,
+            timeout=QMD_SEARCH_TIMEOUT_SECONDS,
+            deadline=deadline,
+            env=no_download_env(),
+        )
 
         if result.returncode != 0:
             logger.debug(f"qmd {search_type} failed: {result.stderr.strip()}")

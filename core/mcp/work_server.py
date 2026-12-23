@@ -111,7 +111,13 @@ _LEAKED_TOOL_CALL_DELIMITER_RE = re.compile(
 )
 # QMD semantic search (optional - gracefully degrade if not available)
 try:
-    from core.utils.qmd_query import is_qmd_available, locate_qmd_results, vault_search
+    from core.utils.qmd_query import (
+        QMD_SETUP_UNFINISHED,
+        is_qmd_available,
+        locate_qmd_results,
+        missing_qmd_models,
+        vault_search,
+    )
     HAS_QMD = True
 except ImportError:
     HAS_QMD = False
@@ -5030,7 +5036,10 @@ def get_meeting_context_data(meeting_title: str = None, attendees: List[str] = N
     
     # --- QMD: Surface thematically related past discussions ---
     result['semantic_context'] = []
-    if HAS_QMD and is_qmd_available() and meeting_title:
+    search_ready = bool(meeting_title) and HAS_QMD and is_qmd_available()
+    if search_ready and missing_qmd_models():
+        result['semantic_search_notice'] = QMD_SETUP_UNFINISHED
+    elif search_ready:
         try:
             # qmd searches every collection, so ask for more than the 5 shown:
             # people, company and reference pages can fill the top places.

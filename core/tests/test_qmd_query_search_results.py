@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from core.tests.support.qmd_doctor import ALL_MODELS
 from core.utils import qmd_query
 
 # Printed by qmd 2.9.0 for `qmd search "quarterly pipeline" -n 5 --json` over a
@@ -49,6 +50,9 @@ while args:
         words.append(arg)
 if words == ["status"]:
     sys.exit(0)
+if words == ["doctor"]:
+    sys.stdout.buffer.write({models!r}.encode())
+    sys.exit(0)
 rows = json.loads({rows!r}) if " ".join(words[1:]) == "quarterly pipeline" else []
 if as_json:
     print(json.dumps(rows[:limit]))
@@ -62,7 +66,8 @@ def qmd_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     binary = tmp_path / "bin" / "qmd"
     binary.parent.mkdir()
     binary.write_text(
-        QMD_STAND_IN.format(python=sys.executable, rows=RECORDED_JSON), encoding="utf-8"
+        QMD_STAND_IN.format(python=sys.executable, rows=RECORDED_JSON, models=ALL_MODELS),
+        encoding="utf-8",
     )
     binary.chmod(0o755)
     vault = tmp_path / "vault"
@@ -70,6 +75,7 @@ def qmd_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("VAULT_PATH", str(vault))
     monkeypatch.setattr(qmd_query, "_qmd_path", str(binary))
     monkeypatch.setattr(qmd_query, "_qmd_available", None)
+    monkeypatch.setattr(qmd_query, "_qmd_models_complete", False)
     return vault
 
 

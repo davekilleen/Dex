@@ -164,9 +164,11 @@ echo "  Qwen3-Reranker-0.6b  — Improves result relevance"
 echo "  QMD-Query-Expansion   — Expands searches with related terms"
 echo ""
 
-# Trigger model download with a simple embed operation
-cd "$VAULT_PATH" && qmd embed --help 2>/dev/null || true
+cd "$VAULT_PATH" && qmd pull
 ```
+
+If `qmd pull` fails, show the user its error and stop. Setup is not finished until
+all three models are downloaded, so do not continue or show the success summary.
 
 ## Step 4.5: Register the QMD MCP Server
 
@@ -402,6 +404,17 @@ enough content to benefit. Run this skill again anytime to check.
 
 If the user already has qmd installed and collections exist, this skill switches to health-check mode.
 
+### Check the Models First
+
+From the vault root, using `.venv/Scripts/python.exe` on Windows:
+
+```bash
+.venv/bin/python -c "from core.utils.qmd_query import missing_qmd_models; print(', '.join(sorted(missing_qmd_models())) or 'all models present')"
+```
+
+This downloads nothing. If it names any missing model, setup never finished: ask for
+consent (Step 2) and run Step 4, then `qmd update` and `qmd embed`, before the health check.
+
 ### Run Health Check
 
 ```bash
@@ -535,7 +548,7 @@ If setup fails:
 
 1. **Bun install fails**: Try `npm install -g bun` or download from bun.sh
 2. **SQLite missing (macOS)**: Run `brew install sqlite`
-3. **Model download fails**: Check internet, retry with `qmd embed -f`
+3. **Model download fails**: Check internet, retry with `qmd pull`
 4. **Index takes too long**: Large vaults (5000+ files) may take 10+ minutes first time
 5. **Collections empty**: Check paths match your vault structure — run the scanner to verify
 6. **MCP not connecting**: Restart your editor after adding the config
