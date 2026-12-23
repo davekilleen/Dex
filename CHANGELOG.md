@@ -9,6 +9,17 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Turning on Obsidian mode no longer breaks the links you already have
+
+Turning on Obsidian mode puts `[[ ]]` around the names of your people, projects
+and companies. It did that inside links too, so a link to someone's page, such
+as a contact on a company page, stopped opening it.
+
+**What this fixes for you:** links you already have are left exactly as they
+are and open the same note as before. Plain names still become links.
+
+Links that an earlier switch to Obsidian mode already broke are not repaired.
+
 ### A skills gap can now point to work you already did
 
 Dex could list a skill as missing even when your career notes showed you
