@@ -266,6 +266,20 @@ up and use memory.
 **What this fixes for you:** starting a session on Linux now clears them, as it
 already did on a Mac.
 
+### Closing a session no longer crashes the Google connector's helper
+
+Dex starts the Google Workspace connector through a small helper that shuts it
+down when your session ends. If the app still held its connection open when
+the helper was told to stop, the helper shut the connector down and then
+crashed on its way out. A Mac recorded each one as a Python crash, and the
+helper took a second longer to go. In two rarer cases the helper did not stop
+at all: when the app had stopped reading the connector's replies, and when the
+connector had stopped reading what the app sent. In the second case the
+connector kept running too.
+
+**What this fixes for you:** the helper now exits normally every time and takes
+the connector with it. Gmail, Calendar and Docs work as before.
+
 ### Updates on Linux now clear out files Dex has retired
 
 When Dex stops shipping one of its own files, an update should remove your copy

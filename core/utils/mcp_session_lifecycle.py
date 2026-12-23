@@ -21,6 +21,7 @@ machine state, not a vault write.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import signal
@@ -31,7 +32,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence, TextIO
 
 SERVER_NAME = "google-workspace-mcp"
 SERVER_TOKEN = "google-workspace-mcp"
@@ -300,6 +301,8 @@ def serve(
             stdout=subprocess.PIPE,
             stderr=None,
             start_new_session=True,
+            # Lock-free pipes, for the reason given on _unbuffered.
+            bufsize=0,
         )
         if child.stdin is None or child.stdout is None:
             return 1
@@ -312,12 +315,12 @@ def serve(
         )
         stdin_thread = threading.Thread(
             target=_forward_bytes,
-            args=(sys.stdin.buffer, child.stdin, stop),
+            args=(_unbuffered(sys.stdin, "r"), child.stdin, stop),
             daemon=True,
         )
         stdout_thread = threading.Thread(
             target=_forward_bytes,
-            args=(child.stdout, sys.stdout.buffer, None),
+            args=(child.stdout, _unbuffered(sys.stdout, "w"), None),
             daemon=True,
         )
         stdin_thread.start()
@@ -672,10 +675,24 @@ def _wait_briefly(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
+def _unbuffered(stream: TextIO, mode: str) -> io.FileIO:
+    """Open a standard stream's descriptor without a buffer; closing it leaves the descriptor open."""
+
+    # A buffered stream holds a lock for as long as a read or write on it
+    # blocks, and a forwarding thread blocks for as long as the host keeps its
+    # pipe open. Stopping needs those same locks: to close the connector's
+    # input, to flush output, and to close stdin as Python shuts down. The
+    # wrapper then hung with the connector still running, hung after stopping
+    # it, or was aborted by Python after a one-second wait. An unbuffered
+    # stream has no lock.
+    return io.FileIO(stream.fileno(), mode, closefd=False)
+
+
 def _forward_bytes(source: object, dest: object, stop: threading.Event | None) -> None:
     # BufferedReader.read(n) waits for n bytes or EOF. MCP greetings are a
     # few hundred bytes and the host keeps the pipe open, so that wait never
-    # ends. read1 returns as soon as any bytes arrive.
+    # ends. read1 returns as soon as any bytes arrive, and so does read on an
+    # unbuffered stream, which has no read1.
     read = getattr(source, "read1", None) or getattr(source, "read", None)
     write = getattr(dest, "write", None)
     flush = getattr(dest, "flush", None)
@@ -686,7 +703,7 @@ def _forward_bytes(source: object, dest: object, stop: threading.Event | None) -
             chunk = read(4096)
             if not chunk:
                 break
-            write(chunk)
+            _write_all(write, chunk)
             if callable(flush):
                 flush()
     except (BrokenPipeError, ValueError, OSError):
@@ -700,6 +717,17 @@ def _forward_bytes(source: object, dest: object, stop: threading.Event | None) -
                 close()
             except OSError:
                 pass
+
+
+def _write_all(write: Callable[[memoryview], int | None], chunk: bytes) -> None:
+    # An unbuffered write can take only part of a chunk, for instance when a
+    # signal interrupts it, and returns None when a non-blocking pipe is full.
+    remaining = memoryview(chunk)
+    while remaining:
+        written = write(remaining)
+        if not written:
+            raise BlockingIOError("the destination accepted no bytes")
+        remaining = remaining[written:]
 
 
 def _watch_parent(original_ppid: int, stop: threading.Event) -> None:

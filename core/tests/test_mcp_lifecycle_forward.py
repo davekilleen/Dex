@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import select
 import threading
@@ -114,3 +115,36 @@ def test_forward_bytes_exits_after_eof() -> None:
             os.close(dst_r)
         except OSError:
             pass
+
+
+class _SevenBytesAtATime(io.RawIOBase):
+    """A pipe end that takes part of what it is given, as an unbuffered write may."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: bytes | memoryview) -> int:
+        return os.write(self._fd, bytes(data[:7]))
+
+    def close(self) -> None:
+        if not self.closed:
+            os.close(self._fd)
+        super().close()
+
+
+def test_forward_bytes_delivers_a_chunk_the_destination_takes_in_parts() -> None:
+    """The wrapper's streams are unbuffered, so a short write must not lose the rest."""
+
+    src_r, src_w = os.pipe()
+    dst_r, dst_w = os.pipe()
+    try:
+        os.write(src_w, SHORT_MESSAGE)
+        os.close(src_w)
+        with os.fdopen(src_r, "rb") as source:
+            lifecycle._forward_bytes(source, _SevenBytesAtATime(dst_w), None)
+        assert os.read(dst_r, 4096) == SHORT_MESSAGE
+    finally:
+        os.close(dst_r)
