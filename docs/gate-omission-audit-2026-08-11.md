@@ -277,6 +277,11 @@ no author to fall back on. Those were repeatable failures, which this step
 allows, so they would have stayed invisible once the floor was fixed. The job
 now fetches the full history and the fixture sets its own author.
 
+The first complete comparison, run on a Mac, found a test that failed in only
+one pass: the stand-in connector behind `core/tests/test_mcp_session_lifecycle.py`
+wrote its marker file twice, and a reader could catch it empty in between. It
+now writes once.
+
 This is the lesson recorded under F1 a second time: **a gate that has never
 once passed is as broken as a gate that has never once failed.** A step that is
 red every night hides whatever else breaks behind it: the three steps after
