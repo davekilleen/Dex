@@ -268,9 +268,9 @@ def deny_external_sockets(monkeypatch: pytest.MonkeyPatch):
 def print_inconclusive_checks(monkeypatch: pytest.MonkeyPatch):
     """Show every check that could not tell beside the test that then fails.
 
-    Most assertions here compare one field, so a failed run used to show a bare
-    status and nothing about why the check ended that way. pytest prints this
-    output only for a failing test.
+    Most assertions here compare one field, so without this a failed run shows a
+    bare status and nothing about why the check ended that way. pytest prints
+    this output only for a failing test.
     """
     check = UpdateVerifier.check
 

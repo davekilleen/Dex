@@ -1277,7 +1277,7 @@ class UpdateVerifier:
         try:
             # `git init` tests the new folder for symlink support by creating
             # and removing a symbolic link of its own. A live guard walking the
-            # folder at that moment read the link as hostile content and failed
+            # folder at that moment reads the link as hostile content and fails
             # a healthy check, so the guard starts only after the empty cache
             # is built and validated; nothing fetched exists before then.
             self._initialize_cache()
