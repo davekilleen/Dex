@@ -58,7 +58,7 @@ VAULT_PATH = Path(os.environ.get("VAULT_PATH", Path.cwd()))
 
 # Friendly message shown when no API key is configured (shared convention).
 NOT_CONNECTED_MESSAGE = (
-    "Granola not connected — run /connect granola to add your Granola API key."
+    "Granola not connected — run /granola-setup to add your Granola API key."
 )
 
 # Set up logging
