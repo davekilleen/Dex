@@ -240,6 +240,34 @@ def test_restore_previews_then_round_trips_exactly(tmp_path: Path) -> None:
     assert (vault / "System/pillars.yaml").read_bytes() == pillars_bytes
 
 
+@pytest.mark.parametrize("name", ("user-profile.yaml", "pillars.yaml"))
+@pytest.mark.parametrize(
+    "damaged",
+    ("name: Zoë\n".encode("latin-1"), b"name: Dana\nstarted: 2026-13-45\n"),
+    ids=("not-utf-8", "impossible-date"),
+)
+def test_settings_damaged_after_a_reset_are_named_and_can_be_restored(
+    tmp_path: Path, damaged: bytes, name: str
+) -> None:
+    """Review of DES-3922: unreadable settings must be named, never a raw error."""
+    vault = _vault(tmp_path)
+    damaged_path = vault / "System" / name
+    before = damaged_path.read_bytes()
+    capsule_id = _capture(vault)
+    damaged_path.write_bytes(damaged)
+
+    with pytest.raises(TransitionCapsuleError, match=name):
+        verify_transition(vault, capsule_id)
+
+    preview = restore_transition_capsule(vault, capsule_id)
+    assert preview["restored"] is False
+    assert damaged_path.read_bytes() == damaged
+
+    restored = restore_transition_capsule(vault, capsule_id, dry_run=False)
+    assert restored["restored"] is True
+    assert damaged_path.read_bytes() == before
+
+
 def test_restore_refuses_a_tampered_capsule(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     capsule_id = _capture(vault)

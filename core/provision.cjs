@@ -782,7 +782,12 @@ function resolveStagePython(vaultRoot, envName) {
 
 function routeCapabilityAuthority(
   vaultRoot,
-  { preflightOnly = true, mutationTargets = [], targetsOnly = false } = {},
+  {
+    preflightOnly = true,
+    mutationTargets = [],
+    targetsOnly = false,
+    reportProfileAnswers = false,
+  } = {},
 ) {
   const python = resolveStagePython(vaultRoot, 'DEX_CAPABILITY_PYTHON');
   const repoRoot = path.resolve(__dirname, '..');
@@ -800,6 +805,7 @@ function routeCapabilityAuthority(
       contractPath,
       '--mutation-targets-json',
       JSON.stringify(mutationTargets),
+      ...(reportProfileAnswers ? ['--report-profile-answers'] : []),
     ],
     {
       cwd: repoRoot,
@@ -1421,7 +1427,11 @@ function provision(options) {
   try {
     const capabilityAuthority = routeCapabilityAuthority(
       vaultRoot,
-      { preflightOnly: true, mutationTargets },
+      {
+        preflightOnly: true,
+        mutationTargets,
+        reportProfileAnswers: options.onboard === true,
+      },
     );
     reporter.summary.capability_authority = capabilityAuthority;
     if (options.adopt || options.onboard) {
@@ -1449,6 +1459,12 @@ function provision(options) {
     const profilePath = path.join(vaultRoot, 'System', 'user-profile.yaml');
     const markerPath = path.join(vaultRoot, 'System', '.onboarding-complete');
     const onboardingCompleted = fs.existsSync(markerPath);
+    // A folder Dex Desktop set up holds saved settings without the marker.
+    // Recovery above has already rolled back anything an interrupted setup
+    // wrote, so a profile holding saved settings was never left by a crash.
+    let carriedFrom = null;
+    if (onboardingCompleted) carriedFrom = 'completion-marker';
+    else if (capabilityAuthority.profile_holds_answers === true) carriedFrom = 'filled-in-profile';
     let profile = freshProfile;
     let profileMode = 'create';
     provisionTransaction = options.dryRun ? null : new ProvisionTransaction(vaultRoot);
@@ -1465,11 +1481,10 @@ function provision(options) {
         }
       }
       if (options.onboard) {
-        // Only a vault that completed onboarding gets the carry-forward merge;
-        // a crashed half-onboarding keeps the replace-from-answers behavior so
-        // a broken first run cannot fossilize junk into the profile.
-        profileMode = onboardingCompleted ? 'merge' : 'replace';
-        profile = onboardingCompleted
+        // 'replace' is left for a profile that holds no answers, such as an
+        // untouched copy of the template.
+        profileMode = carriedFrom ? 'merge' : 'replace';
+        profile = carriedFrom
           ? carryForwardProfile(profile, template, overlay)
           : freshProfile;
         canonicalizeProfilePillars(profile);
@@ -1523,6 +1538,7 @@ function provision(options) {
     if (options.onboard) {
       reporter.summary.profile_plan = {
         mode: profileMode,
+        carried_from: profileMode === 'merge' ? carriedFrom : null,
         profile: structuredClone(profile),
       };
     }
@@ -1556,7 +1572,7 @@ function provision(options) {
     const pillarsPath = path.join(vaultRoot, 'System', 'pillars.yaml');
     const pillars = canonicalPillars(profile.pillars);
     const pillarsDocument = { pillars };
-    if (options.onboard && onboardingCompleted && fs.existsSync(pillarsPath)) {
+    if (options.onboard && carriedFrom && fs.existsSync(pillarsPath)) {
       // A kept pillar keeps its curated metadata; a rewrite that dropped
       // keywords would kill pillar inference until they were hand-restored.
       let existingPillarsDocument = {};

@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,6 +98,11 @@ def _read_profile(
         if strict:
             raise CapabilityError(f"Could not safely read profile: {path}") from exc
         return {}
+    except ValueError as exc:
+        # Bytes that are not UTF-8 and impossible dates are not YAMLErrors.
+        if strict:
+            raise CapabilityError(f"Could not safely read profile: {path}") from exc
+        raise
     if not isinstance(parsed, dict):
         if strict:
             raise CapabilityError(f"Profile must contain an object: {path}")
@@ -504,6 +510,47 @@ def has_onboarding_evidence(
         )
         for room in room_ids(contract_path=contract_path)
     )
+
+
+def _is_blank(value: object) -> bool:
+    return value is None or value in ("", [], {}) or (
+        isinstance(value, str) and not value.strip()
+    )
+
+
+def _holds_answer(value: object, shipped: object) -> bool:
+    if isinstance(value, dict):
+        defaults = shipped if isinstance(shipped, dict) else {}
+        return any(
+            _holds_answer(child, defaults.get(key)) for key, child in value.items()
+        )
+    if _is_blank(value) and _is_blank(shipped):
+        return False
+    return value != shipped
+
+
+def profile_holds_answers(vault_root: Path | str) -> bool:
+    """Whether any setting saved in the profile differs from the template.
+
+    Dex Desktop's own setup saves a profile without the completion marker, so
+    the marker alone cannot say whether a reset has settings to keep. A key
+    the profile lacks is not a difference. Template defaults change between
+    releases, so an untouched older copy can count as saved settings; keeping
+    it loses nothing, while rebuilding could drop a choice such as a room
+    turned off. An interrupted setup must be recovered before asking, or its
+    half-written profile counts too.
+
+    Raises CapabilityError when the profile cannot be read, so a caller never
+    mistakes unreadable settings for absent ones and overwrites them.
+    """
+    root = Path(vault_root).resolve()
+    profile = _read_profile(root / "System/user-profile.yaml", strict=True)
+    if not profile:
+        return False
+    template_path = root / "System/user-profile-template.yaml"
+    if not template_path.is_file():
+        template_path = REPO_ROOT / "System/user-profile-template.yaml"
+    return _holds_answer(profile, _read_profile(template_path, strict=True))
 
 
 @dataclass(frozen=True)
@@ -1074,7 +1121,7 @@ def render_missing_companies_compatibility_pin(
 
     try:
         profile = yaml.safe_load(original) or {}
-    except yaml.YAMLError as exc:
+    except (ValueError, yaml.YAMLError) as exc:
         raise CapabilityError("Profile must contain valid YAML") from exc
     if not isinstance(profile, dict):
         raise CapabilityError("Profile must contain an object")
@@ -1293,6 +1340,11 @@ def _main() -> int:
         help="Validate caller-declared provision mutation targets without room checks",
     )
     parser.add_argument(
+        "--report-profile-answers",
+        action="store_true",
+        help="With --preflight, also report whether the profile holds saved answers",
+    )
+    parser.add_argument(
         "--mutation-targets-json",
         default="[]",
         help="Closed JSON array of {path, kind} provision mutation targets",
@@ -1324,9 +1376,19 @@ def _main() -> int:
             Path(args.vault), contract_path=args.contract
         )
         validated_targets = preflight_mutation_targets(Path(args.vault), mutation_targets)
+        profile_report: dict[str, bool] = {}
+        if args.report_profile_answers:
+            try:
+                profile_report["profile_holds_answers"] = profile_holds_answers(
+                    Path(args.vault)
+                )
+            except CapabilityError as error:
+                print(str(error), file=sys.stderr)
+                return 1
         print(
             json.dumps(
                 {
+                    **profile_report,
                     "preflight": "passed",
                     "rooms": tuple(skill_targets),
                     "skill_targets": skill_targets,

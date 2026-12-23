@@ -439,6 +439,9 @@ def _copy_fixture_vault(fixture_vault: Path, tmp_path: Path, *, onboarding: bool
         shutil.copy2(REPO_ROOT / "core" / "paths.py", vault / "core" / "paths.py")
         shutil.copy2(REPO_ROOT / "package.json", vault / "package.json")
         (vault / ".scripts").mkdir()
+        # A new folder ships no saved profile; keeping the fixture's would make
+        # this a reset over saved settings.
+        (vault / "System" / "user-profile.yaml").unlink()
     return vault
 
 

@@ -286,7 +286,7 @@ def save_session(session_data: Dict) -> bool:
         logger.error(f"Error saving session: {e}")
         return False
 
-def create_new_session() -> Dict:
+def create_new_session(*, started_as_reset: bool = False) -> Dict:
     """Create a new onboarding session"""
     return {
         "version": "1.0",
@@ -294,6 +294,7 @@ def create_new_session() -> Dict:
         "last_updated": datetime.now().isoformat(),
         "completed_steps": [],
         "current_step": 1,
+        "started_as_reset": started_as_reset,
         "data": {}
     }
 
@@ -577,8 +578,27 @@ def check_granola() -> Dict[str, Any]:
 
     return check_granola_status(platform=platform.system())
 
-def _completed_profile_capability_states() -> Dict[str, bool]:
-    """Room choices already recorded by a vault that completed onboarding.
+def _recover_interrupted_setup() -> None:
+    """Roll back a half-written setup so its leftovers never pass for settings."""
+    from core import provision_transaction
+
+    provision_transaction.recover(BASE_DIR)
+
+
+def _has_settings_to_carry_forward() -> bool:
+    """Whether finalizing reconfigures saved settings rather than a first setup.
+
+    Uses the provisioner's own test (``carried_from`` in core/provision.cjs),
+    so the snapshot and the merge always agree. Reads the profile even when
+    the marker already settles the answer, so an unreadable one raises
+    CapabilityError naming the file before a snapshot is taken.
+    """
+    holds_answers = capability_rooms.profile_holds_answers(BASE_DIR)
+    return MARKER_FILE.exists() or holds_answers
+
+
+def _recorded_capability_states() -> Dict[str, bool]:
+    """Room choices already recorded by a vault that has settings to keep.
 
     Mirrors the read path of ``capabilities.enabled()``: the explicit
     ``capabilities.<room>.enabled`` key wins, and when it is absent a room's
@@ -586,7 +606,10 @@ def _completed_profile_capability_states() -> Dict[str, bool]:
     ``quarter_goals``) still counts as a recorded choice. Reading only the new
     key would let a reset re-enable a room the user turned off the legacy way.
     """
-    if not MARKER_FILE.exists():
+    try:
+        if not _has_settings_to_carry_forward():
+            return {}
+    except capability_rooms.CapabilityError:
         return {}
     profile_path = BASE_DIR / "System" / "user-profile.yaml"
     if not profile_path.exists():
@@ -618,10 +641,10 @@ def _capability_states(
     selected: Dict[str, bool] | None = None,
 ) -> Dict[str, bool]:
     selected = selected or {}
-    # A room the user did not re-answer keeps its current state on a completed
-    # vault (a /manage-capabilities choice must survive a reset); the contract
+    # A room the user did not re-answer keeps its current state on a vault with
+    # saved settings (a /manage-capabilities choice must survive a reset); the contract
     # default applies only when neither an answer nor a recorded state exists.
-    current = _completed_profile_capability_states()
+    current = _recorded_capability_states()
     states: Dict[str, bool] = {}
     for room in capability_rooms.room_ids():
         if room in selected:
@@ -2300,7 +2323,7 @@ async def handle_list_tools() -> list[types.Tool]:
         types.Tool(
             name="verify_transition",
             description=(
-                "After finalize runs on a vault that already completed onboarding, prove "
+                "After finalize runs on a vault that already holds saved settings, prove "
                 "nothing was silently lost: diff the pre-change snapshot against the current "
                 "profile, pillars, and rooms, allowing only the keys the re-answered steps "
                 "chose to change. Defaults to the most recent snapshot."
@@ -2524,7 +2547,7 @@ async def handle_call_tool(name: str, arguments: dict | None) -> list[types.Text
                 if session and force_new:
                     logger.info("Creating new session (force_new=True)")
                 
-                session = create_new_session()
+                session = create_new_session(started_as_reset=bool(force_new))
                 inspected = inspect_harnesses()
                 session["harness_setup"] = {
                     "detected": inspected["detected"],
@@ -3199,10 +3222,10 @@ async def handle_call_tool(name: str, arguments: dict | None) -> list[types.Text
                     marker_key: marker_preview,
                     'preview_user_profile': profile_preview,
                     'preview_pillars': pillars_preview,
-                    # A vault that completed onboarding gets a pre-change
+                    # A vault with saved settings gets a pre-change
                     # snapshot of its profile, pillars, and room map before
                     # anything is rewritten.
-                    'would_create_transition_capsule': MARKER_FILE.exists(),
+                    'would_create_transition_capsule': _has_settings_to_carry_forward(),
                     'session_data_snapshot': data
                 }
 
@@ -3239,11 +3262,26 @@ async def handle_call_tool(name: str, arguments: dict | None) -> list[types.Text
                 "errors": []
             }
 
-            # A vault that completed onboarding is being reconfigured, not
-            # built: nothing may mutate until the pre-change profile, pillars,
-            # and room map are captured for verification and restore.
+            # A vault with saved settings is being reconfigured, not built:
+            # beyond undoing an interrupted setup, nothing may mutate until the
+            # pre-change profile, pillars, and room map are captured for
+            # verification and restore.
             transition_capsule = None
-            if MARKER_FILE.exists():
+            try:
+                _recover_interrupted_setup()
+                has_saved_settings = _has_settings_to_carry_forward()
+            except Exception as error:
+                logger.error(f"Saved settings could not be checked: {error}")
+                result = create_error_response(
+                    "Refusing to change settings that could not be checked "
+                    f"first: {error}",
+                    suggestion=(
+                        "No answers were applied. Fix the problem named above "
+                        "and call finalize_onboarding again"
+                    ),
+                )
+                return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
+            if has_saved_settings:
                 try:
                     transition_capsule = _capture_transition_capsule(session)
                 except Exception as error:
@@ -3283,6 +3321,19 @@ async def handle_call_tool(name: str, arguments: dict | None) -> list[types.Text
                         transition_capsule['capsule_id']
                     )
                     summary['transition_verification'] = verification
+                    profile_plan = (summary.get('receipt') or {}).get('profile_plan') or {}
+                    if profile_plan.get('mode') == 'merge':
+                        summary['settings_carry_forward'] = {
+                            'carried_from': profile_plan.get('carried_from'),
+                            'carried_forward_count': verification.get(
+                                'carried_forward_count'
+                            ),
+                            'verified': verification.get('verified') is True,
+                        }
+                        logger.info(
+                            "Reset carried settings forward: %s",
+                            summary['settings_carry_forward'],
+                        )
                     if verification.get('verified') is True:
                         completion_message += (
                             ". Pre-change snapshot "
@@ -3303,6 +3354,18 @@ async def handle_call_tool(name: str, arguments: dict | None) -> list[types.Text
                     _fire_analytics_event,
                     "onboarding_completed",
                 )
+                # A first setup saves its meeting choice in the profile before
+                # finishing, so carried settings alone do not make it a reset.
+                carry_forward = summary.get('settings_carry_forward', {})
+                if carry_forward.get('verified') and (
+                    session.get('started_as_reset')
+                    or carry_forward.get('carried_from') == 'completion-marker'
+                ):
+                    surface_analytics_attempt(
+                        result,
+                        _fire_analytics_event,
+                        "reset_settings_carried_forward",
+                    )
                 
             except Exception as e:
                 logger.error(f"Error during finalization: {e}")

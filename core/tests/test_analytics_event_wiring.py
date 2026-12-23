@@ -34,7 +34,9 @@ ANALYTICS_CALLER_EVENTS = {
             "skill_rated": 1,
         }
     ),
-    "core/mcp/onboarding_server.py": Counter({"onboarding_completed": 1}),
+    "core/mcp/onboarding_server.py": Counter(
+        {"onboarding_completed": 1, "reset_settings_carried_forward": 1}
+    ),
     "core/mcp/career_server.py": Counter(
         {
             "career_evidence_scanned": 1,

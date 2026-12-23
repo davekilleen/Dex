@@ -110,6 +110,20 @@ beside your other goals, with their own ID, success line and ticked
 milestones. Dex reads them without changing your page. It does not save a
 progress percentage to a bulleted goal, and now says so if you ask.
 
+### A reset keeps your settings in a folder Dex Desktop made
+
+If Dex Desktop set up your folder, running `/reset` or `/change-job` rebuilt
+your profile from the new answers alone. Settings you were not asked about, such
+as your time zone, working hours and journal choice, went blank, and no copy was
+kept.
+
+**What this fixes for you:** everything you do not answer again now stays as it
+was, and rooms you turned off stay off. The same goes for a meeting tool or
+notes folder you picked while setting up for the first time. Dex takes a
+snapshot of your settings first, checks the result against it, and can put it
+back. If Dex cannot read your saved settings, it stops instead of writing over
+them. Settings an earlier reset already blanked are not brought back.
+
 ### A skills gap can now point to work you already did
 
 Dex could list a skill as missing even when your career notes showed you
