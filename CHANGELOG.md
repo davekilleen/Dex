@@ -295,6 +295,19 @@ or other permissions you changed is still kept, and undoing the update brings
 the removed files back. Files an earlier update already left behind stay where
 they are.
 
+### The update check no longer misses a release for no reason
+
+Once a day, when you start a session, Dex looks for a newer release. Now and
+then that check stopped early and said nothing, although nothing was wrong:
+while setting up a fresh folder for the check, Git makes a short-lived file of
+its own, and Dex took it for something that should not be there. Dex checks
+once a day, so you heard about that release a day late.
+
+**What this fixes for you:** Dex no longer trips over Git's own setup. And
+when a check really cannot tell, its answer now says what went wrong, such as
+which Git step failed and Git's own error. Before, it gave one code that
+covered dozens of different problems.
+
 ### Saving a task no longer waits for a search that never helped
 
 If you had turned on semantic search, Dex ran a meaning-based search each time

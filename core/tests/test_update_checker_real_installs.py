@@ -140,7 +140,7 @@ def test_real_shipped_install_can_complete_release_awareness(
 
     result = _verifier(vault, remote, tmp_path / "state").check()
 
-    assert result["status"] == expected_status
+    assert result["status"] == expected_status, result
     assert result["should_notify"] is expected_notification
     assert result.get("reason") != "evidence-invalid"
     assert result["current_version"] == installed_version

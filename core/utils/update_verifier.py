@@ -147,11 +147,16 @@ MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_CATALOG_BYTES = 16 * 1024 * 1024
 MAX_COMPATIBILITY_BYTES = 16 * 1024 * 1024
 MAX_TAG_OBJECT_BYTES = 64 * 1024
+MAX_FAILURE_DETAIL_CHARS = 300
+_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"]+")
 _CACHE_CONFIG = b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n"
 
 
 class EvidenceError(RuntimeError):
     """Release evidence is malformed, contradictory, or unsupported."""
+
+    # The Git step that was running when this failure was raised, if one was.
+    step: str | None = None
 
 
 class OfflineError(RuntimeError):
@@ -305,6 +310,38 @@ def _failure_reason(error: BaseException) -> str:
         if isinstance(error, error_type):
             return reason
     return "evidence-invalid"
+
+
+def _failure_detail(error: BaseException) -> str:
+    """Name the one failure behind a closed reason code, as a bounded line.
+
+    The line is saved in the state file and returned to callers that may show
+    it to a language model. It therefore leaves out what a remote server wrote
+    (Git's ``remote:`` lines), every URL (the one place Git echoes a
+    credential) and the home folder's name, and keeps printable ASCII only.
+    """
+    own_message = isinstance(error, (EvidenceError, CancelledError))
+    raw = str(error) if own_message else f"{type(error).__name__}: {error}"
+    kept = (line for line in raw.splitlines() if not line.lstrip().startswith("remote:"))
+    text = _URL_RE.sub("<url>", " ".join(" ".join(kept).split()))
+    home = os.path.expanduser("~")
+    if len(home) > 1 and home != "~":
+        text = text.replace(home, "~")
+    text = "".join(char if " " <= char <= "~" else "?" for char in text)
+    step = getattr(error, "step", None)
+    if step:
+        text = f"{step}: {text}" if text else step
+    if len(text) > MAX_FAILURE_DETAIL_CHARS:
+        text = text[: MAX_FAILURE_DETAIL_CHARS - 3] + "..."
+    return text or type(error).__name__
+
+
+def _git_step(args: tuple[str, ...]) -> str:
+    """Name the Git subcommand in an argument list, past leading ``-c name=value`` pairs."""
+    index = 0
+    while index + 1 < len(args) and args[index] == "-c":
+        index += 2
+    return f"git {args[index]}" if index < len(args) else "git"
 
 
 @dataclass
@@ -537,10 +574,27 @@ class GitRunner:
                     raise EvidenceError("release quarantine bytes exceeded their bound")
         return total_bytes, total_files
 
+    def _execute_step(
+        self,
+        step: str,
+        command: tuple[str, ...],
+        *,
+        network: bool,
+        max_output_bytes: int,
+    ) -> bytes:
+        """Run one command and name its Git step on any evidence failure it raises."""
+        try:
+            return self._execute(command, step=step, network=network, max_output_bytes=max_output_bytes)
+        except EvidenceError as error:
+            if error.step is None:
+                error.step = step
+            raise
+
     def _execute(
         self,
         command: tuple[str, ...],
         *,
+        step: str,
         network: bool = False,
         max_output_bytes: int = MAX_GIT_OUTPUT_BYTES,
     ) -> bytes:
@@ -604,7 +658,13 @@ class GitRunner:
                     )
                 if network and any(marker in lowered for marker in _OFFLINE_MARKERS):
                     raise OfflineError("bounded canonical fetch was unavailable")
-                raise EvidenceError(detail or "Git evidence command failed")
+                failure = EvidenceError(detail or "Git evidence command failed")
+                failure.step = (
+                    f"{step} ended by signal {-process.returncode}"
+                    if process.returncode < 0
+                    else f"{step} exited with status {process.returncode}"
+                )
+                raise failure
             stdout_file.seek(0)
             stdout = stdout_file.read(max_output_bytes + 1)
             if len(stdout) > max_output_bytes:
@@ -618,7 +678,7 @@ class GitRunner:
         max_output_bytes: int = MAX_GIT_OUTPUT_BYTES,
     ) -> bytes:
         command = (str(self.git_path), *args)
-        return self._execute(command, network=network, max_output_bytes=max_output_bytes)
+        return self._execute_step(_git_step(args), command, network=network, max_output_bytes=max_output_bytes)
 
     def run(
         self,
@@ -641,7 +701,7 @@ class GitRunner:
             str(git_dir.resolve()),
             *args,
         )
-        return self._execute(command, network=network, max_output_bytes=max_output_bytes)
+        return self._execute_step(_git_step(args), command, network=network, max_output_bytes=max_output_bytes)
 
 
 def _sha256(raw: bytes) -> str:
@@ -1176,7 +1236,7 @@ class UpdateVerifier:
                     "reason": reason,
                     "message": tls_untrusted_message(),
                 }
-            return {"status": STATUS_UNKNOWN, "reason": reason}
+            return {"status": STATUS_UNKNOWN, "reason": reason, "detail": _failure_detail(error)}
         finally:
             self._budget = None
             self.git.budget = None
@@ -1214,10 +1274,15 @@ class UpdateVerifier:
         quarantine = parent / "objects.git"
         original_cache = self._evidence_cache
         self._evidence_cache = quarantine
-        if self._budget is not None:
-            self._budget.monitored_path = quarantine.parent
         try:
+            # `git init` tests the new folder for symlink support by creating
+            # and removing a symbolic link of its own. A live guard walking the
+            # folder at that moment read the link as hostile content and failed
+            # a healthy check, so the guard starts only after the empty cache
+            # is built and validated; nothing fetched exists before then.
             self._initialize_cache()
+            if self._budget is not None:
+                self._budget.monitored_path = quarantine.parent
             yield
         finally:
             self._evidence_cache = original_cache
@@ -1295,15 +1360,22 @@ class UpdateVerifier:
             return False
         return True
 
-    def _record_attempt(self, state: dict[str, object], status: str, reason: str | None = None) -> bool:
+    def _record_attempt(
+        self,
+        state: dict[str, object],
+        status: str,
+        reason: str | None = None,
+        detail: str | None = None,
+    ) -> bool:
         state["last_status"] = status
-        if reason is None:
-            state.pop("last_reason", None)
-        else:
-            state["last_reason"] = reason
+        for key, value in (("last_reason", reason), ("last_detail", detail)):
+            if value is None:
+                state.pop(key, None)
+            else:
+                state[key] = value
         return self._write_state(state)
 
-    def _persist_failure(self, *, today: str, status: str, reason: str) -> bool:
+    def _persist_failure(self, *, today: str, status: str, reason: str, detail: str | None = None) -> bool:
         try:
             with _state_lock(self.state_root, timeout_seconds=0.2):
                 try:
@@ -1312,7 +1384,7 @@ class UpdateVerifier:
                     current = {"schema_version": 1, "noticed_releases": [], "seen_tags": {}}
                 self._migrate_state(current)
                 current["last_attempt_date"] = today
-                return self._record_attempt(current, status, reason)
+                return self._record_attempt(current, status, reason, detail)
         except (EvidenceError, OSError):
             return False
 
@@ -1473,11 +1545,14 @@ class UpdateVerifier:
             return {**result, "status": STATUS_OFFLINE, "reason": reason}
         except (CancelledError, EvidenceError, OSError, UnicodeError, subprocess.SubprocessError) as error:
             reason = _failure_reason(error)
-            if not self._persist_failure(today=today, status=STATUS_UNKNOWN, reason=reason):
-                reason = "state-write-failed"
+            # The certificate failure keeps its own message and, by design, no
+            # text from the failed connection.
+            detail = None if reason == "tls-untrusted" else _failure_detail(error)
+            if not self._persist_failure(today=today, status=STATUS_UNKNOWN, reason=reason, detail=detail):
+                return {**result, "reason": "state-write-failed"}
             if reason == "tls-untrusted":
                 return {**result, "reason": reason, "message": tls_untrusted_message()}
-            return {**result, "reason": reason}
+            return {**result, "reason": reason, "detail": detail}
         finally:
             self._budget = None
             self.git.budget = None

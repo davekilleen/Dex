@@ -264,6 +264,25 @@ def deny_external_sockets(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(socket, "socket", denied_socket)
 
 
+@pytest.fixture(autouse=True)
+def print_inconclusive_checks(monkeypatch: pytest.MonkeyPatch):
+    """Show every check that could not tell beside the test that then fails.
+
+    Most assertions here compare one field, so a failed run used to show a bare
+    status and nothing about why the check ended that way. pytest prints this
+    output only for a failing test.
+    """
+    check = UpdateVerifier.check
+
+    def check_and_print(self, *args, **kwargs):
+        result = check(self, *args, **kwargs)
+        if result["status"] in {STATUS_UNKNOWN, STATUS_OFFLINE}:
+            print(f"update check could not tell: {result}")
+        return result
+
+    monkeypatch.setattr(UpdateVerifier, "check", check_and_print)
+
+
 def _verifier(vault: Path, remote: Path, state: Path, **kwargs) -> UpdateVerifier:
     # The production 10s SessionStart budget is a real wall-clock deadline
     # (ExecutionBudget uses time.monotonic(), not the injected `now`). Under load
@@ -448,6 +467,7 @@ def test_self_hashed_noncanonical_catalog_is_unknown_without_notice(tmp_path: Pa
         "should_notify": False,
         "current_version": "1.61.0",
         "reason": "evidence-invalid",
+        "detail": "catalog-v1 catalog is not in canonical JSON form",
     }
     assert "notice" not in result
 
@@ -471,6 +491,7 @@ def test_self_hashed_noncanonical_compatibility_artifact_is_unknown_without_noti
         "should_notify": False,
         "current_version": "1.61.0",
         "reason": "evidence-invalid",
+        "detail": "compatibility artifact is not in canonical JSON form",
     }
     assert "notice" not in result
 
@@ -655,6 +676,7 @@ def test_single_highest_version_candidate_bound_remains_an_anomaly_guard(
         "should_notify": False,
         "current_version": "1.61.0",
         "reason": "evidence-invalid",
+        "detail": "higher release candidate count exceeded its bound",
     }
     assert not any("fetch" in command for command in commands)
 
@@ -666,6 +688,7 @@ def test_moved_annotated_tag_is_unknown_and_never_re_notified(tmp_path: Path) ->
     tag, _commit = _release(remote, "1.62.0")
     verifier = _verifier(vault, remote, tmp_path / "state")
     first = verifier.check()
+    assert first["status"] == STATUS_RELEASE, first
     persisted_before = json.loads((tmp_path / "state/state.json").read_text())
     (remote / "README.md").write_text("moved tag bytes\n")
     _git(remote, "add", "README.md")
@@ -705,6 +728,7 @@ def test_reannotated_tag_on_same_commit_is_unknown_and_preserves_prior_notice(tm
         "should_notify": False,
         "current_version": "1.61.0",
         "reason": "tag-object-moved",
+        "detail": "previously observed annotated tag object moved",
     }
     persisted = json.loads((state / "state.json").read_text())
     assert persisted["noticed_releases"] == prior_notices
@@ -1036,6 +1060,7 @@ def test_state_without_tag_object_preserves_history_but_requires_fresh_exact_not
     state = tmp_path / "state"
     verifier = _verifier(vault, remote, state)
     first = verifier.check()
+    assert first["status"] == STATUS_RELEASE, first
     persisted = json.loads((state / "state.json").read_text())
     old_identity = f"{first['version']}|{first['tag']}|{first['commit']}|{first['tree']}|{first['profile']}"
     persisted["noticed_releases"] = [old_identity]
@@ -1046,7 +1071,7 @@ def test_state_without_tag_object_preserves_history_but_requires_fresh_exact_not
 
     result = verifier.check(force=True)
 
-    assert result["status"] == STATUS_RELEASE
+    assert result["status"] == STATUS_RELEASE, result
     assert result["should_notify"] is True
     assert result["tag_object"] == _tag_object(remote, first["tag"])
     migrated = json.loads((state / "state.json").read_text())
@@ -1467,7 +1492,7 @@ def test_failure_dispatch_classifies_exception_subclasses_by_isinstance(
         wall_clock_seconds=10.0,
     )
 
-    assert result == {"status": STATUS_UNKNOWN, "reason": expected_reason}
+    assert (result["status"], result["reason"]) == (STATUS_UNKNOWN, expected_reason)
 
 
 @pytest.mark.parametrize(
