@@ -44,6 +44,13 @@ Ordinary pull-request tests run with `-m "not fuzz"`. Fast property tests remain
 suite; deliberately slow or large cases use `@pytest.mark.fuzz` and run in
 `nightly-quality.yml`.
 
+Python tests run against one disposable vault. `core/tests/session_vault.py` copies the
+fixture vault into the system temp folder and points `VAULT_PATH` at the copy, and the
+`conftest.py` of both `core/tests` and `core/mcp/tests` loads it. Either folder, or one
+file from it, can therefore be run by itself without Dex falling back to the current
+folder or to `~/Dex`. A new Python test folder that writes to a vault needs a
+`conftest.py` that loads it too.
+
 `npm run test:hooks` runs at most two test files at once. Many hooks start their own
 processes, and running a file per available core on macOS can delay startup even when
 Dex stops the analytics helper on time. The test still times the whole session hook
