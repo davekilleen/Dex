@@ -109,3 +109,154 @@ def test_milestone_list_keeps_boxes_around_progress_and_drops_a_later_section(
         {"title": "Second milestone still part of the goal", "completed": True},
         {"title": "Emphasis between milestones is not a new section", "completed": False},
     ]
+
+
+# Intent: goals Dex's desktop app saved as bullets are read by Core with the
+# IDs, success lines and milestones on the page, and the page is not rewritten.
+BULLETED_GOALS = (
+    "---\nquarter: Q4 2026\n---\n"
+    "# Q4 2026 Goals\n\n"
+    "- Renew Aurora Health · Moving ^Q4-2026-goal-4\n"
+    "\t- Success: Renew at or above current contract value.\n"
+    "\t- Key milestones:\n"
+    "\t\t- [x] Send the renewal offer\n"
+    "\t\t- [ ] Sign the renewal\n"
+    "- Ship the pricing pilot · Not started ^Q4-2026-goal-8\n"
+    "\t- Success: Twenty accounts use the pilot.\n"
+    "\t- Key milestones:\n"
+    "\t\t- [ ] Invite the first cohort\n"
+)
+HEADING_GOAL = (
+    "### 3. Publish the renewal guide — **Retention** ^Q4-2026-goal-12\n\n"
+    "**What success looks like:**\n"
+    "The support team can find the guide.\n\n"
+    "**Key milestones:**\n"
+    "- [ ] Publish the guide\n\n"
+    "**Progress:** 5%\n"
+)
+RENEW = (
+    "Q4-2026-goal-4",
+    "Renew Aurora Health",
+    "Renew at or above current contract value.",
+    [("Send the renewal offer", True), ("Sign the renewal", False)],
+)
+PILOT = (
+    "Q4-2026-goal-8",
+    "Ship the pricing pilot",
+    "Twenty accounts use the pilot.",
+    [("Invite the first cohort", False)],
+)
+GUIDE = (
+    "Q4-2026-goal-12",
+    "Publish the renewal guide",
+    "The support team can find the guide.",
+    [("Publish the guide", False)],
+)
+
+
+def _saved_details(goals: list[dict]) -> list[tuple]:
+    return [
+        (
+            goal["goal_id"],
+            goal["title"],
+            goal["success_criteria"],
+            [(box["title"], box["completed"]) for box in goal["milestones"]],
+        )
+        for goal in goals
+    ]
+
+
+@pytest.mark.parametrize(
+    ("goals_text", "expected"),
+    [
+        pytest.param(BULLETED_GOALS, [RENEW, PILOT], id="bullets-only"),
+        pytest.param(
+            BULLETED_GOALS + "\n" + HEADING_GOAL, [RENEW, PILOT, GUIDE], id="bullets-first"
+        ),
+        pytest.param(
+            HEADING_GOAL + BULLETED_GOALS.split("Goals\n\n")[1],
+            [GUIDE, RENEW, PILOT],
+            id="heading-first",
+        ),
+        pytest.param(
+            BULLETED_GOALS.replace("- ", "* ").replace("[x]", "[X]").replace("\n", "\r\n"),
+            [RENEW, PILOT],
+            id="star-bullets-and-windows-line-endings",
+        ),
+    ],
+)
+def test_bulleted_goals_keep_what_is_saved_on_the_page(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    goals_text: str,
+    expected: list[tuple],
+) -> None:
+    _use_goals_file(tmp_path, monkeypatch, "")
+    work_server.QUARTER_GOALS_FILE.write_bytes(goals_text.encode("utf-8"))
+
+    payload = json.loads(
+        asyncio.run(
+            work_server.handle_call_tool("get_quarterly_goals", {"quarter": "Q4 2026"})
+        )[0].text
+    )
+
+    assert _saved_details(payload["goals"]) == expected
+    assert not any(goal["provisional"] for goal in payload["goals"])
+    assert work_server.QUARTER_GOALS_FILE.read_bytes() == goals_text.encode("utf-8")
+
+
+def test_bullets_that_only_mention_a_goal_id_are_not_goals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_goals_file(
+        tmp_path,
+        monkeypatch,
+        HEADING_GOAL
+        + "- **Career goal:** Lead the renewals team ^Q3-2026-goal-1\n"
+        + "- Depends on ^Q4-2026-goal-13\n"
+        + "- [ ] Carry over ^Q3-2026-goal-2\n"
+        + "- See ^Q3-2026-goal-3 for background\n\n"
+        + HEADING_GOAL.replace("goal-12", "goal-13"),
+    )
+
+    goals = work_server.parse_quarterly_goals(work_server.QUARTER_GOALS_FILE)
+
+    assert [goal["goal_id"] for goal in goals] == ["Q4-2026-goal-12", "Q4-2026-goal-13"]
+
+
+def test_bullet_without_an_id_is_still_recovered_beside_saved_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_goals_file(
+        tmp_path, monkeypatch, BULLETED_GOALS + "- Open the Lisbon office\n"
+    )
+
+    goals = work_server.parse_quarterly_goals(work_server.QUARTER_GOALS_FILE)
+
+    assert [(goal["goal_id"], goal["title"], goal["provisional"]) for goal in goals] == [
+        (RENEW[0], RENEW[1], False),
+        (PILOT[0], PILOT[1], False),
+        ("Q4-2026-goal-9", "Open the Lisbon office", True),
+    ]
+
+
+def test_progress_for_a_bulleted_goal_leaves_the_page_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next Progress line down the page belongs to a different goal."""
+    goals_text = BULLETED_GOALS + "\n" + HEADING_GOAL
+    _use_goals_file(tmp_path, monkeypatch, goals_text)
+
+    def update(goal_id: str) -> dict:
+        result = asyncio.run(
+            work_server.handle_call_tool(
+                "update_goal_progress", {"goal_id": goal_id, "progress_pct": 80}
+            )
+        )
+        return json.loads(result[0].text)
+
+    assert update("Q4-2026-goal-8")["success"] is False
+    assert work_server.QUARTER_GOALS_FILE.read_text(encoding="utf-8") == goals_text
+
+    assert update("Q4-2026-goal-12")["success"] is True
+    assert "**Progress:** 80%" in work_server.QUARTER_GOALS_FILE.read_text(encoding="utf-8")

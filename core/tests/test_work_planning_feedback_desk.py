@@ -108,6 +108,31 @@ def test_complete_weekly_priority_writes_completion_mark(planning_vault):
     assert progress["summary"]["not_started"] == 0
 
 
+def test_completing_a_priority_for_a_bulleted_goal_leaves_the_goals_page_alone(
+    planning_vault,
+):
+    """Intent: reading bulleted goals must never lead Dex to rewrite the page."""
+    priority_id = "week-2026-W40-p1"
+    goals_text = (
+        "- Ship the pricing pilot · Moving ^Q4-2026-goal-8\n"
+        "\t- Success: Twenty accounts use the pilot.\n\n"
+        "### 2. Publish the renewal guide — **Test Pillar** ^Q4-2026-goal-12\n\n"
+        "**Progress:** 5%\n"
+    )
+    planning_vault["goals"].write_text(goals_text, encoding="utf-8")
+    planning_vault["priorities"].write_text(
+        "# Week Priorities\n\n"
+        f"1. Sign the pilot accounts — **Test Pillar** [Q4-2026-goal-8] ^{priority_id}\n",
+        encoding="utf-8",
+    )
+
+    result = _call("complete_weekly_priority", {"priority_id": priority_id})
+
+    assert result["goal_progress"]["total_priorities"] == 1
+    assert result["linked_goal_updated"] is False
+    assert planning_vault["goals"].read_text(encoding="utf-8") == goals_text
+
+
 def test_week_progress_does_not_invent_completed_task_counts(planning_vault):
     planning_vault["tasks"].write_text(
         "# Tasks\n\n"
