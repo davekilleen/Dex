@@ -6,11 +6,11 @@ words, and the terminal text was parsed with a made-up score of 0.5.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 
+from core.tests.support.stand_in_program import write_python_stand_in
 from core.utils import qmd_query
 
 # Printed by qmd 2.9.0 for `qmd search "quarterly pipeline" -n 5 --json` over a
@@ -36,7 +36,7 @@ RECORDED_JSON = r"""[
 
 # Reads its command line as qmd does: only -n takes a value, and the value after
 # an unknown flag becomes a search word.
-QMD_STAND_IN = """#!{python}
+QMD_STAND_IN = """\
 import json, sys
 args, words, limit, as_json = sys.argv[1:], [], 20, False
 while args:
@@ -61,10 +61,7 @@ else:
 def qmd_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     binary = tmp_path / "bin" / "qmd"
     binary.parent.mkdir()
-    binary.write_text(
-        QMD_STAND_IN.format(python=sys.executable, rows=RECORDED_JSON), encoding="utf-8"
-    )
-    binary.chmod(0o755)
+    write_python_stand_in(binary, QMD_STAND_IN.format(rows=RECORDED_JSON))
     vault = tmp_path / "vault"
     vault.mkdir()
     monkeypatch.setenv("VAULT_PATH", str(vault))
