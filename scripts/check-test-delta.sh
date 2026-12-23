@@ -21,7 +21,7 @@ if [ -z "$CHANGED_FILES" ]; then
   exit 0
 fi
 
-TEST_PATTERN='^(core/tests/|core/mcp/tests/)|(^|/)test_.*\.py$|(^|/).+_test\.py$|^\.claude/hooks/tests/.*\.test\.(js|cjs)$'
+source "$(dirname "${BASH_SOURCE[0]}")/diff-gate-test-pattern.sh"
 
 SOURCE_CHANGED="$(printf "%s\n" "$CHANGED_FILES" | \
   grep -E '^(core/.*\.py|\.claude/hooks/.*\.(js|cjs))$' | \

@@ -19,7 +19,10 @@ Dex uses repository-enforced quality gates so unsafe changes cannot merge.
   tests. It counts `*.test.cjs` and `*.test.js` under `.claude/hooks/tests/` as tests,
   not hook code. The warning does not block a merge.
 - Path-contract usage gate passes for changed files.
-- Documentation drift gate passes or approved exception label exists.
+- The documentation drift gate warns when a pull request changes source without
+  changing documentation. It reads which files are tests from the same pattern as the
+  test gate, `scripts/diff-gate-test-pattern.sh`, so a change to tests alone raises no
+  warning. The warning does not block a merge.
 - Lint, test suites, and coverage thresholds pass.
 - Hook harness tests pass.
 - Security gate passes (secret leakage detection).
@@ -175,7 +178,8 @@ each journey's `OK`, `OFF`, `BROKEN`, or `UNKNOWN` result in the report.
 ## Exception Labels
 - `test-exception-approved`: records reviewer approval for a source-only PR without
   test changes. It does not suppress the advisory warning.
-- `docs-exception-approved`: allows source-only PRs without docs updates.
+- `docs-exception-approved`: records reviewer approval for a source-only PR without
+  docs updates. It does not suppress the advisory warning.
 
 Every exception must include rationale in PR body and reviewer approval.
 
