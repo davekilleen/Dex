@@ -300,7 +300,7 @@ For each participant in synced meetings:
    ## Recent Interactions
 
    <!-- dex:auto:recent-interactions -->
-   - [{Meeting Title}](00-Inbox/Meetings/{date}/{slug}.md) — {date}
+   - [{Meeting Title}](../../../00-Inbox/Meetings/{date}/{slug}.md) — {date}
    <!-- /dex:auto -->
 
    ## Key Context
@@ -308,7 +308,8 @@ For each participant in synced meetings:
 
 5. **If page exists, add meeting to Recent Interactions:**
    - Read existing page
-   - Add new meeting link under "## Recent Interactions"
+   - Add new meeting link under "## Recent Interactions". Write it so it opens from the person page: the note's path from the page's own folder, with every space and special character percent-encoded. `00-Inbox/Meetings/2026-12-12 - Pricing review.md` is linked as `../../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`
+   - If the meeting is already listed, however its link is written, add nothing
    - Keep max 20 entries (remove oldest if needed)
    - Update "Last Interaction" in frontmatter
    - If the meeting created a dated follow-up the user owes, set `i_owe_date`. If it is a date they are waiting on someone else, set `waiting_on_date`. Never write `next_action_date`, and never treat a waiting date as overdue.

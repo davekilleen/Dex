@@ -47,10 +47,14 @@ const PERSON_TYPE_ALIAS_LOCATIONS = {
 };
 const INBOX_ROOT = ['00', 'Inbox'].join('-');
 const ARCHIVES_ROOT = ['07', 'Archives'].join('-');
-const BROKEN_RELATIVE_VAULT_PATH_RE = new RegExp(
+const PARENT_HOPS_TO_VAULT_FOLDER_RE = new RegExp(
   `(?:\\.\\.[\\\\/])+(?=(?:${INBOX_ROOT}|${ARCHIVES_ROOT})/)`,
   'g',
 );
+// A meeting row as Dex writes it: a list item holding one link, then a dash
+// and the meeting's date. The target runs to the last bracket before the date,
+// because older rows hold file names with spaces and brackets unencoded.
+const MEETING_ROW_SOURCE = String.raw`^([ \t]*[-*+][ \t]+\[.*?\]\()(.+)(\)[ \t]+—[ \t]+\d{4}-\d{2}-\d{2}[ \t]*\r?)$`;
 
 function emptyResult() {
   return {
@@ -90,14 +94,78 @@ function declaredNonEntity(declared) {
   );
 }
 
-function rewriteRelativeMeetingLinks(text) {
-  return String(text).replace(BROKEN_RELATIVE_VAULT_PATH_RE, '');
+// A Markdown reader follows a link from the folder of the page that holds it,
+// and ends an unencoded target at the first space. So a meeting link is written
+// relative to its page and percent-encoded, as company pages write theirs.
+function meetingLinkTarget(pagePath, notePath) {
+  return path.relative(path.dirname(pagePath), notePath)
+    .split(path.sep)
+    // encodeURIComponent leaves brackets alone, and an unmatched one ends the target early.
+    .map(segment => encodeURIComponent(segment).replace(/[()]/g, bracket => (
+      `%${bracket.charCodeAt(0).toString(16).toUpperCase()}`
+    )))
+    .join('/');
 }
 
-function hasBrokenRelativeMeetingLink(text, vaultRelativePath) {
+function withMeetingLinkTarget(row, target) {
+  return String(row).replace(
+    new RegExp(MEETING_ROW_SOURCE),
+    (_row, opening, _written, closing) => `${opening}${target}${closing}`,
+  );
+}
+
+function writtenMeetingNote(written, pagePath, vaultRoot) {
+  const root = path.resolve(vaultRoot);
+  const readings = [written];
+  try {
+    const decoded = decodeURIComponent(written);
+    if (decoded !== written) readings.unshift(decoded);
+  } catch (_) {
+    // Not percent-encoded: the target is read as written.
+  }
+  for (const reading of readings) {
+    for (const candidate of [
+      path.resolve(path.dirname(pagePath), reading),
+      // Older rows name the note from the vault's top folder, some behind parent hops.
+      path.resolve(root, reading.replace(/^(?:\.{1,2}[\\/])+/, '')),
+    ]) {
+      const relative = path.relative(root, candidate);
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue;
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch (_) {
+        // No file there under this reading.
+      }
+    }
+  }
+  return null;
+}
+
+// A row is rewritten only when its target names a note that exists, so a row
+// whose note has gone is left exactly as it was.
+function repairMeetingRows(text, pagePath, vaultRoot) {
+  return String(text).replace(
+    new RegExp(MEETING_ROW_SOURCE, 'gm'),
+    (row, opening, written, closing) => {
+      const note = writtenMeetingNote(written, pagePath, vaultRoot);
+      return note ? `${opening}${meetingLinkTarget(pagePath, note)}${closing}` : row;
+    },
+  );
+}
+
+// `pageFolder` is the page's folder from the vault's top folder; the link
+// climbs one parent for each part of it.
+function rewriteRelativeMeetingLinks(text, pageFolder) {
+  const climb = '../'.repeat(String(pageFolder).split(/[\\/]+/).filter(Boolean).length);
+  return String(text).replace(PARENT_HOPS_TO_VAULT_FOLDER_RE, climb);
+}
+
+// True when the page links this note the way older versions wrote it: from the
+// vault's top folder, behind any number of parent hops, unencoded.
+function hasOlderMeetingLink(text, vaultRelativePath) {
   if (!vaultRelativePath) return false;
   const escaped = String(vaultRelativePath).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:\\.\\.[\\\\/])+${escaped}`).test(String(text));
+  return new RegExp(`\\]\\((?:\\.\\.[\\\\/])*${escaped}\\)`).test(String(text));
 }
 
 function normaliseList(value, lowercase = false) {
@@ -962,7 +1030,10 @@ module.exports = {
   renderRelationships,
   repairRelationshipWikilinks,
   rewriteRelativeMeetingLinks,
-  hasBrokenRelativeMeetingLink,
+  hasOlderMeetingLink,
+  meetingLinkTarget,
+  repairMeetingRows,
+  withMeetingLinkTarget,
   skippedPersonPageWarning,
   unreadablePersonPageWarning,
   upsertFrontmatter, renderPersonPage, renderCompanyPage,

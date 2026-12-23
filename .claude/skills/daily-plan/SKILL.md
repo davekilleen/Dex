@@ -483,13 +483,19 @@ none, record that as none for that named date. Do not skip this step silently.
 inside the existing `<!-- dex:auto:recent-interactions -->` block using:
 
 ```
-- [{Meeting Title}]({actual vault-relative note path}) — {date}
+- [{Meeting Title}]({link to the note}) — {date}
 ```
 
-If that path is already listed, change nothing. Do not create person pages
-here; list people with no page for the conversation to handle. The written plan
-must include the post-condition: previous-working-day notes found for a named
-date/file, or none for that date.
+Write the link so it opens from the person page: the note's actual path from
+the page's own folder, with every space and special character percent-encoded.
+A person page sits three folders below the top of the vault, so the note
+`00-Inbox/Meetings/2026-12-12 - Pricing review.md` is linked as
+`../../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`.
+
+If that note is already listed, however its link is written, change nothing.
+Do not create person pages here; list people with no page for the conversation
+to handle. The written plan must include the post-condition:
+previous-working-day notes found for a named date/file, or none for that date.
 
 ### 5.11 Meeting-Task Review (NEW)
 

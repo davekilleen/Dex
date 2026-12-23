@@ -112,8 +112,7 @@ _VAULT_RELATIVE_ROOTS = (
     INBOX_DIR.relative_to(VAULT_ROOT).as_posix(),
     ARCHIVES_DIR.relative_to(VAULT_ROOT).as_posix(),
 )
-# From Internal/ or External/, two parent hops miss the vault root.
-_BROKEN_RELATIVE_VAULT_PATH_RE = re.compile(
+_PARENT_HOPS_TO_VAULT_FOLDER_RE = re.compile(
     r"(?:\.\.[\\/])+(?=(?:"
     + "|".join(re.escape(root) for root in _VAULT_RELATIVE_ROOTS)
     + r")/)"
@@ -213,9 +212,15 @@ def _declared_non_entity(declared: str | None) -> bool:
     )
 
 
-def rewrite_relative_meeting_links(text: str) -> str:
-    """Turn two-folder-up inbox and archive links into vault-relative paths."""
-    return _BROKEN_RELATIVE_VAULT_PATH_RE.sub("", text)
+def rewrite_relative_meeting_links(text: str, page_folder: str) -> str:
+    """Make inbox and archive links climb to the vault from the page's folder.
+
+    ``page_folder`` is the page's folder from the vault's top folder. A Markdown
+    reader follows a link from the folder of the page that holds it, so the
+    link climbs one parent for each part of that folder.
+    """
+    climb = "../" * len([part for part in re.split(r"[\\/]+", page_folder) if part])
+    return _PARENT_HOPS_TO_VAULT_FOLDER_RE.sub(climb, text)
 
 
 def _normalise_field(key: str, value: Any) -> Any:

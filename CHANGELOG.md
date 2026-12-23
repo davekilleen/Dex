@@ -197,6 +197,19 @@ computer.
 page is a link that opens its note, wherever your vault lives. Refresh a
 company page to see it; pages you do not refresh stay as they are.
 
+### Meeting links on a person's page open the note
+
+When you process a meeting, Dex adds a line to each attendee's page that links
+to the meeting note. A note with a space in its file name, such as
+"2026-12-12 - Pricing review.md", showed as plain text, not a link. The other
+links opened in Obsidian, but in Markdown apps such as Cursor or VS Code they
+pointed inside the person's own folder and opened nothing.
+
+**What this fixes for you:** every meeting Dex adds to a person's page is a
+link that opens its note, whatever the note is called. A page you already have
+is put right the next time Dex adds a meeting to it; until then it stays as it
+is. A line whose note has since been moved or deleted is left alone.
+
 ### Career tools count the work you have finished
 
 The career tools never looked at your finished tasks, and missed a goal you

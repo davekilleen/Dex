@@ -54,23 +54,24 @@ test('location type labels are people, notes stay notes', t => {
   assert.equal(skipped.declared_non_entity, true);
 });
 
-test('rewriteRelativeMeetingLinks strips broken parent prefixes', () => {
-  const {
-    rewriteRelativeMeetingLinks,
-    hasBrokenRelativeMeetingLink,
-  } = require('../entity-pages.cjs');
+// Source: the changelog's "Older meeting links open the right note". A Markdown
+// reader follows a link from the page's own folder, three folders down for a
+// person page, so the right link climbs three.
+test('rewriteRelativeMeetingLinks climbs to the vault from the page folder', () => {
+  const { rewriteRelativeMeetingLinks } = require('../entity-pages.cjs');
   const text = [
     '- [Roadmap](../../00-Inbox/Meetings/roadmap.md) — 2026-07-10',
     '- [Archive](../../../07-Archives/Meetings/old.md) — 2026-06-01',
     '- [Current](00-Inbox/Meetings/today.md) — 2026-07-11',
     '',
   ].join('\n');
-  assert.equal(hasBrokenRelativeMeetingLink(text, '00-Inbox/Meetings/roadmap.md'), true);
-  const rewritten = rewriteRelativeMeetingLinks(text);
-  assert.match(rewritten, /\(00-Inbox\/Meetings\/roadmap\.md\)/);
-  assert.match(rewritten, /\(07-Archives\/Meetings\/old\.md\)/);
-  assert.equal(rewritten.includes('../'), false);
-  assert.equal(hasBrokenRelativeMeetingLink(rewritten, '00-Inbox/Meetings/roadmap.md'), false);
+
+  assert.equal(rewriteRelativeMeetingLinks(text, '05-Areas/People/Internal'), [
+    '- [Roadmap](../../../00-Inbox/Meetings/roadmap.md) — 2026-07-10',
+    '- [Archive](../../../07-Archives/Meetings/old.md) — 2026-06-01',
+    '- [Current](00-Inbox/Meetings/today.md) — 2026-07-11',
+    '',
+  ].join('\n'));
 });
 
 test('skipped person page warning names the page', () => {

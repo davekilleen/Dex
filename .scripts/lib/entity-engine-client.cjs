@@ -21,6 +21,9 @@ const {
   renderUpdateLog,
   replaceMachineRegion,
   rewriteRelativeMeetingLinks,
+  meetingLinkTarget,
+  repairMeetingRows,
+  withMeetingLinkTarget,
 } = require('./entity-pages.cjs');
 
 const STORE_VERSION = 1;
@@ -351,7 +354,7 @@ function mergeTouchRecords(latest, touches) {
   };
 }
 
-function materializeHookIntent(operation, latest, intent) {
+function materializeHookIntent(operation, latest, intent, vaultRoot) {
   const interaction = intent.interaction;
   if (!interaction || typeof interaction.path !== 'string'
       || typeof interaction.line !== 'string'
@@ -359,7 +362,22 @@ function materializeHookIntent(operation, latest, intent) {
     throw new Error(`Invalid hook mutation intent for ${operation.path}`);
   }
   const originalLatest = latest;
-  latest = rewriteRelativeMeetingLinks(latest);
+  const pageFolder = path.relative(vaultRoot, path.dirname(operation.path));
+  latest = repairMeetingRows(
+    rewriteRelativeMeetingLinks(latest, pageFolder),
+    operation.path,
+    vaultRoot,
+  );
+  // The link is worked out here, from the page this write lands on: a page that
+  // moved since the hook ran, or a row queued by an older hook, still gets a
+  // link that opens from its own folder.
+  const linkTarget = meetingLinkTarget(
+    operation.path,
+    path.resolve(vaultRoot, interaction.path),
+  );
+  const interactionLine = withMeetingLinkTarget(interaction.line, linkTarget);
+  const alreadyListed = latest.includes(`](${linkTarget})`)
+    || latest.includes(interaction.path);
   const entity = parseEntityPage(operation.path);
   const titleMatch = /^-\s+\[([^\]]+)\]\(/.exec(interaction.line);
   const touch = {
@@ -398,9 +416,9 @@ function materializeHookIntent(operation, latest, intent) {
         .map(line => line.trim())
         .filter(line => line.startsWith('- '))
       : [];
-    const additions = latest.includes(interaction.path)
+    const additions = alreadyListed
       ? existing
-      : [interaction.line, ...existing];
+      : [interactionLine, ...existing];
     const projection = additions.sort((left, right) => {
       const leftDate = left.match(/\d{4}-\d{2}-\d{2}\s*$/)?.[0] || '';
       const rightDate = right.match(/\d{4}-\d{2}-\d{2}\s*$/)?.[0] || '';
@@ -428,9 +446,9 @@ function materializeHookIntent(operation, latest, intent) {
       },
     };
   } else {
-    const replacement = latest.includes(interaction.path)
+    const replacement = alreadyListed
       ? latest
-      : appendLegacyInteraction(latest, interaction.line);
+      : appendLegacyInteraction(latest, interactionLine);
     target = mergeFrontmatterText(operation.path, replacement, fieldChanges);
     if (target !== null) {
       target = ensureRegion(target, 'update-log');
@@ -763,7 +781,7 @@ function materializeOperation(operation, vaultRoot) {
   if (effective.intent.kind === 'hook-interaction') {
     return {
       operation: effective,
-      materialized: materializeHookIntent(effective, latest, effective.intent),
+      materialized: materializeHookIntent(effective, latest, effective.intent, vaultRoot),
     };
   }
   if (effective.intent.kind === 'gardener-summary') {
