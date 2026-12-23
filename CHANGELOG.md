@@ -40,7 +40,8 @@ Refresh a company page to see it; pages you do not refresh stay as they are.
 Refreshing a company page wrote each contact and meeting as a link to where
 the file sat on your computer. A meeting note with a space in its file name,
 such as "2026-12-12 - Pricing review.md", showed as plain text, not a link.
-The other links stopped working once the vault moved or synced to another
+In Obsidian the other links opened a new empty note instead of yours, and
+they stopped working everywhere once the vault moved or synced to another
 computer.
 
 **What this fixes for you:** every contact and meeting on a refreshed company
