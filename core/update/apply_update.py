@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 from dataclasses import dataclass
@@ -958,6 +959,23 @@ def _matches_entry(vault_root: Path, entry: TreeEntry, expected: bytes) -> bool:
         return False
 
 
+def _unedited_retired_mode(vault_root: Path, entry: TreeEntry, expected: bytes) -> int | None:
+    """Return the live mode of a retired file nobody changed, or ``None`` to keep it.
+
+    Git records only the executable bit, so under umask 002 (Ubuntu's default)
+    it installs a 0644 file as 0664. That group-write bit is not an edit. Every
+    other permission difference still counts as one.
+    """
+    target = vault_root / entry.path
+    try:
+        if target.is_symlink() or not target.is_file() or target.read_bytes() != expected:
+            return None
+        live_mode = target.stat().st_mode & 0o777
+    except OSError:
+        return None
+    return live_mode if live_mode & ~stat.S_IWGRP == entry.mode else None
+
+
 def _keep_existing_with_new_version(
     root: Path,
     relative: str,
@@ -1171,7 +1189,8 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
             )
             continue
         previous_content = _blob(root, release.brain_git, previous.object_id)
-        if _matches_entry(root, previous, previous_content):
+        live_mode = _unedited_retired_mode(root, previous, previous_content)
+        if live_mode is not None:
             verdict = portable_contract.update_write_verdict(previous.path, exists=True)
             if not verdict.allowed or verdict.ownership != "brain":
                 raise UpdateError(f"ownership contract refuses pruning {previous.path}")
@@ -1179,7 +1198,9 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
                 PlanEntry(
                     previous.path,
                     None,
-                    previous.mode,
+                    # The transaction refuses a deletion whose live mode is not
+                    # exactly the planned one, which would abort the update.
+                    live_mode,
                     expected_current_sha256=hashlib.sha256(
                         previous_content
                     ).hexdigest(),
