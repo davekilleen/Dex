@@ -9,6 +9,24 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Dex points you to a working fix when a tool disconnects
+
+If Granola had no key, or a saved connection to another tool had expired, Dex
+told you to run `/connect`. That command is not part of Dex, so you were left
+with a warning and no way to fix it.
+
+**What this fixes for you:**
+
+* **A missing Granola key now sends you to `/granola-setup`**, which walks you
+  through adding it.
+* **An expired connection names the setup command for that tool**, such as
+  `/google-workspace-setup` or `/todoist-setup`. Tools without their own setup
+  go to `/integrate-mcp`.
+* **You can stop the reminder.** Once the tool works again, ask Dex to remove
+  the old saved connection. Until then the notice comes back each day.
+* **The message about a missing AI key is shorter** and only tells you where the
+  key goes.
+
 ### Adding a tool no longer freezes your System Guide
 
 When you built a tool with `/create-mcp`, Dex also added it to the Dex System

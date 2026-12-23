@@ -134,8 +134,29 @@ test('surfaces a connection that needs reauthentication', (t) => {
 
   assertCleanExit(result);
   assert.match(result.stdout, /google:work — needs re-authentication/);
-  assert.match(result.stdout, /Run \/connect google:work to reconnect/);
-  assert.match(result.stdout, /slack — expired/);
+  assert.match(result.stdout, /google:work — .*Run \/google-workspace-setup to set it up again/);
+  assert.match(result.stdout, /slack — expired\. Run \/integrate-mcp to set it up again/);
+  assert.match(result.stdout, /connect\.cjs disconnect <name shown above>/);
+});
+
+test('every command the notice names has a shipped skill', (t) => {
+  const services = [
+    'atlassian', 'confluence-basic', 'google', 'granola', 'jira-basic',
+    'pipedrive', 'todoist', 'zoom', 'slack', 'unknown-tool',
+  ];
+  const fixture = createFixture(t, services.map((service) => ({ service, status: 'needs_reauth' })));
+
+  const result = runHook(fixture);
+
+  assertCleanExit(result);
+  const commands = [...result.stdout.matchAll(/ Run \/([a-z-]+)/g)].map((match) => match[1]);
+  assert.equal(commands.length, services.length);
+  for (const command of commands) {
+    assert.ok(
+      fs.existsSync(path.join(ROOT, '.claude', 'skills', command, 'SKILL.md')),
+      `/${command} has no shipped skill`,
+    );
+  }
 });
 
 test('silently repairs an expired OAuth connection with a refresh token', (t) => {

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 from pathlib import Path
 
@@ -12,7 +14,7 @@ from core.integrations import post_update_check
 from core.integrations.google import setup as google_setup
 from core.integrations.notion import setup as notion_setup
 from core.integrations.slack import setup as slack_setup
-from core.mcp import analytics_helper
+from core.mcp import analytics_helper, granola_server
 from core.utils import dex_logger
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -552,6 +554,16 @@ def test_command_check_reports_commands_with_no_skill(
     text: str, missing: set[str]
 ) -> None:
     assert _commands_without_a_shipped_skill(text) == missing
+
+
+def test_granola_without_a_key_names_a_command_that_ships(monkeypatch) -> None:
+    monkeypatch.setattr(granola_server, "get_api_key", lambda: None)
+
+    result = asyncio.run(granola_server.handle_call_tool("granola_check_available", {}))
+    message = json.loads(result[0].text)["user_message"]
+
+    assert SLASH_COMMAND.findall(message) == ["granola-setup"]
+    assert _commands_without_a_shipped_skill(message) == set()
 
 
 def test_onboarding_connect_step_is_honest_about_unreviewed_connectors() -> None:
