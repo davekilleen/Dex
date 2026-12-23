@@ -9,6 +9,18 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Dex reads quarter goals saved as a bulleted list
+
+If your quarter goals were saved as bullets, Dex treated every line as its own
+goal. It gave them new IDs and lost what success looks like and your
+milestones. If the page also had one goal under a numbered heading, Dex showed
+only that one.
+
+**What this fixes for you:** bulleted goals that carry a goal ID now show up
+beside your other goals, with their own ID, success line and ticked
+milestones. Dex reads them without changing your page. It does not save a
+progress percentage to a bulleted goal, and now says so if you ask.
+
 ### A skills gap can now point to work you already did
 
 Dex could list a skill as missing even when your career notes showed you

@@ -3159,6 +3159,29 @@ _BARE_GOAL_ID_RE = re.compile(
 TEMPLATE_EXAMPLE_GOAL_TITLE = "Replace this with your first goal"
 
 
+_HEADING_GOAL_RE = re.compile(
+    r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*(?:\s+\^(' + GOAL_ID_PATTERN + r'))?'
+)
+# The goal line Dex's desktop app writes: "- Title · Moving ^Q4-2026-goal-4",
+# flush left with its details nested below. The ID must end the line, and a
+# field such as "- Career goal: ^..." only points at a goal, so neither prose
+# mentioning an ID nor a link becomes a goal. A checkbox is a milestone.
+_BULLETED_GOAL_RE = re.compile(
+    r'[-*]\s+(?!\[[^\]]?\]\s)'
+    r'(?!(?:\*\*)?(?i:Parent|Feeds|Quarterly goal|Career goal|Status|Lives in):)'
+    r'(?P<title>.+?)'
+    r'(?:\s+—\s+\*\*(?P<pillar>.+?)\*\*)?'
+    r'(?:\s+·\s+(?i:Not started|Moving|Slipping|At risk|Done))?'
+    r'\s+\^(?P<goal_id>' + GOAL_ID_PATTERN + r')\s*$'
+)
+_TOP_LEVEL_ITEM_RE = re.compile(r'(?:[-*]|\d+\.)\s')
+_BULLETED_SUCCESS_RE = re.compile(
+    r'\s+[-*]\s+(?:\*\*)?(?:What success looks like|Success):(?:\*\*)?(.*)',
+    re.IGNORECASE,
+)
+_NESTED_MILESTONE_RE = re.compile(r'(\s+)[-*]\s+\[([ xX])\]')
+
+
 def _line_ends_goal_body(line: str) -> bool:
     """True when this line starts a later section, not more of the goal.
 
@@ -3213,21 +3236,54 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
     
     # Parse goal sections (### 1. Goal Title — **Pillar** ^goal-id)
     lines = content.split('\n')
+    freeform_lines = list(lines)
+    headings = [match for match in map(_HEADING_GOAL_RE.match, lines) if match]
+    heading_goal_ids = {match.group(4) for match in headings}
+
+    def match_bulleted_goal(line: str) -> Optional[re.Match]:
+        # A bullet repeating a heading goal's ID refers to that goal.
+        match = _BULLETED_GOAL_RE.match(line)
+        if match and match.group('goal_id') not in heading_goal_ids:
+            return match
+        return None
+
     i = 0
     while i < len(lines):
         line = lines[i]
         
         # Match goal headers like ### 1. Launch Product v2.0 — **Growth** ^Q1-2026-goal-1
-        goal_match = re.match(
-            r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*(?:\s+\^(' + GOAL_ID_PATTERN + r'))?',
-            line,
-        )
-        if goal_match:
-            goal_num = int(goal_match.group(1))
-            title = goal_match.group(2).strip()
-            pillar = goal_match.group(3).strip()
-            goal_id = goal_match.group(4) if goal_match.group(4) else None
-            
+        goal_match = _HEADING_GOAL_RE.match(line)
+        bulleted_match = None if goal_match else match_bulleted_goal(line)
+        if goal_match or bulleted_match:
+            if goal_match:
+                goal_num = int(goal_match.group(1))
+                title = goal_match.group(2).strip()
+                pillar = goal_match.group(3).strip()
+                goal_id = goal_match.group(4) if goal_match.group(4) else None
+            else:
+                goal_num = len(goals) + 1
+                title = re.sub(r'\*\*(.+?)\*\*', r'\1', bulleted_match.group('title')).strip()
+                pillar = (bulleted_match.group('pillar') or '').strip()
+                goal_id = bulleted_match.group('goal_id')
+
+            end = i + 1
+            while (
+                end < len(lines)
+                and not _line_ends_goal_body(lines[end])
+                and not match_bulleted_goal(lines[end])
+                and not (bulleted_match and _TOP_LEVEL_ITEM_RE.match(lines[end]))
+            ):
+                end += 1
+            if bulleted_match:
+                freeform_lines[i:end] = [''] * (end - i)
+                # In memory only: spell nested boxes the way the loop below reads them.
+                lines[i + 1:end] = [
+                    _NESTED_MILESTONE_RE.sub(
+                        lambda box: f'{box.group(1)}- [{box.group(2).lower()}]', body_line, count=1
+                    )
+                    for body_line in lines[i + 1:end]
+                ]
+
             # Extract success criteria and milestones from following lines
             success_criteria = ''
             milestones = []
@@ -3240,11 +3296,14 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
             j = i + 1
             saw_milestone = False
             milestone_list_closed = False
-            while j < len(lines) and not _line_ends_goal_body(lines[j]):
-                if '**What success looks like:**' in lines[j]:
+            while j < end:
+                success_match = bulleted_match and _BULLETED_SUCCESS_RE.match(lines[j])
+                if success_match and success_match.group(1).strip():
+                    success_criteria = success_match.group(1)
+                elif success_match or '**What success looks like:**' in lines[j]:
                     # Read next non-empty line
                     k = j + 1
-                    while k < len(lines) and lines[k].strip() and not lines[k].startswith('**') and not lines[k].strip().startswith('-'):
+                    while k < end and lines[k].strip() and not lines[k].startswith('**') and not lines[k].strip().startswith('-'):
                         success_criteria += lines[k].strip() + ' '
                         k += 1
                 elif lines[j].strip().startswith('- [ ]') or lines[j].strip().startswith('- [x]'):
@@ -3306,15 +3365,15 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
 
         i += 1
 
-    if goals:
+    if headings:
         return goals
 
     # Lenient fallback: a freeform numbered/bulleted goal list is recovered as
     # provisional goals rather than silently parsing to nothing.
-    return _recover_freeform_goals(lines, quarter_info)
+    return goals + _recover_freeform_goals(freeform_lines, quarter_info, goals)
 
 def _recover_freeform_goals(
-    lines: List[str], quarter_info: Dict[str, Any]
+    lines: List[str], quarter_info: Dict[str, Any], saved_goals: List[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
     """Recover a freeform goal list as provisional goals with generated IDs.
 
@@ -3360,9 +3419,11 @@ def _recover_freeform_goals(
 
     quarter = str(quarter_info.get('quarter') or '').strip() or get_quarter_info()['quarter']
     goals: List[Dict[str, Any]] = []
-    for goal_num, (line_index, title) in enumerate(recovered_items, start=1):
+    for goal_num, (line_index, title) in enumerate(
+        recovered_items, start=len(saved_goals) + 1
+    ):
         goals.append({
-            'goal_id': generate_goal_id(quarter, goals),
+            'goal_id': generate_goal_id(quarter, saved_goals + goals),
             'goal_num': goal_num,
             'title': title,
             'pillar': '',
@@ -3488,7 +3549,11 @@ def calculate_goal_progress(goal_id: str) -> Dict[str, Any]:
     }
 
 def update_goal_in_file(goal_id: str, updates: Dict[str, Any]) -> bool:
-    """Update a goal's fields in 01-Quarter_Goals/Quarter_Goals.md"""
+    """Update a heading goal's fields in 01-Quarter_Goals/Quarter_Goals.md.
+
+    A bulleted goal has no Progress line of its own, and the next one down the
+    page belongs to another goal, so its line is skipped and the file left as it is.
+    """
     goals_file = QUARTER_GOALS_FILE
     
     if not goals_file.exists():
@@ -3499,8 +3564,9 @@ def update_goal_in_file(goal_id: str, updates: Dict[str, Any]) -> bool:
     
     # Find the goal
     goal_line_idx = None
+    goal_anchor = re.compile(re.escape(f'^{goal_id}') + r'(?!\d)')
     for i, line in enumerate(lines):
-        if f'^{goal_id}' in line:
+        if goal_anchor.search(line) and not _BULLETED_GOAL_RE.match(line):
             goal_line_idx = i
             break
     
@@ -3847,9 +3913,10 @@ def complete_weekly_priority_in_file(priority_id: str) -> Dict[str, Any]:
         }
 
     goal_progress = None
+    goal_updated = False
     if priority.get('linked_goal_id'):
         progress_info = calculate_goal_progress(priority['linked_goal_id'])
-        update_goal_in_file(
+        goal_updated = update_goal_in_file(
             priority['linked_goal_id'], {'progress': progress_info['progress']}
         )
         goal_progress = progress_info
@@ -3859,7 +3926,7 @@ def complete_weekly_priority_in_file(priority_id: str) -> Dict[str, Any]:
         'priority_id': priority_id,
         'title': priority['title'],
         'completed': True,
-        'linked_goal_updated': goal_progress is not None,
+        'linked_goal_updated': goal_updated,
         'goal_progress': goal_progress,
     }
 
@@ -8100,7 +8167,10 @@ async def _handle_call_tool_inner(
         if not success:
             return [types.TextContent(type="text", text=json.dumps({
                 "success": False,
-                "error": f"Could not find goal: {goal_id}"
+                "error": (
+                    f"Could not find a heading goal to update: {goal_id}. "
+                    "Dex reads bulleted goals but does not write progress to them."
+                )
             }, indent=2))]
         
         result = {
