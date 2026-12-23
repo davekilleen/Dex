@@ -4380,8 +4380,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/create-mcp/SKILL.md",
-        "sha256": "712135e68650b9876debb8870fe8b6e6eaf1ebc94f6ceeb68bc9944a4eeb36f8",
-        "byte_size": 24114
+        "sha256": "54ec40e651d882408d6e4434fab1e10e7dbe385202c9932caeb3af9c99f5c3f0",
+        "byte_size": 24669
       },
       "value": "Build a brand-new MCP integration from scratch with a guided wizard.",
       "jobs_served": [
@@ -5064,8 +5064,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/diff-adopt/SKILL.md",
-        "sha256": "7caeb1a0c29b75660be74de8683a3934ec027f4396e2f3869b369746e2aff71b",
-        "byte_size": 12592
+        "sha256": "1ae3b0408bb6ad526dfdc31e7ec307580fee9857cdaa55967d201c24a67bff69",
+        "byte_size": 13175
       },
       "value": "Adopt one shared DexDiff methodology.",
       "jobs_served": [
@@ -5374,8 +5374,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/diff-remove/SKILL.md",
-        "sha256": "b52e2ae077410b8da37de3b33a2647446ae190fa2b246414b6f834758356d643",
-        "byte_size": 4313
+        "sha256": "508eb9e7a760975760cb6797fd323c86d5d7508287c3580f94c9086dfe2acb6d",
+        "byte_size": 5030
       },
       "value": "Remove a previously adopted DexDiff workflow.",
       "jobs_served": [
@@ -5686,8 +5686,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/integrate-mcp/SKILL.md",
-        "sha256": "3cbcf7ef01acfa3ba8ec5ad7c2dc389d08a0fba5dbecced773022528e8814486",
-        "byte_size": 8631
+        "sha256": "b49778a5464e01e7e0e9925441f208298d21b4ef81e5c412047871f55de44306",
+        "byte_size": 9044
       },
       "value": "Install and wire up an existing MCP server from Smithery.ai or a GitHub repo.",
       "jobs_served": [

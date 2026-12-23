@@ -153,7 +153,7 @@ therefore remains false.
 
 **Known issues (real, in code).**
 - **PII gate is prompt-only.** `diff-generate` has no redaction machinery — just guidance (e.g. "skills with `-dave` suffix are custom"). Nothing structurally stops personal content leaving.
-- **`/diff-adopt` edits CLAUDE.md and hooks.** Confirmed in the skill body: it appends a "Meeting Workflow" section to CLAUDE.md and creates hook scripts in `.claude/hooks/` + registers them in `.claude/settings.json`. That's a broad blast radius for an "adopt a workflow" action, and it runs outside the lifecycle safe-door.
+- **`/diff-adopt` edits CLAUDE-custom.md and hooks.** Confirmed in the skill body: it adds a "Meeting Workflow" section to the user's `CLAUDE-custom.md` (composed into CLAUDE.md, so an update keeps it; `/diff-remove` takes it out of the same file) and creates hook scripts in `.claude/hooks/` + registers them in `.claude/settings.json`. That's a broad blast radius for an "adopt a workflow" action, and it runs outside the lifecycle safe-door.
 
 **Status.** The command surface is shipped and usable; a **redesign is PARKED** for the desktop "Vorflux" rebuild. Treat DexDiff as functional-but-frozen — don't invest in hardening the current CLI PII/adopt path; that work moves to Vorflux. One fix since: the CLI now publishes to DexDiff's own backend rather than the Desktop domain (#245, v1.75.2).
 
@@ -188,7 +188,7 @@ therefore remains false.
 
 **Governing principle.** "Hard on Core, gentle on user skills": Core-shipped skills get held to the trigger/quality bar and can be consolidated/rewritten; user-authored skills live in the `.claude/skills-custom/` vault-class directory and are protected from updates and left alone. `create-skill` writes them there. A `-custom` folder name is only for a user copy whose bare name would collide with a shipped skill, and for the keep-both sidecar under `.claude/skills/`.
 
-**How it connects.** Skills call MCP tools by name (see INVENTORY connectedness). Some skills (`diff-adopt`) write CLAUDE.md/hooks directly — see §7 blast-radius note. Skill payloads that ship as catalog items flow through the lifecycle safe-door (§1/§4).
+**How it connects.** Skills call MCP tools by name (see INVENTORY connectedness). Some skills (`diff-adopt`) write CLAUDE-custom.md/hooks directly — see §7 blast-radius note. `create-mcp`, `integrate-mcp` and `diff-adopt` name `CLAUDE-custom.md`, not CLAUDE.md, as the home of their instruction sections, and `core/tests/test_skills_instruction_sections_survive_update.py` runs the real update on the file each one names. Skill payloads that ship as catalog items flow through the lifecycle safe-door (§1/§4).
 
 ## 11. Grounding suite — SHIPPED (v1.69+)
 
@@ -223,7 +223,7 @@ Concrete non-obvious things that a fresh agent would get wrong by reasoning from
 2. **A whole local-first OAuth stack (Connection Manager) ships while its product doorway is held** — Nango-catalog-as-data, PKCE, encrypted on-device tokens, a health/refresh state machine, Doctor status, a frozen Desktop contract, live Google/Linear proof, and seven merged security-hardening phases (5a–5g). `/connect` still exists only on draft PR #231; the Phase 5e no-go on the same-user credential boundary has not been lifted.
 3. **`career-evidence-capture.cjs` was silently dead (fixed, PR #180).** It read hook input from an env var (`CLAUDE_HOOK_CONTEXT`) when Claude Code delivers it on stdin — so it no-opped on every invocation while looking like a working feature. PR #180 fixed it and added a contract test guarding the whole hook family.
 4. **Three MCP servers lack the `feature_status` honesty contract** (`dex-improvements`, `dex-onboarding`, `dex-session-memory`) — so the "every feature reports its own health" promise has real holes.
-5. **The observation layer / health-checkers are UNTRACKED local files, not product** — easy to mistake local cruft on the maintainer's disk for shipped Core. Separately, **`/diff-adopt` edits CLAUDE.md + registers hooks outside the lifecycle safe-door** — a real exception to the "one safe door for every change" story worth knowing before you touch it.
+5. **The observation layer / health-checkers are UNTRACKED local files, not product** — easy to mistake local cruft on the maintainer's disk for shipped Core. Separately, **`/diff-adopt` edits CLAUDE-custom.md + registers hooks outside the lifecycle safe-door** — a real exception to the "one safe door for every change" story worth knowing before you touch it.
 6. **Built ≠ shipped, twice over.** Customization-migration activation + rewind is rehearsal-proven and its doorway is authorized, but the doorway is still untagged (§12); `ritual_intelligence` is a whole CI-green subsystem that nothing invokes (§13). Reasoning from "the code exists and tests pass" to "the feature ships" gets both of these wrong.
 
 ---

@@ -194,8 +194,9 @@ BEHAVIOURS
   After [trigger], Dex will [action].
 
 GUIDANCE
-  A "Meeting Workflow" section will be added to your CLAUDE.md so
-  Dex always knows when and how to use these workflows.
+  A "Meeting Workflow" section will be added to CLAUDE-custom.md,
+  the file for your own instructions, so Dex always knows when and
+  how to use these workflows.
 
 [If any folders need creating:]
 FOLDERS
@@ -225,7 +226,11 @@ Once approved, create everything:
    - Gracefully skip unavailable integrations (check, skip silently)
    - Reflect the role adaptation from methodology.roles
 
-2. **Append CLAUDE.md section** — add a brief section describing the workflow, when to use each command, and any behavioral guidance
+2. **Add the guidance section** — a brief section describing the workflow, when to use each command, and any behavioral guidance.
+
+   **Instructions file:** `CLAUDE-custom.md`, in the vault root. Create it if it is missing.
+
+   Add the section at the end of that file and leave everything already there as it is. Never type it into `CLAUDE.md`: Dex rebuilds `CLAUDE.md` from the release text plus `CLAUDE-custom.md`, so it reaches `CLAUDE.md` without you copying it, and lines typed straight into `CLAUDE.md` make the next Dex update leave that file as it is.
 
 3. **Create folders** if needed
 
@@ -253,7 +258,7 @@ Create `.dex/adoptions/[diff-id].json`:
     "[every folder created]"
   ],
   "claude_md_sections": [
-    "[section titles added to CLAUDE.md]"
+    "[title of each section added to CLAUDE-custom.md]"
   ],
   "hooks_created": [
     "[hook file paths and settings.json entries]"
@@ -271,6 +276,8 @@ Create `.dex/adoptions/[diff-id].json`:
 ```
 
 Create `.dex/adoptions/` if it doesn't exist.
+
+`claude_md_sections` keeps its name so `/diff-remove` can still read the logs of earlier adoptions.
 
 ---
 

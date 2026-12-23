@@ -249,7 +249,9 @@ Want help debugging this?"
 
 ### Step 7: Update Documentation
 
-Add to `CLAUDE.md`:
+**Instructions file:** `CLAUDE-custom.md`, in the vault root. Create it if it is missing.
+
+Add this section at the end of that file and leave everything already there as it is. Never type it into `CLAUDE.md`: Dex rebuilds `CLAUDE.md` from the release text plus `CLAUDE-custom.md`, so the section reaches `CLAUDE.md` without you copying it, and lines typed straight into `CLAUDE.md` make the next Dex update leave that file as it is.
 
 ```markdown
 ### [Server Name] Integration
