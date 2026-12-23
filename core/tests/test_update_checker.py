@@ -688,7 +688,7 @@ def test_moved_annotated_tag_is_unknown_and_never_re_notified(tmp_path: Path) ->
     tag, _commit = _release(remote, "1.62.0")
     verifier = _verifier(vault, remote, tmp_path / "state")
     first = verifier.check()
-    assert first["status"] == STATUS_RELEASE, first
+    assert first["status"] == STATUS_RELEASE
     persisted_before = json.loads((tmp_path / "state/state.json").read_text())
     (remote / "README.md").write_text("moved tag bytes\n")
     _git(remote, "add", "README.md")
@@ -1060,7 +1060,7 @@ def test_state_without_tag_object_preserves_history_but_requires_fresh_exact_not
     state = tmp_path / "state"
     verifier = _verifier(vault, remote, state)
     first = verifier.check()
-    assert first["status"] == STATUS_RELEASE, first
+    assert first["status"] == STATUS_RELEASE
     persisted = json.loads((state / "state.json").read_text())
     old_identity = f"{first['version']}|{first['tag']}|{first['commit']}|{first['tree']}|{first['profile']}"
     persisted["noticed_releases"] = [old_identity]
@@ -1071,7 +1071,7 @@ def test_state_without_tag_object_preserves_history_but_requires_fresh_exact_not
 
     result = verifier.check(force=True)
 
-    assert result["status"] == STATUS_RELEASE, result
+    assert result["status"] == STATUS_RELEASE
     assert result["should_notify"] is True
     assert result["tag_object"] == _tag_object(remote, first["tag"])
     migrated = json.loads((state / "state.json").read_text())

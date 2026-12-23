@@ -23,7 +23,9 @@ from core.tests.test_update_checker import (
     _installed_vault,
     _release,
     _verifier,
-    deny_external_sockets,  # noqa: F401 - autouse fixture, applied by import
+    # Autouse fixtures: importing them applies them to this file's tests too.
+    deny_external_sockets,
+    print_inconclusive_checks,
 )
 from core.utils import update_verifier as update_verifier_module
 from core.utils.update_verifier import (
@@ -115,9 +117,9 @@ def test_check_answers_while_git_init_probe_symlink_is_in_the_new_cache(tmp_path
 
     result = _verifier(vault, remote, state, git_runner=runner).check()
 
-    assert polls.count >= 2
-    assert result["status"] == STATUS_RELEASE, result
+    assert result["status"] == STATUS_RELEASE
     assert result["tag"] == tag
+    assert polls.count >= 2
 
 
 def test_symlink_appearing_during_fetch_is_still_refused_and_names_the_step(tmp_path: Path) -> None:
@@ -196,7 +198,7 @@ def test_saved_state_names_the_cause_until_a_later_check_can_tell(tmp_path: Path
     state = tmp_path / "state"
     verifier = _verifier(vault, remote, state)
     first = verifier.check()
-    assert first["status"] == STATUS_RELEASE, first
+    assert first["status"] == STATUS_RELEASE
     contradictory_tag, _commit = _release(remote, "1.63.0", package_version="1.62.9")
 
     failed = verifier.check(force=True)
@@ -219,7 +221,7 @@ def test_saved_state_names_the_cause_until_a_later_check_can_tell(tmp_path: Path
     _git(remote, "tag", "-d", contradictory_tag)
     later = verifier.check(force=True)
 
-    assert later["status"] == STATUS_SKIPPED, later
+    assert later["status"] == STATUS_SKIPPED
     assert "last_detail" not in json.loads((state / "state.json").read_text())
 
 
