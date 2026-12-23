@@ -270,10 +270,10 @@ The floor's own tests passed throughout, because the pytest they replayed was
 invented: `1 failed, 2 passed in 0.01s` ends on a counted word. They now replay
 output that pytest printed.
 
-The same job also checked out a single commit with no tags, so 83 tests that
-check out old releases or read release tags failed in it every night, and four
-more could not commit in a fixture repository because git on a Linux runner has
-no author to fall back on. Those were repeatable failures, which this step
+The same job also checked out a single commit with no tags, so the tests that
+check out old releases or read release tags failed in it every night: 53 of
+them in October, 83 by December. Four more could not commit in a fixture
+repository because git on a Linux runner has no author to fall back on. Those were repeatable failures, which this step
 allows, so they would have stayed invisible once the floor was fixed. The job
 now fetches the full history and the fixture sets its own author.
 
