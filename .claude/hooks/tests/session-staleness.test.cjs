@@ -12,6 +12,7 @@ const MEETING_INTEL_STATE = 'System/.dex/processed-meetings.json';
 const LEGACY_MEETING_INTEL_STATE = '.scripts/meeting-intel/processed-meetings.json';
 const VAULT_BACKUP_PLIST = 'com.dex.vault-backup.plist';
 const VAULT_BACKUP_STAMP = 'System/.dex/backup-last-run.json';
+const HOOK_AND_BACKGROUND_TIMEOUT_MS = 10_000;
 
 function createSandbox(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-session-staleness-'));
@@ -80,6 +81,20 @@ function installSessionHealthStub(sandbox, exitStatus = 0) {
     ].join('\n'),
   );
   return path.join(path.dirname(sandbox.vault), 'session-health-calls');
+}
+
+function installSlowSearchIndexTool(sandbox) {
+  // Stands in for the search index tool the hook finds on some computers. Like
+  // the real one it is started in the background, outlasts the rest of the
+  // hook, and writes under HOME as its last step.
+  const tool = path.join(path.dirname(sandbox.vault), 'search-index-tool');
+  fs.writeFileSync(
+    tool,
+    ['#!/bin/bash', 'sleep 1', 'echo finished > "$HOME/search-index-refresh"', ''].join('\n'),
+    { mode: 0o755 },
+  );
+  sandbox.searchIndexTool = tool;
+  return path.join(sandbox.home, 'search-index-refresh');
 }
 
 function installStaleJobHelper(sandbox) {
@@ -169,10 +184,21 @@ function runSessionStart(sandbox) {
       VAULT_PATH: sandbox.vault,
       DEX_SESSION_HEALTH_CALLS: sandbox.sessionHealthCalls
         || path.join(path.dirname(sandbox.vault), 'unused-session-health-calls'),
+      ...(sandbox.searchIndexTool ? { QMD_BIN: sandbox.searchIndexTool } : {}),
     },
-    timeout: 10_000,
+    // The hook leaves work running after it exits, such as the search index
+    // refresh, which keeps writing under HOME. Everything the hook starts
+    // inherits the fourth descriptor, and spawnSync returns only once every
+    // holder has closed it, so the sandbox is never removed under a writer.
+    stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+    timeout: HOOK_AND_BACKGROUND_TIMEOUT_MS,
   });
 
+  assert.equal(
+    result.error,
+    undefined,
+    `session-start.sh and the work it left running did not end cleanly (time limit ${HOOK_AND_BACKGROUND_TIMEOUT_MS} ms): ${result.error}`,
+  );
   assert.equal(
     result.status,
     0,
@@ -535,4 +561,21 @@ test('session start warns when the old path hides inside a shell command string'
   const stdout = runSessionStart(sandbox);
 
   assert.match(stdout, /still points to this vault's old location/);
+});
+
+test('running the hook returns only after work it left in the background has ended', (t) => {
+  // Bug this guards: these tests failed at random with ENOTEMPTY on computers
+  // that have the search index tool installed, because the hook's background
+  // refresh was still writing under HOME while the sandbox was being removed.
+  const sandbox = createSandbox(t);
+  completeOnboarding(sandbox);
+  const refreshFinished = installSlowSearchIndexTool(sandbox);
+
+  runSessionStart(sandbox);
+
+  assert.equal(
+    fs.existsSync(refreshFinished),
+    true,
+    'the background search index refresh was still running when the hook run returned',
+  );
 });
