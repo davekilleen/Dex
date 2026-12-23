@@ -69,13 +69,18 @@ folder or to `~/Dex`. A new Python test folder that writes to a vault needs a
 
 `npm run test:hooks` runs at most two test files at once. Many hooks start their own
 processes, and running a file per available core on macOS can delay startup even when
-Dex stops the analytics helper on time. The test still times the whole session hook
-against 3,750 ms and checks that the stalled helper is gone when the hook returns.
+Dex stops the analytics helper on time.
 
-The session staleness tests run the real session hook, which can leave work running
-after it exits, such as the search index refresh on computers that have that tool. Each
-hook run in those tests returns only once that work has ended, so a test never removes
-its temporary folder while something is still writing into it.
+The first-run directive tests check that session start stops a stalled analytics helper
+by the helper's own clock. The stand-in helper hangs for 3,750 ms and then leaves a
+marker; the test fails if the helper is still running, or has left its marker, when the
+hook run returns. The test does not time the whole hook: on a busy computer the rest of
+the hook's work can outlast the 750 ms allowance with nothing stalled.
+
+The first-run directive and session staleness tests run the real session hook, which can
+leave work running after it exits, such as the search index refresh on computers that
+have that tool. Each hook run in those tests returns only once that work has ended, so
+a test never removes its temporary folder while something is still writing into it.
 
 Release builds also run the shipped smoke runner against an isolated vault. Any
 `BROKEN` journey blocks the release; `UNKNOWN` remains visible without being treated as
