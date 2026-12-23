@@ -9,6 +9,22 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Adding a tool no longer freezes your System Guide
+
+When you built a tool with `/create-mcp`, Dex also added it to the Dex System
+Guide. That guide comes with Dex, and an update will not overwrite a copy that
+has been edited. So from then on every update left you with the old guide.
+
+**What this fixes for you:**
+
+* **`/create-mcp` now leaves the guide alone**, so updates keep bringing you
+  the new one. The notes about your tool go in `CLAUDE-custom.md`, where Dex
+  reads them and updates keep them.
+
+If you already built a tool this way, your guide still has the extra lines. Ask
+Dex to put back the System Guide from your installed release, and later updates
+will replace it again.
+
 ### `/xray` now shows you where your own rules are safe
 
 Ask `/xray` how to customize Dex and it told you to type your rules into

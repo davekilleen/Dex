@@ -4380,8 +4380,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/create-mcp/SKILL.md",
-        "sha256": "54ec40e651d882408d6e4434fab1e10e7dbe385202c9932caeb3af9c99f5c3f0",
-        "byte_size": 24669
+        "sha256": "476eaf246df426f30b2b728f27d2168aaf723cd035817df4cbdf624ca4f790b1",
+        "byte_size": 24351
       },
       "value": "Build a brand-new MCP integration from scratch with a guided wizard.",
       "jobs_served": [

@@ -134,7 +134,7 @@ MCP (Model Context Protocol) lets Dex connect to external tools and services. In
 2. Design the integration together
 3. Generate the MCP server code
 4. Integrate it into Dex
-5. Update all documentation so future sessions know how to use it
+5. Document it so future sessions know how to use it
 
 Ready to get started? **What would you like to connect Dex to?**
 
@@ -484,37 +484,9 @@ Check whether that file has an `<mcp_instructions>` section. If not, add it belo
 </mcp_instructions>
 ```
 
-**Step 4.3: Update System Guide**
+**Step 4.3: Leave the System Guide alone**
 
-Add to `06-Resources/Dex_System/Dex_System_Guide.md` under Integration Options:
-
-```markdown
-| **[Service]** | [Brief description of capabilities] |
-```
-
-And add a new section if significant:
-
-```markdown
-### [Service] MCP Server
-
-Server: `core/mcp/[service_name]_server.py`
-
-#### Available Tools
-
-| Tool | Purpose |
-|------|---------|
-| `[tool]` | [description] |
-
-#### Usage
-
-[How to use in natural language, what to expect]
-
-#### Configuration
-
-| Variable | Description |
-|----------|-------------|
-| `[ENV_VAR]` | [what it's for] |
-```
+The section from Step 4.1 is the new tool's full documentation. If the tool needs more explanation, write it there. Never edit the Dex System Guide: it ships with Dex, and once it has lines of the user's own, every later update keeps their old copy instead of delivering the new one.
 
 ---
 
@@ -601,7 +573,6 @@ Let me verify everything is in place:
 ✅ Server created: `core/mcp/[service_name]_server.py`
 ✅ Dependencies updated: `core/mcp/requirements.txt`
 ✅ Integration docs added to CLAUDE-custom.md
-✅ System Guide updated
 
 **To start using it:**
 
@@ -694,14 +665,14 @@ Claude: Got it! Adding project filtering...
 - Start with education for new users
 - Confirm understanding before building
 - Generate complete, working code
-- Update ALL documentation (CLAUDE-custom.md, System Guide)
+- Document the new tool in CLAUDE-custom.md, never in the Dex System Guide
 - Provide clear setup instructions
 - Offer to help test
 
 ### Never Do
 - Skip the design phase
 - Generate partial/placeholder code
-- Forget to update documentation
+- Forget to document the new tool
 - Assume authentication works without explaining setup
 - Create tools without clear use cases
 
@@ -719,7 +690,6 @@ After completion, verify:
 - [ ] Server file created in `core/mcp/`
 - [ ] Requirements.txt updated
 - [ ] CLAUDE-custom.md has integration documentation
-- [ ] System Guide updated with new capabilities
 - [ ] Setup instructions are clear and complete
 - [ ] Example queries provided for testing
 
