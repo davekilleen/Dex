@@ -9,7 +9,8 @@ UI copy, not like docs.
 
 The founder is non-technical. Lead with the outcome and explain what is
 happening in plain language; briefly explain an unavoidable technical term the
-first time it appears.
+first time it appears. This is for what you write to the founder: write docs,
+changelog entries and product copy for their own readers.
 
 - Use an ADHD-friendly structure: keep steps short and numbered, make the one
   required action unmistakable, and prefer copy-paste prompts or commands.
@@ -23,38 +24,6 @@ first time it appears.
 - Never claim something is fixed, committed, pushed, merged, published, or live
   without verifying the result the user will actually experience.
 
-## GitHub access in managed Codex runners
-
-The normal Devbox terminal and a managed Codex runner are separate execution
-contexts. A successful GitHub check in one does not prove that the other has
-working DNS or credentials. Before any GitHub fetch, push, or remote inspection
-from a managed runner, run these read-only checks in that same runner:
-
-```bash
-getent hosts github.com
-gh auth status --hostname github.com
-gh api user --hostname github.com --jq '"GITHUB_OK: @" + .login'
-git ls-remote origin HEAD
-```
-
-If a check fails, classify the failure precisely:
-
-- **Managed-runner DNS**: `getent hosts github.com` cannot resolve the name.
-- **Managed-runner HTTPS credentials**: DNS works but `gh api` or HTTPS Git
-  authentication fails.
-- **SSH key or route**: the repository uses SSH and the SSH remote fails.
-
-Do not collapse these into “Devbox cannot access GitHub.” Do not ask the founder to
-re-authenticate or paste a token when his normal Devbox check already passes.
-Continue safe local work where possible, and use the already-authenticated
-Devbox terminal as the fallback for a remote GitHub operation.
-
-If the remedy requires runner bootstrap, host service, DNS, credential-mount,
-or deployment-key changes, do not edit `/etc/resolv.conf` as a temporary fix,
-copy secrets, or claim the issue is fixed. Report the exact layer, the exact
-configuration change required, and the verification command; ask for approval
-only when a host or credential change genuinely needs it.
-
 ## Orient before you touch anything
 
 1. Run `/dex-orient` (or `python3 scripts/dex_state.py --digest`) — released
@@ -64,16 +33,19 @@ only when a host or credential change genuinely needs it.
 3. `docs/architecture/INVENTORY.md` — **generated, CI-drift-gated**: exact MCP
    servers/tools, skill catalog + trigger analysis, ownership-class path tables.
    Never hand-edit it; regenerate with `python3 scripts/generate-architecture-inventory.py`.
-4. `CHANGELOG.md` — the single source of release truth, written in house voice.
+4. `CHANGELOG.md` — the single source of release truth. Before you add or edit
+   an entry, read `docs/changelog-style.md`: where the entry goes and how to
+   write it for a non-technical reader.
 
 ## Merged is not shipped, and shipped is not always live
 
 - Release truth is the version tag + CHANGELOG entry, not `main`.
-- Some merged work is deliberately **HELD**: customization-migration Lane G
-  (activation + rewind) and the `/connect` doorway (draft PR #231, security no-go
-  not yet lifted). `core/ritual_intelligence/` is code-complete but wired to
-  nothing (PARKED). Never describe held/parked work as available, in code
-  comments, docs, or user-facing copy.
+- Some merged work is deliberately **HELD** or **PARKED**; the map gives each
+  subsystem's status. The `/connect` doorway is held: its engine ships, its
+  skill is not in the tree, and the security no-go is not lifted.
+  `core/ritual_intelligence/` is parked except its transcript folder import,
+  which onboarding runs and Doctor reads. Never describe held/parked work as
+  available, in code comments, docs, or user-facing copy.
 
 ## Hard rules
 
@@ -103,9 +75,11 @@ only when a host or credential change genuinely needs it.
   (flat naming convention: `test_<subsystem>_<behavior>.py`).
 - Node: `npm run test:hooks`, `npm run test:scripts`, `npm run test:integrations`.
 - Contracts: `npm run check:connections-contract`.
-- CI runs the full gate list in `.github/workflows/ci.yml` (macOS runner);
-  nightly quality + fuzz + perf budgets in `.github/workflows/nightly-quality.yml`.
-  Governance: `docs/testing-governance.md`.
+- CI runs the full gate list in `.github/workflows/ci.yml` (macOS, Linux and
+  Windows runners); nightly quality + fuzz + perf budgets in
+  `.github/workflows/nightly-quality.yml`. Governance: `docs/testing-governance.md`.
+- Run the tests for what you changed, once. CI is the full run, so don't repeat
+  it locally.
 
 ## Deeper reading (on demand)
 
@@ -119,3 +93,14 @@ only when a host or credential change genuinely needs it.
 - System docs canon: `docs/Dex_System/` is canonical; the copies under
   `06-Resources/Dex_System/` are compatibility bridge files — keep them
   byte-identical until the physical move lands (see `docs/Dex_System/README.md`).
+- A GitHub fetch or push fails from a managed runner:
+  `docs/solutions/managed-runner-github-access.md`. Name the failing layer (DNS,
+  credentials or SSH) before you report it, and do not ask the founder to
+  re-authenticate when his own terminal already reaches GitHub.
+
+## Maintaining this file
+
+Every agent session reads this page first, so each line costs every task. A rule
+earns a line here when it has no exception for any task. A status belongs in the
+map and a procedure in its own page under `docs/`, with one pointer here.
+Rewrite or prune an entry instead of appending one.

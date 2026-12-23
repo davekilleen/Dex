@@ -127,8 +127,8 @@ def render_digest(state: CoreState) -> str:
         summary = " · ".join(_display_commit(commit) for commit in state.unreleased) or "none"
         lines.append(f"On main, not yet released ({len(state.unreleased)}): {summary}")
     lines.append(
-        "Before Core work read: docs/architecture/DEX-CORE-MAP.md (map) + "
-        "INVENTORY.md (generated)"
+        "Before Core work read: AGENTS.md (contributor rules) + "
+        "docs/architecture/DEX-CORE-MAP.md (map) + INVENTORY.md (generated)"
     )
     return "\n".join(lines)
 
