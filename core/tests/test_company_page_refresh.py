@@ -171,3 +171,44 @@ def test_company_refresh_keeps_similarly_named_businesses_separate(vault: Path) 
     assert [row.split("]", 1)[0] for row in _table_rows(vault, "Key Contacts")] == [
         "| [Ira Park"
     ]
+
+
+def test_company_refresh_keeps_the_usual_ways_to_write_one_company(vault: Path) -> None:
+    """Separating similar companies must not drop a company's own records.
+
+    Source: the ask to check the partial matches people rely on, such as Acme
+    and Acme Inc, before removing them. Obsidian mode writes wikilinks.
+    """
+    companies = vault / "05-Areas" / "Companies"
+    for name in ("Northwind", "Northwind Labs", "Northwind Holdings Ltd"):
+        (companies / f"{name.replace(' ', '_')}.md").write_text(
+            render_company_page(name, domains=[]), encoding="utf-8"
+        )
+    _add_person(vault, "Legal Lena", company="Northwind, Inc.")
+    _add_person(vault, "Linked Leo", company="[[Northwind]]")
+    _add_person(vault, "Alias Ana", company="[[05-Areas/Companies/Northwind|NW]]")
+    _add_person(vault, "Markdown Mo", company="[NW](05-Areas/Companies/Northwind.md)")
+    _add_person(vault, "Labs Lou", company="Northwind Labs")
+    _add_person(vault, "Pageless Pia", company="Northwind Foods")
+    _add_person(vault, "Holdings Hal", company="Northwind Holdings Ltd")
+    meetings = vault / "00-Inbox" / "Meetings"
+    for name, text in {
+        "2026-06-01 - Kickoff": "# Northwind kickoff\n",
+        "2026-06-02 - Scope": "# Scope\n\nAccount: [[Northwind]]\n",
+        "2026-06-03 - Renewal": '---\ncompany: "Northwind Ltd"\n---\n# Renewal\n',
+        "2026-06-04 - Labs": "# Northwind Labs launch\n",
+        "2026-06-05 - Link": "# Link\n\nSee [[Northwind_Labs]]\n",
+        "2026-06-06 - Both": "# Northwind Labs joins Northwind\n",
+        "2026-06-07 - Other": "# Northwinds and southwinds\n",
+    }.items():
+        (meetings / f"{name}.md").write_text(text, encoding="utf-8")
+
+    work_server.refresh_company_page("Northwind")
+
+    assert {
+        row.split("]", 1)[0].removeprefix("| [")
+        for row in _table_rows(vault, "Key Contacts", "Northwind")
+    } == {"Legal Lena", "Linked Leo", "Alias Ana", "Markdown Mo"}
+    assert [
+        row.split(" | ")[1] for row in _table_rows(vault, "Meeting History", "Northwind")
+    ] == ["Northwind Labs joins Northwind", "Renewal", "Scope", "Northwind kickoff"]

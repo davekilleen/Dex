@@ -1632,10 +1632,24 @@ def read_all_people_pages() -> List[Dict[str, Any]]:
     return pages
 
 
-def _company_page_link(value: str) -> str:
-    value = value.strip()
-    target = value if value.startswith('[[') else f'[[{value}]]'
-    return fold(canonical_relationship_target(target))
+_LEGAL_FORM_RE = re.compile(
+    r'(?: (?:inc|incorporated|corp|corporation|co|company|ltd|limited|llc|llp|plc|gmbh|ag|sa|bv))+$'
+)
+
+
+def _company_key(value: str) -> str:
+    """Return one comparison key for a company's name, page link or page path."""
+    link = re.fullmatch(r'\[[^\[\]]*\]\((.+)\)', value.strip())
+    target = link.group(1).strip('<>') if link else value
+    if target.casefold().endswith('.md'):
+        target = f'[[{target}]]'
+    name = canonical_relationship_target(target).removeprefix('[[').removesuffix(']]')
+    return re.sub(r'[\s_,.]+', ' ', fold(name)).strip()
+
+
+def _company_page_stems() -> Dict[str, str]:
+    """Map each company page's comparison key to its file name without ``.md``."""
+    return {_company_key(page.stem): page.stem for page in COMPANIES_DIR.glob('*.md')}
 
 
 def find_people_at_company(
@@ -1656,14 +1670,21 @@ def find_people_at_company(
     """
     people = []
     page_stem = page_stem or company_name.replace(' ', '_')
-    names = {_folded_company_text(value) for value in (company_name, page_stem)}
-    page_link = _company_page_link(page_stem)
+    own_keys = {_company_key(value) for value in (company_name, page_stem)}
+    page_link = fold(canonical_relationship_target(f'[[{page_stem}]]'))
 
     if parsed_people is None:
         parsed_people = read_all_people_pages()
 
+    def names_this_company(value: str) -> bool:
+        key = _company_key(value)
+        # "Acme Inc" is Acme, unless Acme Inc has a page of its own.
+        return key in own_keys or (
+            _LEGAL_FORM_RE.sub('', key) in own_keys and key not in _company_page_stems()
+        )
+
     for person in parsed_people:
-        company = _folded_company_text(person.get('company') or '')
+        company = person.get('company') or ''
         company_page = person.get('company_page') or ''
         # The sync field describes the guess; only the relationship can confirm it.
         if company.endswith(' (suggested)'):
@@ -1675,8 +1696,10 @@ def find_people_at_company(
         }
 
         if (
-            (company and company in names)
-            or (company_page and _company_page_link(company_page) == page_link)
+            names_this_company(company)
+            or names_this_company(
+                company_page if company_page.startswith('[') else f'[[{company_page}]]'
+            )
             or 'confirmed' in link_statuses
         ):
             people.append(person)
@@ -2517,31 +2540,36 @@ def _table_cell(value: str) -> str:
 def find_meetings_for_company(
     company_name: str, domains: List[str], page_stem: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Find meetings with an explicit company field or a whole domain."""
+    """Find meetings that name a company in full or mention one of its domains."""
     meetings = []
     roots = [get_meetings_dir(), get_archived_meetings_dir()]
     page_stem = page_stem or company_name.replace(' ', '_')
-    names = {_folded_company_text(value) for value in (company_name, page_stem)}
-    page_link = _company_page_link(page_stem)
-    domain_tokens = '|'.join(re.escape(domain) for domain in domains if domain)
-    # Keep legacy notes with a domain in prose, but not inside another host.
-    domain_match = (
-        re.compile(rf'(?<![\w.-])(?:[\w-]+\.)*(?:{domain_tokens})(?![\w-]|\.[\w-])', re.I)
-        if domain_tokens else None
+    own_keys = {_company_key(value) for value in (company_name, page_stem)}
+    similar = [
+        stem for key, stem in _company_page_stems().items()
+        if key not in own_keys and any(own in key for own in own_keys)
+    ]
+
+    def any_of(names: List[str]) -> str:
+        return '|'.join(
+            r',?[\s_]+'.join(map(re.escape, words))
+            for name in names
+            if (words := re.findall(r'[^\s_,]+', fold(name)))
+        )
+
+    # Similar names come first so "Acme Labs" is read whole, never as "Acme".
+    name_match = re.compile(
+        rf'(?<![\w-])(?:(?:{any_of(similar) or "(?!)"})|(?P<own>{any_of([company_name, page_stem])}))(?![\w-])'
+    )
+    domain_match = re.compile(
+        rf'(?<![\w-])(?:{any_of(domains) or "(?!)"})(?![\w-]|\.\w)'
     )
 
     for meeting_file in _iter_meeting_note_files(roots[0]) + _iter_meeting_note_files(roots[1]):
         content = read_vault_text(meeting_file)
-        entry = _parse_meeting_file_python(content, meeting_file.name, str(meeting_file))
-        company = entry['company']
-        if not company:
-            inline = re.search(r'^\*\*Company:\*\*[ \t]*(.+)$', content, re.MULTILINE | re.I)
-            company = inline.group(1) if inline else None
-        if (
-            isinstance(company, str) and (
-                _folded_company_text(company) in names or _company_page_link(company) == page_link
-            )
-        ) or (domain_match and domain_match.search(content)):
+        text = fold(content)
+        if domain_match.search(text) or any(m['own'] for m in name_match.finditer(text)):
+            entry = _parse_meeting_file_python(content, meeting_file.name, str(meeting_file))
             meetings.append({
                 'date': _meeting_day(entry['date'], meeting_file),
                 'title': entry['title'],
