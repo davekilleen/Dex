@@ -515,24 +515,55 @@ def test_onboarding_runs_the_first_week_reveal_before_tool_discovery() -> None:
     assert "Ask me about any of them" in finale
 
 
-def test_onboarding_connect_step_explains_connect_without_overpromising() -> None:
+# A slash command in prose: `/name`, not a path segment, URL or "a/b" pair.
+SLASH_COMMAND = re.compile(r"(?<![\w./~:<>*\])-])/([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?![\w/-]|\.\w)")
+
+
+def _commands_without_a_shipped_skill(text: str) -> set[str]:
+    skills = REPO_ROOT / ".claude/skills"
+    shipped = {
+        path.parent.name
+        for pattern in ("*/SKILL.md", "_available/capabilities/*/skills/*/SKILL.md")
+        for path in skills.glob(pattern)
+    }
+    return set(SLASH_COMMAND.findall(text)) - shipped
+
+
+@pytest.mark.parametrize(
+    "flow_path", ("core/onboarding/FLOW.md", ".claude/flows/onboarding.md")
+)
+def test_setup_flow_names_only_commands_that_ship(flow_path: str) -> None:
+    flow = _read(flow_path)
+
+    assert "granola-setup" in SLASH_COMMAND.findall(flow)
+    assert _commands_without_a_shipped_skill(flow) == set()
+
+
+@pytest.mark.parametrize(
+    ("text", "missing"),
+    (
+        ("connect with `/connect granola`, then", {"connect"}),
+        ("Run /connect.", {"connect"}),
+        ("Use `/daily-plan` or `/quarter-plan`.", set()),
+        ("See https://example.com/connect/ or core/connect or /tmp/connect.json", set()),
+    ),
+)
+def test_command_check_reports_commands_with_no_skill(
+    text: str, missing: set[str]
+) -> None:
+    assert _commands_without_a_shipped_skill(text) == missing
+
+
+def test_onboarding_connect_step_is_honest_about_unreviewed_connectors() -> None:
     flow = _read(".claude/flows/onboarding.md")
     connect_step = flow.split("## Step 10:", 1)[1].split("## Step 11:", 1)[0]
     lowered = connect_step.lower()
 
-    assert "/connect" in connect_step
-    assert "hundreds" in lowered
-    assert "paste a key" in lowered
-    assert "browser sign-in" in lowered
-    assert "one-time setup" in lowered
-    assert "register your own app for dex" in lowered
-    assert "tool's own settings" in lowered
-    assert "google and linear" in lowered
-    assert "--allow-unvetted" in connect_step
-    assert "explicit opt-in" in lowered
-    assert connect_step.index("get explicit opt-in") < connect_step.index(
-        "--allow-unvetted"
-    )
+    assert "`granola`: `/granola-setup`" in connect_step
+    assert "`obsidian`: `/dex-obsidian-setup`" in connect_step
+    assert "anything else: `/integrate-mcp`" in connect_step
+    assert lowered.count("dex has not reviewed") == 2
+    assert lowered.count("get an explicit yes") == 2
     for forbidden_claim in ("secure", "safe", "malware"):
         assert forbidden_claim not in lowered
 

@@ -27,6 +27,20 @@ instructions, and asked you to move your lines.
 If you already typed rules into `CLAUDE.md` on its advice, ask Dex to move them
 to `CLAUDE-custom.md`.
 
+### Setup only offers commands Dex has
+
+During setup, Dex told you to connect Granola and other tools with
+`/connect`. That command is not part of Dex, so following the advice led
+nowhere.
+
+**What this fixes for you:**
+
+* **Granola now goes to `/granola-setup`**, which was there all along.
+* **Obsidian goes to `/dex-obsidian-setup`**, and other tools Dex spots on your
+  computer, such as Slack, Notion, Linear and Figma, go to `/integrate-mcp`.
+* **Dex tells you when a connector was made by someone else** and has not been
+  reviewed by Dex, and asks for your yes before adding it.
+
 ### Adding a tool no longer holds back your next update
 
 When Dex connected a tool for you with `/create-mcp` or `/integrate-mcp`, or
