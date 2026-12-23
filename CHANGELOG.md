@@ -473,6 +473,16 @@ setup said it was downloading the models, but did not.
 
 If you set up semantic search before, run `/enable-semantic-search` once more.
 It checks what is missing and asks before downloading anything.
+### Big vaults get ready to update faster again
+
+Before Dex updates itself, it reads through your vault to find what you have
+changed or added, so your own work is protected. Since version 1.97.7 that
+read-through did extra work on every file, and on a very large vault it took
+close to twice as long as it needed to.
+
+**What this fixes for you:** the extra work is gone. In our test on a vault of
+a hundred thousand files, getting ready to update takes about a third less
+time. What Dex protects has not changed.
 
 ### A skills gap can now point to work you already did
 
