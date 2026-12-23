@@ -322,8 +322,9 @@ saved them that way. The career tools then found no skills in the file, and a
 promotion score counted your skills as zero.
 
 **What this fixes for you:** each expectation in that list now counts as a
-skill to show evidence for. If Dex still cannot read any expectations in your
-ladder, it says so and gives no promotion score.
+skill to show evidence for, whether the list uses dashes, stars or numbers. If
+Dex still cannot read any expectations in your ladder, it says so instead of
+giving a promotion score or an empty skills gap.
 
 ### A skills gap can now point to work you already did
 

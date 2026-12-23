@@ -472,6 +472,19 @@ async def handle_scan_evidence(arguments: dict) -> list[types.TextContent]:
     )]
 
 
+def _unreadable_ladder_response(ladder_data: dict, consequence: str = "", **extra) -> list[types.TextContent]:
+    """Say the ladder exists but no target-level expectations could be read from it."""
+    return _feature_response(
+        CAREER_LADDER_FEATURE,
+        "broken",
+        f"Dex could not read any target-level expectations in your career ladder{consequence}.",
+        error=ladder_data.get("error", "No target-level expectations found"),
+        note="List each expectation as a bullet under '## Target Level: <your target level>' "
+        "in Career_Ladder.md",
+        **extra,
+    )
+
+
 async def handle_parse_ladder(arguments: dict) -> list[types.TextContent]:
     """Parse career ladder file"""
     
@@ -493,6 +506,9 @@ async def handle_parse_ladder(arguments: dict) -> list[types.TextContent]:
             str(ladder_data["error"]),
             **ladder_data,
         )
+    
+    if not ladder_data["competencies"]:
+        return _unreadable_ladder_response(ladder_data, **ladder_data)
     
     # Add success flag
     ladder_data["success"] = True
@@ -991,9 +1007,8 @@ async def handle_scan_work_for_evidence(arguments: dict) -> list[types.TextConte
     )]
 
 
-def _required_skills_from_ladder() -> list[str]:
-    """Read required skills with the same ladder parser the rest of Dex uses."""
-    ladder_data = parse_ladder_file(LADDER_FILE)
+def _required_skills_from_ladder(ladder_data: dict) -> list[str]:
+    """List each skill the parsed ladder names, once."""
     required_skills = []
     seen = set()
     for competency in ladder_data.get("competencies") or []:
@@ -1072,7 +1087,10 @@ async def handle_skills_gap_analysis(arguments: dict) -> list[types.TextContent]
     stale_threshold_days = arguments.get('stale_threshold_days', 42)
     
     # 1. Parse career ladder to get required skills
-    required_skills = _required_skills_from_ladder()
+    ladder_data = parse_ladder_file(LADDER_FILE)
+    required_skills = _required_skills_from_ladder(ladder_data)
+    if LADDER_FILE.exists() and not required_skills:
+        return _unreadable_ladder_response(ladder_data, ", so it cannot name your skills gap")
     
     # 2. Scan work data for skills being developed
     active_skills = {}
@@ -1336,15 +1354,7 @@ async def handle_promotion_readiness_score(arguments: dict) -> list[types.TextCo
     ladder_data = parse_ladder_file(LADDER_FILE)
     competencies = ladder_data.get("competencies") or []
     if not competencies:
-        return _feature_response(
-            CAREER_LADDER_FEATURE,
-            "broken",
-            "Dex could not read any target-level expectations in your career ladder, "
-            "so it gave no promotion score.",
-            error=ladder_data.get("error", "No target-level expectations found"),
-            note="List each expectation as a bullet under '## Target Level: <your target level>' "
-            "in Career_Ladder.md",
-        )
+        return _unreadable_ladder_response(ladder_data, ", so it gave no promotion score")
     
     score_breakdown = {}
     
