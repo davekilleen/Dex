@@ -105,10 +105,18 @@ def _flatten(value: object, prefix: str = "") -> dict[str, object]:
 def effective_room_map(vault_root: Path) -> dict[str, bool]:
     """The room-enable states a user actually experiences right now."""
     profile_path = Path(vault_root) / "System/user-profile.yaml"
-    return {
-        room: capability_rooms.enabled(room, profile_path=profile_path)
-        for room in capability_rooms.room_ids()
-    }
+    try:
+        return {
+            room: capability_rooms.enabled(room, profile_path=profile_path)
+            for room in capability_rooms.room_ids()
+        }
+    except capability_rooms.CapabilityError:
+        raise
+    except ValueError as error:
+        # enabled() lets bytes that are not UTF-8 and impossible dates through.
+        raise TransitionCapsuleError(
+            "System/user-profile.yaml is not readable as settings"
+        ) from error
 
 
 def _read_config_bytes(root: Path, relative: str) -> bytes | None:
