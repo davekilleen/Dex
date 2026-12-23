@@ -3491,6 +3491,10 @@ def find_linked_priorities(goal_id: str) -> List[Dict[str, Any]]:
             continue
 
         completed = '- [x]' in line
+        if re.match(r'\d+\.\s+', stripped):
+            completed = completed or any(
+                map(_priority_line_is_complete, [line, *_priority_metadata_lines(lines, i)])
+            )
 
         # Extract priority ID
         priority_id = extract_priority_id(line)
@@ -3576,13 +3580,17 @@ def update_goal_in_file(goal_id: str, updates: Dict[str, Any]) -> bool:
     # Update progress if specified
     if 'progress' in updates:
         progress = updates['progress']
-        # Find the Progress line after the goal header
-        for i in range(goal_line_idx, min(goal_line_idx + 30, len(lines))):
+        # Past the end of this goal, the next Progress line is another goal's.
+        for i in range(goal_line_idx + 1, len(lines)):
+            if _line_ends_goal_body(lines[i]):
+                return False
             if '**Progress:**' in lines[i]:
                 # Update progress percentage and emoji
                 emoji = '🟢' if progress >= 75 else '🟡' if progress >= 40 else '🔴'
                 lines[i] = f"**Progress:** {progress}% {emoji}"
                 break
+        else:
+            return False
     
     # Write back
     write_vault_text(goals_file, '\n'.join(lines))
@@ -3916,10 +3924,17 @@ def complete_weekly_priority_in_file(priority_id: str) -> Dict[str, Any]:
     goal_updated = False
     if priority.get('linked_goal_id'):
         progress_info = calculate_goal_progress(priority['linked_goal_id'])
-        goal_updated = update_goal_in_file(
-            priority['linked_goal_id'], {'progress': progress_info['progress']}
-        )
-        goal_progress = progress_info
+        goal = get_goal_by_id(priority['linked_goal_id'])
+        saved_progress = goal['progress'] if goal else 0
+        # The calculation sees only this week's priorities, so it can fall below
+        # progress saved in earlier weeks. Finishing work must not lower that.
+        if progress_info['progress'] > saved_progress:
+            goal_updated = update_goal_in_file(
+                priority['linked_goal_id'], {'progress': progress_info['progress']}
+            )
+            if goal_updated:
+                saved_progress = progress_info['progress']
+        goal_progress = {**progress_info, 'saved_progress': saved_progress}
 
     return {
         'success': True,
@@ -8168,7 +8183,7 @@ async def _handle_call_tool_inner(
             return [types.TextContent(type="text", text=json.dumps({
                 "success": False,
                 "error": (
-                    f"Could not find a heading goal to update: {goal_id}. "
+                    f"Could not find a heading goal with a Progress line to update: {goal_id}. "
                     "Dex reads bulleted goals but does not write progress to them."
                 )
             }, indent=2))]

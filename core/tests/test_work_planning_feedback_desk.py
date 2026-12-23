@@ -133,6 +133,82 @@ def test_completing_a_priority_for_a_bulleted_goal_leaves_the_goals_page_alone(
     assert planning_vault["goals"].read_text(encoding="utf-8") == goals_text
 
 
+def _goal_section(number: int, progress: str) -> str:
+    return (
+        f"### {number}. Customer outcome {number} — **Test Pillar** ^Q4-2026-goal-{number}\n\n"
+        "**What success looks like:**\nCustomers renew.\n\n"
+        "**Key milestones:**\n- [ ] First renewal\n\n"
+        f"{progress}---\n\n"
+    )
+
+
+def _linked_priority(number: int) -> str:
+    return (
+        f"{number}. Launch step {number} — **Test Pillar** ^week-2026-W40-p{number}\n"
+        "   - Quarterly goal: [Q4-2026-goal-1]\n"
+    )
+
+
+# Finishing a numbered weekly priority counts as finished work, so its
+# goal's saved progress goes up instead of being overwritten with 0%.
+@pytest.mark.parametrize(
+    ("saved", "linked", "expected", "updated"),
+    [
+        pytest.param("10% 🔴", 2, "50% 🟡", True, id="rises-to-finished-share"),
+        pytest.param("60% 🟡", 3, "60% 🟡", False, id="keeps-higher-saved-progress"),
+    ],
+)
+def test_complete_weekly_priority_never_lowers_goal_progress(
+    planning_vault, saved, linked, expected, updated
+):
+    neighbour = _goal_section(2, "**Progress:** 45% 🟡\n\n")
+    planning_vault["goals"].write_text(
+        _goal_section(1, f"**Progress:** {saved}\n\n") + neighbour, encoding="utf-8"
+    )
+    planning_vault["priorities"].write_text(
+        "# Week Priorities\n\n"
+        + "".join(_linked_priority(number) for number in range(1, linked + 1)),
+        encoding="utf-8",
+    )
+
+    result = _call("complete_weekly_priority", {"priority_id": "week-2026-W40-p1"})
+
+    assert result["goal_progress"]["completed_priorities"] == 1
+    assert result["goal_progress"]["saved_progress"] == int(expected.split("%")[0])
+    assert result["linked_goal_updated"] is updated
+    assert planning_vault["goals"].read_text(encoding="utf-8") == (
+        _goal_section(1, f"**Progress:** {expected}\n\n") + neighbour
+    )
+
+
+# A goal with no Progress line must not have the next goal's overwritten.
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("complete_weekly_priority", {"priority_id": "week-2026-W40-p1"}),
+        ("update_goal_progress", {"goal_id": "Q4-2026-goal-1", "progress_pct": 80}),
+    ],
+)
+def test_goal_without_progress_line_leaves_next_goal_alone(
+    planning_vault, tool, arguments
+):
+    page = _goal_section(1, "") + _goal_section(2, "**Progress:** 45% 🟡\n\n")
+    planning_vault["goals"].write_text(page, encoding="utf-8")
+    planning_vault["priorities"].write_text(
+        "# Week Priorities\n\n" + _linked_priority(1), encoding="utf-8"
+    )
+
+    result = _call(tool, arguments)
+
+    reported_saved = (
+        result["success"]
+        if tool == "update_goal_progress"
+        else result["linked_goal_updated"]
+    )
+    assert reported_saved is False
+    assert planning_vault["goals"].read_text(encoding="utf-8") == page
+
+
 def test_week_progress_does_not_invent_completed_task_counts(planning_vault):
     planning_vault["tasks"].write_text(
         "# Tasks\n\n"
