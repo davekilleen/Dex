@@ -425,7 +425,7 @@ def test_reset_uses_the_canonical_onboarding_route_without_moving_user_content()
     assert "A reset does not rename, merge\n  or move your content." in reset
     assert "Never create folders, move files, or edit `CLAUDE.md` or `System/user-profile.yaml`\nby hand" in reset
 
-    # The carry-forward guarantee: a completed vault keeps every setting the
+    # The carry-forward guarantee: a filled-in vault keeps every setting the
     # user does not re-answer, and the skill must both promise it and teach
     # the honest preview that proves it.
     assert "**Carried forward:**" in reset

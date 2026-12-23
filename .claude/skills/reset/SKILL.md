@@ -42,8 +42,8 @@ Otherwise:
 4. Before finalizing, call `finalize_onboarding(dry_run=True)` and show the user
    what it reports it would create, plus the `profile_changes` list — every
    profile setting that will change, old value → new value. Settings not in that
-   list carry forward. Tell the user that on a vault that already completed
-   onboarding, finalizing first takes a snapshot of the current profile, pillars
+   list carry forward. Tell the user that on a vault that already holds saved
+   settings, finalizing first takes a snapshot of the current profile, pillars
    and room choices — before anything is rewritten — so the reset can be checked
    afterwards and undone if it went wrong. Then call `finalize_onboarding()`.
 5. After finalizing, show the user the `transition_verification` summary from the
@@ -61,14 +61,15 @@ Say this honestly — do not promise more:
 
 - **Rewritten:** `System/user-profile.yaml`, `System/pillars.yaml`, and the room
   set, through the onboarding MCP and `core/capabilities.py`.
-- **Carried forward:** on a vault that completed onboarding, every profile
+- **Carried forward:** on a vault that already holds saved settings, every profile
   setting the user does not re-answer keeps its current value — calendar
   connection, work email, working context, journaling, meeting sources,
   timezone, quarterly planning, entity-creation mode, analytics identity, and
   the rest. Rooms the user disabled stay disabled unless they are re-answered.
   In `System/pillars.yaml`, `priority_limits` survives, and a pillar kept under
-  the same name keeps its keywords and description. Only a vault that never
-  finished onboarding is rebuilt from the answers alone.
+  the same name keeps its keywords and description. This includes a folder Dex
+  Desktop set up, which has settings but no completion marker. Only a vault whose
+  profile was never filled in is built from the answers alone.
 - **Added if missing:** any folders and starter files the new role needs.
   Finalizing only creates what is not already there.
 - **Left alone:** every existing folder and file. A reset does not rename, merge

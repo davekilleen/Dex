@@ -1,6 +1,6 @@
 """Transition capsules: pre-change snapshots of the reset-owned config files.
 
-A reset (re-onboarding over a vault that completed onboarding) rewrites
+A reset (re-onboarding over a vault that holds saved settings) rewrites
 ``System/user-profile.yaml``, ``System/pillars.yaml``, and the room-enable
 map. Before the provisioner mutates anything, this module captures that
 pre-change state so the outcome can be verified against a transition
@@ -323,7 +323,7 @@ def _latest_capsule_id(root: Path) -> str:
     if not ids:
         raise TransitionCapsuleError(
             "no transition capsule exists; one is created when finalize runs "
-            "on a vault that already completed onboarding"
+            "on a vault that already holds saved settings"
         )
     return ids[-1]
 

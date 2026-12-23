@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -504,6 +505,44 @@ def has_onboarding_evidence(
         )
         for room in room_ids(contract_path=contract_path)
     )
+
+
+def _is_blank(value: object) -> bool:
+    return value is None or value in ("", [], {}) or (
+        isinstance(value, str) and not value.strip()
+    )
+
+
+def _holds_answer(value: object, shipped: object) -> bool:
+    if isinstance(value, dict) and value:
+        defaults = shipped if isinstance(shipped, dict) else {}
+        return any(
+            _holds_answer(child, defaults.get(key)) for key, child in value.items()
+        )
+    return not _is_blank(value) and _is_blank(shipped)
+
+
+def profile_holds_answers(vault_root: Path | str) -> bool:
+    """Whether the saved profile fills in anything the template leaves blank.
+
+    Dex Desktop's own setup saves a profile without the completion marker, so
+    the marker alone cannot say whether a reset has settings to keep. Values
+    that only differ from a non-blank template default do not count: template
+    defaults change between releases, so an untouched older copy would look
+    filled in. An interrupted setup must be recovered before asking, or its
+    half-written profile counts too.
+
+    Raises CapabilityError when the profile cannot be read, so a caller never
+    mistakes unreadable settings for absent ones and overwrites them.
+    """
+    root = Path(vault_root).resolve()
+    profile = _read_profile(root / "System/user-profile.yaml", strict=True)
+    if not profile:
+        return False
+    template_path = root / "System/user-profile-template.yaml"
+    if not template_path.is_file():
+        template_path = REPO_ROOT / "System/user-profile-template.yaml"
+    return _holds_answer(profile, _read_profile(template_path, strict=True))
 
 
 @dataclass(frozen=True)
@@ -1293,6 +1332,11 @@ def _main() -> int:
         help="Validate caller-declared provision mutation targets without room checks",
     )
     parser.add_argument(
+        "--report-profile-answers",
+        action="store_true",
+        help="With --preflight, also report whether the profile holds saved answers",
+    )
+    parser.add_argument(
         "--mutation-targets-json",
         default="[]",
         help="Closed JSON array of {path, kind} provision mutation targets",
@@ -1324,9 +1368,19 @@ def _main() -> int:
             Path(args.vault), contract_path=args.contract
         )
         validated_targets = preflight_mutation_targets(Path(args.vault), mutation_targets)
+        profile_report: dict[str, bool] = {}
+        if args.report_profile_answers:
+            try:
+                profile_report["profile_holds_answers"] = profile_holds_answers(
+                    Path(args.vault)
+                )
+            except CapabilityError as error:
+                print(str(error), file=sys.stderr)
+                return 1
         print(
             json.dumps(
                 {
+                    **profile_report,
                     "preflight": "passed",
                     "rooms": tuple(skill_targets),
                     "skill_targets": skill_targets,
