@@ -134,7 +134,7 @@ Use only meeting tools the concierge actually detected in `high_value`, `moderat
 
 Do not ask eligibility questions. Route only what Dex can honestly read:
 
-- **Granola:** connect with `/connect granola`, then use Dex's Granola API reader.
+- **Granola:** use `/granola-setup`, then use Dex's Granola API reader.
 - **Zoom:** use `/zoom-setup`, then Dex's Zoom recording/transcript reader.
 - **Teams:** use `/ms-teams-setup`, then Dex's Teams reader for the meeting context it exposes.
 - **Any other meeting-notes tool:** do not imply Dex has a direct reader. Offer: "Point me at a folder of exported notes and I'll import the `.md`, `.txt`, `.vtt`, and `.srt` files." Run `python -m core.ritual_intelligence import-transcript-folder "<folder>"`.
@@ -598,7 +598,7 @@ Say: "Now the fun part — let's connect the tools you use day to day."
 - Atlassian (Jira + Confluence) — Tickets and docs in daily plans. Setup: 3 min
 ```
 
-Dex can also connect hundreds of other tools with `/connect`. The quick ones ask you to paste a key; browser sign-ins need a one-time setup where you register your own app for Dex in that tool's own settings. Only Google and Linear have had Dex's security review; anything else asks for your explicit opt-in before Dex continues.
+Many other tools can be added with `/integrate-mcp`, which helps pick a ready-made connector from a marketplace and walks through adding it. Other people make those connectors and Dex has not reviewed them, so say that and get an explicit yes before installing one.
 
 If any integrations are already connected, briefly note them so you don't re-offer.
 
@@ -610,13 +610,20 @@ Before asking which to connect, run the integration concierge — it scans for s
 node core/integrations/integration-concierge.cjs
 ```
 
-Parse the JSON for `high_value`, `moderate_value`, and `connect_detected`. Each entry has a `reason` and a `route`: `skill` uses its tested setup skill; `connect` uses `/connect` and deliberately has no `setup` field. Surface curated `high_value` items as before, then add at most the top three `connect_detected` items:
+Parse the JSON for `high_value`, `moderate_value`, and `connect_detected`. Each entry has a `reason` and a `route`: `skill` uses its tested setup skill, named in `setup`; `connect` means an installed app with no `setup` field. `connect` is only a label in the JSON, never a command to offer. Pick the command for a `connect` entry from its `id`:
+
+- `granola`: `/granola-setup`
+- `obsidian`: `/dex-obsidian-setup`; leave it out if the user already chose Obsidian mode in Step 6
+- `cursor`: leave it out; it is an editor, with nothing to connect
+- anything else: `/integrate-mcp`
+
+Surface curated `high_value` items as before, then add at most the top three remaining `connect_detected` items:
 
 ```
 Based on what's already on your machine and in your vault, these look most useful:
 
 - `skill`: **[shortName]** — [reason]. [value]. Setup: [setupTime].
-- `connect`: **[shortName]** — [reason]. [value]. Connect with `/connect`.
+- `connect`: **[shortName]** — [reason]. [value]. Set up with `[command for its id]`.
 ```
 
 Then present the rest of the curated list from 10a for anything not already surfaced. If both `high_value` and `connect_detected` are empty, just use the 10a list — don't mention the scan.
@@ -625,7 +632,7 @@ After presenting, set an `integrations_offered` flag in the `.onboarding-complet
 
 **Then ask:**
 
-"Which ones would you like to connect? You can always add more later with `/connect`, `/integrate-mcp`, or individual setup commands."
+"Which ones would you like to connect? You can always add more later with `/integrate-mcp` or individual setup commands."
 
 ### 10c: Connect Selected Integrations
 
@@ -639,13 +646,13 @@ For each integration the user selects, follow its `route`:
      - What new capabilities are now available
      - Privacy and trust level summary
   4. Move to the next selected integration
-- `connect`: invoke `/connect` for that provider; never invent a setup skill or setup time. `/connect` explains whether it needs a pasted key or the browser-sign-in setup. For anything other than Google or Linear, explain that it has not had Dex's security review and get explicit opt-in before using `--allow-unvetted`.
+- `connect`: run the command picked for its `id` in 10b; never invent a setup skill or setup time. Before `/integrate-mcp` installs anything, say that other people make the connector and Dex has not reviewed it, and get an explicit yes.
 
 If the user selects multiple, run them in sequence. After each one, confirm success before moving to the next.
 
 If the user says "skip" or "none" or "later":
 
-Say: "No problem! You can connect tools anytime with `/connect`, `/integrate-mcp`, or the individual setup commands. Run `/dex-level-up` to see what's available."
+Say: "No problem! You can connect tools anytime with `/integrate-mcp` or the individual setup commands. Run `/dex-level-up` to see what's available."
 
 ### 10d: Optional Features (After Integrations)
 
@@ -677,7 +684,7 @@ Ask: "Which journaling prompts do you want?"
 
 Say: "Granola captures your meeting notes and transcripts. I can help you process them.
 
-**First, connect Granola** — skip this if you already did at the meeting-sources step earlier, where Granola is offered alongside anything else Dex spotted on your machine. Connecting it there uses `/connect`, the same as any other tool. `/granola-setup` still works if you would rather add the key that way. Either route needs an API key from Granola's own settings.
+**First, connect Granola** — skip this if you already did at the meeting-sources step earlier, where Granola is offered alongside anything else Dex spotted on your machine. `/granola-setup` connects it, and needs an API key from Granola's own settings (Granola Business or Enterprise plan).
 
 **Processing modes (once connected):**
 - **Manual** (recommended) — Run `/process-meetings` when you want. No extra LLM API key needed.

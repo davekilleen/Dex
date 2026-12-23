@@ -557,7 +557,7 @@ function generateRecommendations(signals) {
     moderate_value: [], // Score 1-4 and not enabled
     available: [],     // Score 0, not enabled
     already_connected: [], // Already enabled
-    connect_detected: [], // Installed apps that route through /connect
+    connect_detected: [], // Installed apps with no curated setup entry; the caller picks the command
   };
 
   for (const [key, data] of Object.entries(signals)) {
