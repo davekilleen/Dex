@@ -15,6 +15,7 @@ import tarfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,7 +90,15 @@ def _tree_hash(root: Path) -> str:
     return digest.hexdigest()
 
 
-def _definition(journey_id: str, timeout: float = 5.0) -> smoke.JourneyDefinition:
+# Hang protection, not a performance budget. The limit also covers the snapshot
+# and preparation before the journey starts, which took over four seconds on a
+# loaded CI runner and left the journey itself almost no time.
+JOURNEY_HANG_LIMIT_SECONDS = 45.0
+
+
+def _definition(
+    journey_id: str, timeout: float = JOURNEY_HANG_LIMIT_SECONDS
+) -> smoke.JourneyDefinition:
     return smoke.JourneyDefinition(journey_id, timeout)
 
 
@@ -1844,10 +1853,27 @@ def test_custom_mcp_command_is_structural_only_and_never_launched(tmp_path: Path
     assert not sentinel.exists()
 
 
+def _add_loaded_runner_setup_delay(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Make release setup appear to take longer, on the runner's clock only."""
+    delay = 0.0
+    original = smoke._materialize_release_core
+
+    def slow_setup(*args, **kwargs):
+        nonlocal delay
+        delay += seconds
+        return original(*args, **kwargs)
+
+    clock = SimpleNamespace(**vars(time))
+    clock.monotonic = lambda: time.monotonic() + delay
+    monkeypatch.setattr(smoke, "time", clock)
+    monkeypatch.setattr(smoke, "_materialize_release_core", slow_setup)
+
+
 def test_mcp_credentials_are_absent_from_child_plan_environment_and_argv(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
+    _add_loaded_runner_setup_delay(monkeypatch, 10.0)
     vault = _write_valid_vault(tmp_path)
     secret = f"dex-smoke-secret-{os.urandom(8).hex()}"
     (vault / ".mcp.json").write_text(
