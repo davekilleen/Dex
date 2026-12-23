@@ -21,12 +21,14 @@ if [ -z "$CHANGED_FILES" ]; then
   exit 0
 fi
 
+TEST_PATTERN='^(core/tests/|core/mcp/tests/)|(^|/)test_.*\.py$|(^|/).+_test\.py$|^\.claude/hooks/tests/.*\.test\.(js|cjs)$'
+
 SOURCE_CHANGED="$(printf "%s\n" "$CHANGED_FILES" | \
   grep -E '^(core/.*\.py|\.claude/hooks/.*\.(js|cjs))$' | \
-  grep -Ev '^(core/tests/|core/mcp/tests/)|(^|/)test_.*\.py$|(^|/).+_test\.py$' || true)"
+  grep -Ev "$TEST_PATTERN" || true)"
 
 TEST_CHANGED="$(printf "%s\n" "$CHANGED_FILES" | \
-  grep -E '^(core/tests/|core/mcp/tests/)|(^|/)test_.*\.py$|(^|/).+_test\.py$' || true)"
+  grep -E "$TEST_PATTERN" || true)"
 
 if [ -z "$SOURCE_CHANGED" ]; then
   echo "No production-source delta requiring test changes."

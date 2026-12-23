@@ -15,7 +15,9 @@ Dex uses repository-enforced quality gates so unsafe changes cannot merge.
 - PR governance checklist complete.
 - PII / personal-config gate passes over added pull-request lines.
 - Plain-English PR report identifies touched product areas, connected user journeys, and applicable gates.
-- Diff-aware test gate passes or approved exception label exists.
+- The diff-aware test gate warns when a pull request changes source without changing
+  tests. It counts `*.test.cjs` and `*.test.js` under `.claude/hooks/tests/` as tests,
+  not hook code. The warning does not block a merge.
 - Path-contract usage gate passes for changed files.
 - Documentation drift gate passes or approved exception label exists.
 - Lint, test suites, and coverage thresholds pass.
@@ -166,7 +168,8 @@ The deep doctor adds `smoke.journeys`, which runs the shipped smoke layer and pr
 each journey's `OK`, `OFF`, `BROKEN`, or `UNKNOWN` result in the report.
 
 ## Exception Labels
-- `test-exception-approved`: allows source-only PRs without test changes.
+- `test-exception-approved`: records reviewer approval for a source-only PR without
+  test changes. It does not suppress the advisory warning.
 - `docs-exception-approved`: allows source-only PRs without docs updates.
 
 Every exception must include rationale in PR body and reviewer approval.
