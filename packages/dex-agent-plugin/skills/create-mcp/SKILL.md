@@ -395,9 +395,11 @@ if __name__ == "__main__":
 
 Save to: `core/mcp/[service_name]_server.py`
 
-**Step 3.2: Update requirements**
+**Step 3.2: List the tool's packages**
 
-Add any new dependencies to `core/mcp/requirements.txt`
+Add any new packages to `core/mcp-custom/requirements.txt`, one per line. Create the folder and file if they are missing, and leave lines already there as they are: every tool the user builds shares this list. Skip this step if the tool needs no package beyond those in `core/mcp/requirements.txt`.
+
+Never edit `core/mcp/requirements.txt`: it ships with Dex, and once it has lines of the user's own, every later update keeps their old copy instead of delivering the new one.
 
 **Step 3.3: Create launcher script (if needed)**
 
@@ -420,7 +422,7 @@ Make executable: `chmod +x run_[service_name].sh`
 
 Files generated:
 - `core/mcp/[service_name]_server.py` — The MCP server
-- `core/mcp/requirements.txt` — Updated with dependencies
+- `core/mcp-custom/requirements.txt` — Your tool's packages (only if it needs new ones)
 
 **Before we integrate, you'll need to:**
 
@@ -571,14 +573,14 @@ a remote, HTTP, npm, npx, binary, flagged Python (`-c` or `-m`), absolute, or `.
 Let me verify everything is in place:
 
 ✅ Server created: `core/mcp/[service_name]_server.py`
-✅ Dependencies updated: `core/mcp/requirements.txt`
+✅ Packages listed in `core/mcp-custom/requirements.txt` (if new ones added)
 ✅ Integration docs added to CLAUDE-custom.md
 
 **To start using it:**
 
-1. Install dependencies (if new ones added):
+1. Install dependencies (if new ones added), from your Dex folder. This installs Dex's packages and yours together, so their versions agree:
    ```
-   cd core/mcp && pip install -r requirements.txt
+   pip install -r core/mcp/requirements.txt -r core/mcp-custom/requirements.txt
    ```
 
 2. Add your credentials:
@@ -688,7 +690,7 @@ Claude: Got it! Adding project filtering...
 After completion, verify:
 
 - [ ] Server file created in `core/mcp/`
-- [ ] Requirements.txt updated
+- [ ] New packages listed in `core/mcp-custom/requirements.txt`, never in `core/mcp/requirements.txt`
 - [ ] CLAUDE-custom.md has integration documentation
 - [ ] Setup instructions are clear and complete
 - [ ] Example queries provided for testing
