@@ -189,10 +189,11 @@ For each participant in synced meetings:
    ```
 
    Write the link so it opens from the person page: the note's actual path
-   from the page's own folder, with every space and special character
-   percent-encoded. A person page sits three folders below the top of the
-   vault, so the note `00-Inbox/Meetings/2026-12-12 - Pricing review.md` is
-   linked as `../../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`.
+   from the page's own folder, with each space written as `%20` and each
+   round bracket as `%28` or `%29`. Leave other punctuation, such as `&`, as
+   it is. A person page sits three folders below the top of the vault, so the
+   note `00-Inbox/Meetings/2026-12-12 - Pricing review.md` is linked as
+   `../../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`.
    Keep a maximum of 20 entries, removing the oldest, and update
    `last_interaction` in the frontmatter. If a line for that meeting note is
    already present, however its link is written, change nothing — the same

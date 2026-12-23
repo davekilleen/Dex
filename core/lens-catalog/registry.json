@@ -52,8 +52,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/daily-plan/SKILL.md",
-        "sha256": "f8bca84bec879a914330832fe74cd4ed783cc113c6b4c15596623c851b1e5a38",
-        "byte_size": 37630
+        "sha256": "ba7f59e7070012923e80a6fb8d3991e05196f78e3b9a3ee9124cfe030b9a4fd1",
+        "byte_size": 37697
       },
       "value": "Helps a person choose a small, realistic focus list before the day scatters across meetings, tasks and loose commitments.",
       "jobs_served": [
@@ -193,8 +193,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/process-meetings/SKILL.md",
-        "sha256": "d66fa6568936faa962046cac1bbf92b16f5f9aa14af7917f98e67759bd160c9a",
-        "byte_size": 24945
+        "sha256": "5d21258cbcf1a538653e35e987963a919ddd35dc1b470969d09d22cab7fbbfca",
+        "byte_size": 25012
       },
       "value": "Turns meeting material into people context and follow-up tasks, reducing the chance that decisions or promises disappear after the call.",
       "jobs_served": [

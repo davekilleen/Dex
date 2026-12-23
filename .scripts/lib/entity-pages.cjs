@@ -100,10 +100,14 @@ function declaredNonEntity(declared) {
 function meetingLinkTarget(pagePath, notePath) {
   return path.relative(path.dirname(pagePath), notePath)
     .split(path.sep)
-    // encodeURIComponent leaves brackets alone, and an unmatched one ends the target early.
-    .map(segment => encodeURIComponent(segment).replace(/[()]/g, bracket => (
-      `%${bracket.charCodeAt(0).toString(16).toUpperCase()}`
-    )))
+    .map(segment => encodeURIComponent(segment)
+      // encodeURIComponent leaves brackets alone, and an unmatched one ends the target early.
+      .replace(/[()]/g, bracket => `%${bracket.charCodeAt(0).toString(16).toUpperCase()}`)
+      // Obsidian finds no note behind an encoded ampersand. These eight stay as
+      // typed, the same punctuation company pages leave readable: $ & + , : ; = @
+      .replace(/%(24|26|2B|2C|3A|3B|3D|40)/g, (_encoded, hex) => (
+        String.fromCharCode(parseInt(hex, 16))
+      )))
     .join('/');
 }
 
