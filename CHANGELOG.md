@@ -9,6 +9,22 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Tools you build keep their own list of add-ons
+
+Some tools you build with `/create-mcp` need extra add-ons to run. Dex wrote
+those into its own list, and an update will not overwrite a list that has been
+edited. So from then on every update left you with Dex's old one.
+
+**What this fixes for you:**
+
+* **Your tools' add-ons now go in a list of your own**, in the folder Dex keeps
+  for tools you build. Updates leave it alone.
+* **Dex's own list stays up to date**, because `/create-mcp` no longer edits it.
+
+If you already built a tool this way, ask Dex to move the add-ons you added to
+`core/mcp-custom/requirements.txt`, then put back `core/mcp/requirements.txt`
+from your installed release. Later updates will replace it again.
+
 ### Dex points you to a working fix when a tool disconnects
 
 If Granola had no key, or a saved connection to another tool had expired, Dex
