@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from core.context import session_boot
 from core.mcp import work_server
 
 TEST_PILLARS = {
@@ -133,11 +134,16 @@ def test_completing_a_priority_for_a_bulleted_goal_leaves_the_goals_page_alone(
     assert planning_vault["goals"].read_text(encoding="utf-8") == goals_text
 
 
-def _goal_section(number: int, progress: str) -> str:
+FOUR_MILESTONES = (
+    "- [x] Pick pilot customers\n- [ ] Run the pilot\n- [ ] Set the price\n- [ ] Launch\n"
+)
+
+
+def _goal_section(number: int, milestones: str, progress: str) -> str:
     return (
         f"### {number}. Customer outcome {number} — **Test Pillar** ^Q4-2026-goal-{number}\n\n"
         "**What success looks like:**\nCustomers renew.\n\n"
-        "**Key milestones:**\n- [ ] First renewal\n\n"
+        f"**Key milestones:**\n{milestones}\n"
         f"{progress}---\n\n"
     )
 
@@ -149,21 +155,27 @@ def _linked_priority(number: int) -> str:
     )
 
 
-# Finishing a numbered weekly priority counts as finished work, so its
-# goal's saved progress goes up instead of being overwritten with 0%.
+NEIGHBOUR = _goal_section(2, "", "**Progress:** 45% 🟡\n\n")
+
+
+# A goal's percentage is the share of its milestones ticked, or the
+# person's own number without milestones. Finishing a week's work moves neither.
+@pytest.mark.parametrize("linked", [1, 3])
 @pytest.mark.parametrize(
-    ("saved", "linked", "expected", "updated"),
+    ("milestones", "saved", "expected", "updated"),
     [
-        pytest.param("10% 🔴", 2, "50% 🟡", True, id="rises-to-finished-share"),
-        pytest.param("60% 🟡", 3, "60% 🟡", False, id="keeps-higher-saved-progress"),
+        pytest.param(FOUR_MILESTONES, "25% 🔴", "25% 🔴", False, id="milestones"),
+        pytest.param(FOUR_MILESTONES, "60% 🟡", "25% 🔴", True, id="page-out-of-date"),
+        pytest.param("", "25% 🔴", "25% 🔴", False, id="no-milestones"),
+        pytest.param("- [ ] [Milestone 1]\n", "60% 🟡", "60% 🟡", False, id="placeholder"),
     ],
 )
-def test_complete_weekly_priority_never_lowers_goal_progress(
-    planning_vault, saved, linked, expected, updated
+def test_finishing_every_linked_priority_does_not_finish_the_goal(
+    planning_vault, milestones, saved, expected, updated, linked
 ):
-    neighbour = _goal_section(2, "**Progress:** 45% 🟡\n\n")
     planning_vault["goals"].write_text(
-        _goal_section(1, f"**Progress:** {saved}\n\n") + neighbour, encoding="utf-8"
+        _goal_section(1, milestones, f"**Progress:** {saved}\n\n") + NEIGHBOUR,
+        encoding="utf-8",
     )
     planning_vault["priorities"].write_text(
         "# Week Priorities\n\n"
@@ -171,28 +183,109 @@ def test_complete_weekly_priority_never_lowers_goal_progress(
         encoding="utf-8",
     )
 
-    result = _call("complete_weekly_priority", {"priority_id": "week-2026-W40-p1"})
+    results = [
+        _call("complete_weekly_priority", {"priority_id": f"week-2026-W40-p{number}"})
+        for number in range(1, linked + 1)
+    ]
 
-    assert result["goal_progress"]["completed_priorities"] == 1
-    assert result["goal_progress"]["saved_progress"] == int(expected.split("%")[0])
-    assert result["linked_goal_updated"] is updated
+    percent = int(expected.split("%")[0])
+    assert [r["goal_progress"]["progress"] for r in results] == [percent] * linked
+    assert results[-1]["goal_progress"]["completed_priorities"] == linked
+    assert results[0]["linked_goal_updated"] is updated
     assert planning_vault["goals"].read_text(encoding="utf-8") == (
-        _goal_section(1, f"**Progress:** {expected}\n\n") + neighbour
+        _goal_section(1, milestones, f"**Progress:** {expected}\n\n") + NEIGHBOUR
     )
+    assert _call("get_goal_status", {"goal_id": "Q4-2026-goal-1"})["progress"] == percent
+    assert _call("get_quarter_velocity")["completed_goals"] == 0
+
+
+# Ticking a milestone moves the goal everywhere Dex shows it, even while
+# the page still carries the older number.
+@pytest.mark.parametrize(
+    ("ticked", "percent", "line", "completed_goals"),
+    [
+        (0, 0, "**Progress:** 0% 🔴", 0),
+        (2, 66, "**Progress:** 66% 🟡", 0),
+        (3, 100, "**Progress:** 100% 🟢", 1),
+    ],
+)
+def test_ticked_milestones_set_the_percentage_dex_shows(
+    planning_vault, ticked, percent, line, completed_goals
+):
+    marks = ["X"] * ticked + [" "] * (3 - ticked)
+    planning_vault["goals"].write_text(
+        _goal_section(
+            1,
+            "".join(f"- [{mark}] Step {n}\n" for n, mark in enumerate(marks, 1)),
+            "**Progress:** 50% 🟡\n\n",
+        )
+        + NEIGHBOUR,
+        encoding="utf-8",
+    )
+    vault = planning_vault["goals"].parent.parent
+
+    listed = _call("get_quarterly_goals", {"quarter": "Q4 2026"})["goals"]
+    status = _call("get_goal_status", {"goal_id": "Q4-2026-goal-1"})
+    session_start = session_boot.build_session_boot(vault)["quarter_goals"]
+
+    assert [goal["progress"] for goal in listed if goal["goal_num"] == 1] == [percent]
+    assert (status["progress"], status["completed_milestones"]) == (percent, ticked)
+    assert _call("get_quarter_velocity")["completed_goals"] == completed_goals
+    assert [goal["progress"] for goal in session_start] == [line, "**Progress:** 45% 🟡"]
+
+
+# A bulleted goal has no Progress line, so its milestones are all Dex can show.
+# They never count toward the heading goal above it.
+def test_bulleted_and_heading_goals_each_count_their_own_milestones(planning_vault):
+    planning_vault["goals"].write_text(
+        "### 1. Publish the renewal guide — **Test Pillar** ^Q4-2026-goal-12\n\n"
+        "**Key milestones:**\n- [x] Publish the guide\n\n"
+        "**Progress:** 5%\n\n"
+        "- Ship the pricing pilot · Moving ^Q4-2026-goal-8\n"
+        "\t- Key milestones:\n"
+        "\t\t- [x] Invite the first cohort\n"
+        "\t\t- [ ] Sign the pilot accounts\n",
+        encoding="utf-8",
+    )
+    vault = planning_vault["goals"].parent.parent
+
+    listed = _call("get_quarterly_goals", {"quarter": "Q4 2026"})["goals"]
+    session_start = session_boot.build_session_boot(vault)["quarter_goals"]
+
+    assert {goal["goal_id"]: goal["progress"] for goal in listed} == {
+        "Q4-2026-goal-12": 100,
+        "Q4-2026-goal-8": 50,
+    }
+    assert [goal["progress"] for goal in session_start] == ["**Progress:** 100% 🟢"]
+
+
+# Milestones replace the person's own number, so Dex says so instead of
+# saving a number it would then ignore.
+def test_setting_a_percentage_names_the_open_milestones(planning_vault):
+    page = _goal_section(1, FOUR_MILESTONES, "**Progress:** 25% 🔴\n\n") + NEIGHBOUR
+    planning_vault["goals"].write_text(page, encoding="utf-8")
+
+    refused = _call("update_goal_progress", {"goal_id": "Q4-2026-goal-1", "progress_pct": 60})
+    saved = _call("update_goal_progress", {"goal_id": "Q4-2026-goal-2", "progress_pct": 60})
+
+    assert refused["success"] is False
+    assert refused["open_milestones"] == ["Run the pilot", "Set the price", "Launch"]
+    assert saved["success"] is True
+    assert planning_vault["goals"].read_text(encoding="utf-8") == page.replace("45%", "60%")
 
 
 # A goal with no Progress line must not have the next goal's overwritten.
 @pytest.mark.parametrize(
-    ("tool", "arguments"),
+    ("tool", "arguments", "milestones"),
     [
-        ("complete_weekly_priority", {"priority_id": "week-2026-W40-p1"}),
-        ("update_goal_progress", {"goal_id": "Q4-2026-goal-1", "progress_pct": 80}),
+        ("complete_weekly_priority", {"priority_id": "week-2026-W40-p1"}, FOUR_MILESTONES),
+        ("update_goal_progress", {"goal_id": "Q4-2026-goal-1", "progress_pct": 80}, ""),
     ],
 )
 def test_goal_without_progress_line_leaves_next_goal_alone(
-    planning_vault, tool, arguments
+    planning_vault, tool, arguments, milestones
 ):
-    page = _goal_section(1, "") + _goal_section(2, "**Progress:** 45% 🟡\n\n")
+    page = _goal_section(1, milestones, "") + NEIGHBOUR
     planning_vault["goals"].write_text(page, encoding="utf-8")
     planning_vault["priorities"].write_text(
         "# Week Priorities\n\n" + _linked_priority(1), encoding="utf-8"

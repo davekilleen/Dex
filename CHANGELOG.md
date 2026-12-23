@@ -9,17 +9,24 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
-### Finishing a weekly priority no longer resets your goal to 0%
+### A goal's percentage now follows its milestones
 
-When you finished a numbered weekly priority, Dex ticked it off but did not
-count it as done. It then saved 0% over the progress on the quarter goal it
-served. If that goal had no Progress line, Dex changed the next goal's instead.
+Finishing one numbered weekly priority saved 0% over the progress on the quarter
+goal it served. If that goal had no Progress line, Dex changed the next goal's
+instead. The percentage came from one week's priorities, so it could not tell
+you how the quarter was going.
 
-**What this fixes for you:** finished priorities now count, so your goal's
-progress goes up. If this week's share is lower than the progress you already
-saved, Dex keeps yours. A goal without a Progress line is left alone, and so
-is the goal below it. Percentages already reset to 0% are not restored; ask
-Dex to set them again.
+**What this fixes for you:**
+
+* **A goal's percentage is the share of its milestones you have ticked.** With
+  1 of 4 ticked, it shows 25% wherever Dex shows your goals.
+* **A goal without milestones keeps the number you give it.**
+* **Finishing a weekly priority moves neither.** Dex still tells you how many
+  linked priorities you finished this week.
+
+If a goal has milestones and you set its percentage yourself, it now shows the
+milestone count instead. A goal without milestones that was already reset to 0%
+is not restored; ask Dex to set it again.
 
 ### Dex reads quarter goals saved as a bulleted list
 

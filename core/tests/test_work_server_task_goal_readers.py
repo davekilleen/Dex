@@ -638,9 +638,6 @@ def test_calculate_goal_progress_reports_task_counts(backlog_vault):
 
     assert progress["open_tasks"] == 4
     assert progress["done_tasks"] == 1
-    # The percentage formula is untouched: still priorities-only.
-    assert progress["progress"] == 0
-    assert progress["calculation_method"] == "no_linked_priorities"
 
 
 def test_weekly_planning_context_surfaces_open_counts_and_top_next_up(backlog_vault):

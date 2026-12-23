@@ -28,6 +28,7 @@ RUNTIME_SOURCES = (
     Path("core/path_safety.py"),
     Path("core/context/__init__.py"),
     Path("core/context/person_context.py"),
+    Path("core/context/goal_progress.py"),
     Path("core/context/session_boot.py"),
     Path("core/vault_selection.py"),
     Path("core/vault_folders.py"),

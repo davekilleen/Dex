@@ -186,7 +186,7 @@ def test_created_goal_link_is_visible_to_goal_status_for_any_priority_number(
     )
     assert created_priority["linked_goal_id"] == goal_id
     assert status["linked_priorities_count"] == 1
-    assert status["progress_method"] == "automatic"
+    assert status["total_priorities"] == 1
     assert status["stalled"] is False
 
 

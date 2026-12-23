@@ -526,13 +526,20 @@ CAPABILITIES: dict[str, dict[str, object]] = {
             _room_skill_source(
                 "quarter_goals",
                 "quarter-plan",
-                "330b61f5e0d7c5a1eecbb3453b102fcdc795e7eaf13adf8a361a93bd0a06dc94",
-                14097,
-                previous_payloads=((
-                    "v1.95.2",
-                    "08679c722b1555563e125a7bbc67ef1ccf1dfa367f522a5eb8565cea77fd937f",
-                    9406,
-                ),),
+                "a37ad1c07568d13d1defddff273d1efb89689993881e718fbd1ce6d062529ff6",
+                14163,
+                previous_payloads=(
+                    (
+                        "v1.95.2",
+                        "08679c722b1555563e125a7bbc67ef1ccf1dfa367f522a5eb8565cea77fd937f",
+                        9406,
+                    ),
+                    (
+                        "v1.97.37",
+                        "330b61f5e0d7c5a1eecbb3453b102fcdc795e7eaf13adf8a361a93bd0a06dc94",
+                        14097,
+                    ),
+                ),
             ),
             _room_skill_source(
                 "quarter_goals",

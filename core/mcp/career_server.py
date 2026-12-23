@@ -99,6 +99,12 @@ _repo_root = str(Path(__file__).parent.parent.parent)
 if _repo_root not in sys.path:
     sys.path.append(_repo_root)
 from core import capabilities as capability_rooms
+from core.context.goal_progress import (
+    bulleted_goal_matcher,
+    line_ends_goal_body,
+    milestone_progress,
+    read_milestones,
+)
 from core.entity_engine.write import create_page_if_absent
 from core.mcp import work_server
 from core.paths import (
@@ -735,9 +741,12 @@ def _read_quarter_goals() -> list[dict]:
         return []
 
     goals = []
+    bodies: list[list[str]] = []
     current_goal = None
-    for line in work_server.read_vault_text(quarter_goals_file).split('\n'):
-        if work_server._line_ends_goal_body(line):
+    lines = work_server.read_vault_text(quarter_goals_file).split('\n')
+    starts_bulleted_goal = bulleted_goal_matcher(lines)
+    for line in lines:
+        if line_ends_goal_body(line) or starts_bulleted_goal(line):
             current_goal = None
 
         inline = re.search(_INLINE_GOAL_STATUS, line, re.IGNORECASE)
@@ -763,10 +772,12 @@ def _read_quarter_goals() -> list[dict]:
                 'success_criteria': '',
             }
             goals.append(current_goal)
+            bodies.append([])
             collecting_success = False
             continue
         if not current_goal:
             continue
+        bodies[-1].append(line)
 
         if collecting_success:
             if line.strip() and not line.startswith('**'):
@@ -800,7 +811,10 @@ def _read_quarter_goals() -> list[dict]:
         elif impact_match := re.search(r'\*\*Impact level:\*\*\s*(low|medium|high)', line):
             current_goal['impact_level'] = impact_match.group(1)
 
-    for goal in goals:
+    for goal, body in zip(goals, bodies, strict=True):
+        counted = milestone_progress(read_milestones(body))
+        if counted is not None:
+            goal['progress'] = counted
         # A History line from before the goal was reopened is not a finish date.
         if (goal['status'] or '').lower() != 'done':
             goal['completed_date'] = None

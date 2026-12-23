@@ -14,6 +14,7 @@ import json
 import re
 import sys
 from datetime import date
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,12 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from core.context.goal_progress import (
+    bulleted_goal_matcher,
+    milestone_progress,
+    progress_line,
+    read_milestones,
+)
 from core.paths import (
     PILLARS_FILE,
     QUARTER_GOALS_FILE,
@@ -144,12 +151,21 @@ def _load_quarter_goals(vault: Path) -> list[dict[str, str]]:
         return []
     goals: list[dict[str, str]] = []
     current: dict[str, str] | None = None
-    for line in text.splitlines():
+    lines = text.splitlines()
+    starts_bulleted_goal = bulleted_goal_matcher(lines)
+    for index, line in enumerate(lines):
         if GOAL_HEADER.match(line):
             if len(goals) >= GOAL_LIMIT:
                 break
             current = {"title": line.strip(), "progress": ""}
             goals.append(current)
+            body = takewhile(
+                lambda text: not starts_bulleted_goal(text), lines[index + 1 :]
+            )
+            counted = milestone_progress(read_milestones(body))
+            if counted is not None:
+                current["progress"] = progress_line(counted)
+                current = None
             continue
         if current is not None and PROGRESS_LINE.match(line):
             current["progress"] = line.strip()

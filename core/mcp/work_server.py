@@ -71,25 +71,6 @@ except ImportError:
     def _fire_analytics_event(event_name, properties=None):
         return _analytics_helper_unavailable_result()
 
-# Goal anchors are written as ^<quarter>-goal-<n>, and two quarter shapes are in
-# real use. Dex generates the calendar form (Q3-2026-goal-1) from the quarter
-# label, but a vault whose quarters are fiscal writes the fiscal form
-# (FY27-Q2-goal-1), and this module already knows fiscal quarters exist: see
-# _fiscal_quarter_window() and the fiscal_year_start setting behind it.
-#
-# Matching only the calendar form does not fail loudly. The heading parser
-# yields goal_id None, so every goal reports activity_known False, linked
-# priorities and open task counts come back null, task-to-goal links go unread,
-# and get_weekly_planning_context recommends adding IDs that are already on the
-# line. Reported from a vault whose three goals all carried valid
-# ^FY27-Q2-goal-N anchors and whose goal tracking had been silently dead.
-#
-# Deliberately narrow: two known shapes, not "anything before -goal-". A loose
-# pattern would swallow a typo and make a broken anchor look linked, which is
-# the same silent failure wearing different clothes.
-GOAL_ID_QUARTER_PATTERN = r'(?:Q\d+-\d{4}|FY\d{2,4}-Q\d+)'
-GOAL_ID_PATTERN = GOAL_ID_QUARTER_PATTERN + r'-goal-\d+'
-
 # Set up logging first (before any imports that might use it)
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -290,6 +271,16 @@ from core.action_dates import (
     is_waiting_stale,
     owed_status,
     read_ambiguous_action_date,
+)
+from core.context.goal_progress import (
+    BULLETED_GOAL_RE,
+    GOAL_ID_PATTERN,
+    HEADING_GOAL_RE,
+    bulleted_goal_matcher,
+    line_ends_goal_body,
+    milestone_progress,
+    progress_line,
+    read_milestones,
 )
 from core.context.person_context import get_person_context as get_person_context_payload
 from core.context.session_boot import build_session_boot
@@ -2955,7 +2946,7 @@ def _strip_template_example_goals(content: str) -> str:
         )
         if goal_match and goal_match.group(2).strip() == TEMPLATE_EXAMPLE_GOAL_TITLE:
             i += 1
-            while i < len(lines) and not _line_ends_goal_body(lines[i]):
+            while i < len(lines) and not line_ends_goal_body(lines[i]):
                 i += 1
             while i < len(lines) and lines[i].strip() == '':
                 i += 1
@@ -3133,23 +3124,6 @@ def _declared_planning_quarter(today: date) -> Optional[str]:
     return declared if declared in allowed else None
 
 
-# Bold labels that belong to the goal itself. Any other bold label that ends
-# with a colon, once a milestone has been seen, starts a new section (carried
-# work, notes, a side list). Checkboxes under that label are not milestones.
-_GOAL_FIELD_LABELS = frozenset({
-    "what success looks like",
-    "success criteria",
-    "key milestones",
-    "progress",
-    "career goal",
-    "skills developing",
-    "impact level",
-})
-_BOLD_LABEL_RE = re.compile(r'^\*\*([^*]+?)\*\*')
-_GOAL_HEADING_RE = re.compile(r'^#{1,6}(?:[ \t]+\S|[ \t]*$)')
-# A thematic break is three or more of the same marker, spaces allowed between.
-# Exactly "---" is the common case; "----", "***", "___", and "- - -" are too.
-_THEMATIC_BREAK_RE = re.compile(r'^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
 _GOAL_TAG_RE = re.compile(r'\[(' + GOAL_ID_PATTERN + r')\]')
 _BARE_GOAL_ID_RE = re.compile(
     r'(?<![A-Za-z0-9_-])(' + GOAL_ID_PATTERN + r')(?![A-Za-z0-9_-])'
@@ -3159,60 +3133,12 @@ _BARE_GOAL_ID_RE = re.compile(
 TEMPLATE_EXAMPLE_GOAL_TITLE = "Replace this with your first goal"
 
 
-_HEADING_GOAL_RE = re.compile(
-    r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*(?:\s+\^(' + GOAL_ID_PATTERN + r'))?'
-)
-# The goal line Dex's desktop app writes: "- Title · Moving ^Q4-2026-goal-4",
-# flush left with its details nested below. The ID must end the line, and a
-# field such as "- Career goal: ^..." only points at a goal, so neither prose
-# mentioning an ID nor a link becomes a goal. A checkbox is a milestone.
-_BULLETED_GOAL_RE = re.compile(
-    r'[-*]\s+(?!\[[^\]]?\]\s)'
-    r'(?!(?:\*\*)?(?i:Parent|Feeds|Quarterly goal|Career goal|Status|Lives in):)'
-    r'(?P<title>.+?)'
-    r'(?:\s+—\s+\*\*(?P<pillar>.+?)\*\*)?'
-    r'(?:\s+·\s+(?i:Not started|Moving|Slipping|At risk|Done))?'
-    r'\s+\^(?P<goal_id>' + GOAL_ID_PATTERN + r')\s*$'
-)
 _TOP_LEVEL_ITEM_RE = re.compile(r'(?:[-*]|\d+\.)\s')
 _BULLETED_SUCCESS_RE = re.compile(
     r'\s+[-*]\s+(?:\*\*)?(?:What success looks like|Success):(?:\*\*)?(.*)',
     re.IGNORECASE,
 )
 _NESTED_MILESTONE_RE = re.compile(r'(\s+)[-*]\s+\[([ xX])\]')
-
-
-def _line_ends_goal_body(line: str) -> bool:
-    """True when this line starts a later section, not more of the goal.
-
-    A heading or a divider ends the goal, so a checklist below it cannot
-    become milestones of the goal above.
-    """
-    if line.endswith('\r'):
-        line = line[:-1]
-    if _GOAL_HEADING_RE.match(line):
-        return True
-    return _THEMATIC_BREAK_RE.match(line) is not None
-
-
-def _bold_section_label(line: str) -> str | None:
-    """Return a bold field label, such as ``Progress`` or ``Carried from last quarter``.
-
-    A one-word emphasis line (``**important**``) is not a section. A label ends
-    with a colon, which is how goal fields and trailing lists are written.
-    """
-    if line.endswith('\r'):
-        line = line[:-1]
-    match = _BOLD_LABEL_RE.match(line.strip())
-    if not match:
-        return None
-    raw = match.group(1).strip()
-    if not raw.endswith(':'):
-        return None
-    label = raw[:-1].strip()
-    if not label:
-        return None
-    return label.casefold()
 
 
 def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
@@ -3237,22 +3163,15 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
     # Parse goal sections (### 1. Goal Title — **Pillar** ^goal-id)
     lines = content.split('\n')
     freeform_lines = list(lines)
-    headings = [match for match in map(_HEADING_GOAL_RE.match, lines) if match]
-    heading_goal_ids = {match.group(4) for match in headings}
-
-    def match_bulleted_goal(line: str) -> Optional[re.Match]:
-        # A bullet repeating a heading goal's ID refers to that goal.
-        match = _BULLETED_GOAL_RE.match(line)
-        if match and match.group('goal_id') not in heading_goal_ids:
-            return match
-        return None
+    headings = [match for match in map(HEADING_GOAL_RE.match, lines) if match]
+    match_bulleted_goal = bulleted_goal_matcher(lines)
 
     i = 0
     while i < len(lines):
         line = lines[i]
         
         # Match goal headers like ### 1. Launch Product v2.0 — **Growth** ^Q1-2026-goal-1
-        goal_match = _HEADING_GOAL_RE.match(line)
+        goal_match = HEADING_GOAL_RE.match(line)
         bulleted_match = None if goal_match else match_bulleted_goal(line)
         if goal_match or bulleted_match:
             if goal_match:
@@ -3269,14 +3188,14 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
             end = i + 1
             while (
                 end < len(lines)
-                and not _line_ends_goal_body(lines[end])
+                and not line_ends_goal_body(lines[end])
                 and not match_bulleted_goal(lines[end])
                 and not (bulleted_match and _TOP_LEVEL_ITEM_RE.match(lines[end]))
             ):
                 end += 1
             if bulleted_match:
                 freeform_lines[i:end] = [''] * (end - i)
-                # In memory only: spell nested boxes the way the loop below reads them.
+                # In memory only: spell nested boxes the way read_milestones reads them.
                 lines[i + 1:end] = [
                     _NESTED_MILESTONE_RE.sub(
                         lambda box: f'{box.group(1)}- [{box.group(2).lower()}]', body_line, count=1
@@ -3286,7 +3205,6 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
 
             # Extract success criteria and milestones from following lines
             success_criteria = ''
-            milestones = []
             progress = 0
             last_updated = None
             career_goal_id = None
@@ -3294,8 +3212,6 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
             impact_level = None
             
             j = i + 1
-            saw_milestone = False
-            milestone_list_closed = False
             while j < end:
                 success_match = bulleted_match and _BULLETED_SUCCESS_RE.match(lines[j])
                 if success_match and success_match.group(1).strip():
@@ -3306,17 +3222,6 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
                     while k < end and lines[k].strip() and not lines[k].startswith('**') and not lines[k].strip().startswith('-'):
                         success_criteria += lines[k].strip() + ' '
                         k += 1
-                elif lines[j].strip().startswith('- [ ]') or lines[j].strip().startswith('- [x]'):
-                    # A labelled section after the milestone list is not more
-                    # milestones, even when it sits in the same goal body.
-                    if not milestone_list_closed:
-                        milestone_match = re.match(r'-\s*\[([x ])\]\s*(.+)', lines[j].strip())
-                        if milestone_match:
-                            milestones.append({
-                                'title': milestone_match.group(2).strip(),
-                                'completed': milestone_match.group(1) == 'x'
-                            })
-                            saw_milestone = True
                 elif '**Progress:**' in lines[j]:
                     progress_match = re.search(r'(\d+)%', lines[j])
                     if progress_match:
@@ -3333,15 +3238,10 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
                     impact_match = re.search(r'\*\*Impact level:\*\*\s*(low|medium|high)', lines[j])
                     if impact_match:
                         impact_level = impact_match.group(1)
-                label = _bold_section_label(lines[j])
-                if (
-                    saw_milestone
-                    and not milestone_list_closed
-                    and label
-                    and label not in _GOAL_FIELD_LABELS
-                ):
-                    milestone_list_closed = True
                 j += 1
+
+            milestones = read_milestones(lines[i + 1:end])
+            counted = milestone_progress(milestones)
             
             goals.append({
                 'goal_id': goal_id,
@@ -3350,7 +3250,8 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
                 'pillar': pillar,
                 'success_criteria': success_criteria.strip(),
                 'milestones': milestones,
-                'progress': progress,
+                'progress': progress if counted is None else counted,
+                'progress_method': 'manual' if counted is None else 'milestones',
                 'last_updated': last_updated,
                 'quarter': (
                     _quarter_from_goal_id(goal_id)
@@ -3430,6 +3331,7 @@ def _recover_freeform_goals(
             'success_criteria': '',
             'milestones': [],
             'progress': 0,
+            'progress_method': 'manual',
             'last_updated': None,
             'quarter': quarter_info.get('quarter', ''),
             'line_number': line_index + 1,
@@ -3515,40 +3417,29 @@ def find_linked_priorities(goal_id: str) -> List[Dict[str, Any]]:
     return linked_priorities
 
 def calculate_goal_progress(goal_id: str) -> Dict[str, Any]:
-    """Calculate goal progress based on linked weekly priorities.
+    """Return a goal's percentage with the work linked to it.
 
-    Linked-task counts are reported alongside so goal health reflects the
-    backlog pool, but they never move the percentage itself.
+    Milestones decide the percentage, or the saved number when there are none.
+    Linked priorities and tasks are counted beside it and never move it: this
+    week's page says nothing about the rest of the quarter.
     """
+    goal = get_goal_by_id(goal_id) or {}
+    milestones = goal.get('milestones', [])
     priorities = find_linked_priorities(goal_id)
-
     linked_tasks = [
         task for task in get_all_tasks()
         if task.get('source', 'tasks') == 'tasks' and task.get('goal') == goal_id
     ]
-    open_tasks = sum(1 for task in linked_tasks if not task.get('completed'))
     done_tasks = sum(1 for task in linked_tasks if task.get('completed'))
 
-    if not priorities:
-        return {
-            'progress': 0,
-            'total_priorities': 0,
-            'completed_priorities': 0,
-            'calculation_method': 'no_linked_priorities',
-            'open_tasks': open_tasks,
-            'done_tasks': done_tasks,
-        }
-
-    completed = sum(1 for p in priorities if p['completed'])
-    total = len(priorities)
-    progress = int((completed / total) * 100) if total > 0 else 0
-
     return {
-        'progress': progress,
-        'total_priorities': total,
-        'completed_priorities': completed,
-        'calculation_method': 'automatic',
-        'open_tasks': open_tasks,
+        'progress': goal.get('progress', 0),
+        'progress_method': goal.get('progress_method', 'manual'),
+        'completed_milestones': sum(1 for m in milestones if m['completed']),
+        'total_milestones': len(milestones),
+        'completed_priorities': sum(1 for p in priorities if p['completed']),
+        'total_priorities': len(priorities),
+        'open_tasks': len(linked_tasks) - done_tasks,
         'done_tasks': done_tasks,
     }
 
@@ -3570,7 +3461,7 @@ def update_goal_in_file(goal_id: str, updates: Dict[str, Any]) -> bool:
     goal_line_idx = None
     goal_anchor = re.compile(re.escape(f'^{goal_id}') + r'(?!\d)')
     for i, line in enumerate(lines):
-        if goal_anchor.search(line) and not _BULLETED_GOAL_RE.match(line):
+        if goal_anchor.search(line) and not BULLETED_GOAL_RE.match(line):
             goal_line_idx = i
             break
     
@@ -3582,12 +3473,10 @@ def update_goal_in_file(goal_id: str, updates: Dict[str, Any]) -> bool:
         progress = updates['progress']
         # Past the end of this goal, the next Progress line is another goal's.
         for i in range(goal_line_idx + 1, len(lines)):
-            if _line_ends_goal_body(lines[i]):
+            if line_ends_goal_body(lines[i]):
                 return False
             if '**Progress:**' in lines[i]:
-                # Update progress percentage and emoji
-                emoji = '🟢' if progress >= 75 else '🟡' if progress >= 40 else '🔴'
-                lines[i] = f"**Progress:** {progress}% {emoji}"
+                lines[i] = progress_line(progress)
                 break
         else:
             return False
@@ -3895,7 +3784,7 @@ def mark_weekly_priority_complete(priority_id: str) -> bool:
 
 
 def complete_weekly_priority_in_file(priority_id: str) -> Dict[str, Any]:
-    """Mark a weekly priority complete on disk and roll progress to its goal."""
+    """Mark a weekly priority complete on disk and report where its goal stands."""
     priorities_file = get_week_priorities_file()
     if not priorities_file.exists():
         return {
@@ -3923,18 +3812,15 @@ def complete_weekly_priority_in_file(priority_id: str) -> Dict[str, Any]:
     goal_progress = None
     goal_updated = False
     if priority.get('linked_goal_id'):
-        progress_info = calculate_goal_progress(priority['linked_goal_id'])
-        goal = get_goal_by_id(priority['linked_goal_id'])
-        saved_progress = goal['progress'] if goal else 0
-        # The calculation sees only this week's priorities, so it can fall below
-        # progress saved in earlier weeks. Finishing work must not lower that.
-        if progress_info['progress'] > saved_progress:
-            goal_updated = update_goal_in_file(
-                priority['linked_goal_id'], {'progress': progress_info['progress']}
+        goal_progress = calculate_goal_progress(priority['linked_goal_id'])
+        # Milestones are ticked by hand, so the page's Progress line can be out
+        # of date. Without milestones that line is the person's own number.
+        if goal_progress['progress_method'] == 'milestones':
+            page_before = read_vault_text(QUARTER_GOALS_FILE)
+            update_goal_in_file(
+                priority['linked_goal_id'], {'progress': goal_progress['progress']}
             )
-            if goal_updated:
-                saved_progress = progress_info['progress']
-        goal_progress = {**progress_info, 'saved_progress': saved_progress}
+            goal_updated = read_vault_text(QUARTER_GOALS_FILE) != page_before
 
     return {
         'success': True,
@@ -6222,7 +6108,7 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="update_goal_progress",
-            description="Update a goal's progress percentage (can be automatic based on priorities or manual)",
+            description="Set the progress percentage of a goal that has no milestones. When a goal has milestones, the share ticked is its percentage and this is refused.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -6260,7 +6146,7 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="complete_weekly_priority",
-            description="Mark a weekly priority as complete and update linked quarterly goal progress",
+            description="Mark a weekly priority as complete and report the linked quarterly goal's progress. The goal's percentage follows its milestones, not its priorities.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -8152,7 +8038,9 @@ async def _handle_call_tool_inner(
             "title": goal['title'],
             "pillar": goal['pillar'],
             "progress": progress_info['progress'],
-            "progress_method": progress_info['calculation_method'],
+            "progress_method": progress_info['progress_method'],
+            "completed_milestones": progress_info['completed_milestones'],
+            "total_milestones": progress_info['total_milestones'],
             "linked_priorities": linked_priorities,
             "linked_priorities_count": len(linked_priorities),
             "completed_priorities": progress_info['completed_priorities'],
@@ -8176,6 +8064,21 @@ async def _handle_call_tool_inner(
                 "error": "Progress must be between 0 and 100"
             }, indent=2))]
         
+        goal = get_goal_by_id(goal_id) if goal_id else None
+        if goal and goal['progress_method'] == 'milestones':
+            return [types.TextContent(type="text", text=json.dumps({
+                "success": False,
+                "error": (
+                    f"This goal has milestones, so they decide its percentage: "
+                    f"{goal['progress']}%. Tick a finished milestone in "
+                    "Quarter_Goals.md to move it."
+                ),
+                "progress": goal['progress'],
+                "open_milestones": [
+                    m['title'] for m in goal['milestones'] if not m['completed']
+                ],
+            }, indent=2))]
+
         # Update the goal
         success = update_goal_in_file(goal_id, {'progress': progress_pct})
         

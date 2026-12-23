@@ -427,8 +427,8 @@ Display summary:
 - Prompts user to connect weekly priorities to quarterly goals
 
 **Updated manually:**
-- User can update progress percentages
-- Check off milestones as they complete
+- Check off milestones as they complete; the share ticked is the goal's percentage
+- For a goal without milestones, the user sets the percentage
 
 **Reviewed by `/quarter-review`:**
 - End of quarter review references these goals
