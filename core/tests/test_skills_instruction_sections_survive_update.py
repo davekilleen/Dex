@@ -2,9 +2,10 @@
 
 Intent: the reported bug that create-mcp, integrate-mcp and diff-adopt told
 Dex to type their sections into CLAUDE.md, and diff-remove took them out of
-it. CLAUDE.md is composed from the release template plus CLAUDE-custom.md, so
-a section typed into it made the next update hold the whole file back, and a
-section removed only from it came back.
+it, and that xray told people to type their own rules there. CLAUDE.md is
+composed from the release template plus CLAUDE-custom.md, so a section typed
+into it made the next update hold the whole file back, and a section removed
+only from it came back.
 
 Each test reads the file a skill names for its section, does there what the
 skill says, and runs the real update on a vault with a real brain store.
@@ -74,7 +75,7 @@ def _remove_section(path: Path, heading: bytes) -> None:
     path.write_bytes(b"".join(kept))
 
 
-@pytest.mark.parametrize("skill", ["create-mcp", "integrate-mcp", "diff-adopt"])
+@pytest.mark.parametrize("skill", ["create-mcp", "integrate-mcp", "diff-adopt", "xray"])
 def test_update_rewrites_claude_after_a_skill_adds_its_section(
     skill: str,
     split_release_fixture: dict[str, object],

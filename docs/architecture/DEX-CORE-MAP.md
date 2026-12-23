@@ -188,7 +188,7 @@ therefore remains false.
 
 **Governing principle.** "Hard on Core, gentle on user skills": Core-shipped skills get held to the trigger/quality bar and can be consolidated/rewritten; user-authored skills live in the `.claude/skills-custom/` vault-class directory and are protected from updates and left alone. `create-skill` writes them there. A `-custom` folder name is only for a user copy whose bare name would collide with a shipped skill, and for the keep-both sidecar under `.claude/skills/`.
 
-**How it connects.** Skills call MCP tools by name (see INVENTORY connectedness). Some skills (`diff-adopt`) write CLAUDE-custom.md/hooks directly — see §7 blast-radius note. `create-mcp`, `integrate-mcp` and `diff-adopt` name `CLAUDE-custom.md`, not CLAUDE.md, as the home of their instruction sections, and `core/tests/test_skills_instruction_sections_survive_update.py` runs the real update on the file each one names. Skill payloads that ship as catalog items flow through the lifecycle safe-door (§1/§4).
+**How it connects.** Skills call MCP tools by name (see INVENTORY connectedness). Some skills (`diff-adopt`) write CLAUDE-custom.md/hooks directly — see §7 blast-radius note. `create-mcp`, `integrate-mcp` and `diff-adopt` name `CLAUDE-custom.md`, not CLAUDE.md, as the home of their instruction sections, `xray` sends people there for their own rules, and `core/tests/test_skills_instruction_sections_survive_update.py` runs the real update on the file each one names. Skill payloads that ship as catalog items flow through the lifecycle safe-door (§1/§4).
 
 ## 11. Grounding suite — SHIPPED (v1.69+)
 

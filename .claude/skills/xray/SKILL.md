@@ -167,8 +167,10 @@ window). I try to read only what's relevant, not everything.
 
 Based on what just happened:
 
-**1. Add to CLAUDE.md**
-If you want me to always [behavior], add it to your `USER_EXTENSIONS` block.
+**1. Add your own rule**
+If you want me to always [behavior], write it down as a rule.
+**Instructions file:** `CLAUDE-custom.md`, in the root of your vault. Create it if it is missing.
+Dex copies it into CLAUDE.md for you, and updates keep it.
 
 **2. Create a Skill**
 If you do [this workflow] often, create a skill to automate it.
@@ -251,7 +253,7 @@ If information isn't in there, the AI doesn't know it exists.
 Context windows are measured in "tokens" (roughly 4 characters = 1 token).
 
 - Claude's window: ~200,000 tokens (~150,000 words)
-- Your CLAUDE.md: ~4,500 tokens
+- Your CLAUDE.md: ~10,000 tokens
 - A typical person page: ~500 tokens
 
 **Why it matters:** There's a budget. Load too much context and you hit limits 
@@ -396,14 +398,14 @@ The system prompt that defines who Dex is and how it behaves.
 - References to other docs
 
 **Why it matters:** This loads FIRST, before anything else. It shapes every 
-response. Edit this, and you change how Dex thinks.
+response.
 
-**You can customize:**
-```markdown
-## USER_EXTENSIONS_START
-<!-- Your personal additions go here -->
-## USER_EXTENSIONS_END
-```
+**You can customize it, from a second file.** Dex rebuilds CLAUDE.md from its own 
+text plus your rules, so your rules get their own home.
+
+**Instructions file:** `CLAUDE-custom.md`, in the root of your vault. Create it if it is missing.
+
+Write a rule there and you change how Dex thinks.
 
 ---
 
@@ -598,7 +600,7 @@ The entire CLAUDE.md file enters the context window:
 • Your strategic pillars  
 • Behavior guidelines
 • Reference to skills and tools
-• User extensions (YOUR customizations)
+• Your own rules, copied in from CLAUDE-custom.md
 ```
 
 #### Step 5: MCPs Connect
@@ -666,26 +668,30 @@ Now that you understand how it works, here's how to make it your own.
 
 ---
 
-### Level 1: Edit CLAUDE.md (5 minutes)
+### Level 1: Write Your Own Rules (5 minutes)
 
 **The simplest customization.** Add your own instructions:
 
-1. Open `CLAUDE.md` in any editor
-2. Find the `USER_EXTENSIONS` section
-3. Add your rules:
+**Instructions file:** `CLAUDE-custom.md`, in the root of your vault. Create it if it is missing.
+
+1. Open `CLAUDE-custom.md` in any editor
+2. Add your rules at the end, and leave anything already there as it is:
 
 ```markdown
-## USER_EXTENSIONS_START
-
 ### My Preferences
 - I'm a morning person — suggest important work before noon
 - "The board" always means my company's board of directors
 - Never suggest scheduling meetings on Wednesdays (my focus day)
-
-## USER_EXTENSIONS_END
 ```
 
-**This survives updates.** When you run `/dex-update`, this block is preserved.
+3. Save it. Dex copies your rules into `CLAUDE.md` when you send your next message.
+
+**This survives updates.** `/dex-update` keeps `CLAUDE-custom.md`, and it 
+builds the new `CLAUDE.md` with your rules in it.
+
+**Don't type rules straight into `CLAUDE.md`.** The next update would leave that 
+file as it is, without the release's new instructions, and ask you to move your 
+lines. If you already have rules there, ask me to move them to `CLAUDE-custom.md`.
 
 ---
 
