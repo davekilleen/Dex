@@ -1124,7 +1124,7 @@ Run `/create-mcp` to create a new MCP server integration. The wizard will:
 2. **Gather requirements** — Understand what service you want to connect and how
 3. **Design tools** — Define the specific capabilities iteratively with you
 4. **Generate code** — Create a working MCP server in `core/mcp/`
-5. **Integrate** — Update CLAUDE-custom.md and this guide so Dex knows how to use it
+5. **Integrate** — Update CLAUDE-custom.md so Dex knows how to use it
 6. **Verify** — Provide setup instructions and help you test
 
 **No coding required** — just describe what you want in plain English.
