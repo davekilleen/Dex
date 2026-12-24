@@ -1,7 +1,7 @@
 # Productivity Integrations Build Tracker
 
 **Orchestrator:** Sub-agent coordination via TODOs
-**Status:** Historical — setup entry points consolidated into `/integrate-mcp`
+**Status:** Historical — setup entry points consolidated into `/integrate-mcp`. The three tools' `setup.py` helpers are removed and their guides are pointers: they collected a key in the conversation and wrote it to Claude Desktop's settings.
 **Started:** 2026-02-04
 
 ---
@@ -87,8 +87,8 @@ Existing User Flow (/dex-update):
 
 | Component | Location |
 |-----------|----------|
-| Integration modules | `core/integrations/{notion,slack,google}/` |
-| Setup guides | `.claude/skills/integrations/` |
+| Notion and Slack setup | `/integrate-mcp` (`.claude/skills/integrate-mcp/`) |
+| Google setup | `/google-workspace-setup` (`.claude/skills/google-workspace-setup/`) |
 | User config | `System/integrations/config.yaml` |
 | Detection helper | `core/integrations/detect.py` |
 | Onboarding step | `.claude/flows/onboarding.md` (new step) |

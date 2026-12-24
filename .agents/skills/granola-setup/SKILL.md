@@ -54,7 +54,7 @@ Once connected, Dex can:
 
 ## Privacy
 
-Dex reads your Granola data through Granola's official API using a key you create. The API key is stored locally in a `.env` file at your vault root — it is **gitignored and never committed**. Only YOUR Granola account is accessible (the key is scoped to your login). Nothing is sent anywhere except Granola's own API.
+Dex reads your Granola data through Granola's official API using a key you create. The API key is stored locally in a `.env` file at your vault root — it is **gitignored and never committed**. You put the key in that file yourself, so it is never typed into the conversation and never sent to the AI provider. Only YOUR Granola account is accessible (the key is scoped to your login). Nothing is sent anywhere except Granola's own API.
 
 ## When to Run
 
@@ -68,18 +68,18 @@ Dex reads your Granola data through Granola's official API using a key you creat
 
 ## Setup Flow
 
-> Throughout this flow, **Dex performs every file action for the user**. Never ask the user to open, create, or hand-edit `.env` or any other file. They only ever paste their key into the chat — Dex does the rest.
+> **The key never goes in this conversation.** What is typed here is sent to the AI provider and kept in the session's history. Never ask for the key, never accept one, and never put one in a command. Dex adds a line for the key to `.env` and opens that file in the user's text editor; the user pastes the key there. Dex does every other file action.
+>
+> **Never open, read or print `.env`** — not with a file tool, `cat`, `grep` or an edit. It holds the user's keys, and anything you read becomes part of this conversation. Once you have opened a file, a later change to it can be shown to you too. Use only the commands in Step 4, which print no values.
 
 ### Step 1: Check if Already Connected
 
 1. Read `System/integrations/config.yaml` for a `granola` section.
-2. Check whether `GRANOLA_API_KEY` is already configured:
-   - First check `process.env.GRANOLA_API_KEY`.
-   - If absent, load the vault root `.env` file (at `VAULT_ROOT`) and parse a `GRANOLA_API_KEY=...` line from it.
-3. If a key is found, run the verification request from **Step 5** silently.
-   - If it succeeds, tell the user they're already connected and skip to **Step 7** (Reconfiguration / what's enabled).
-   - If it returns 401, the key is stale — continue to Step 2 to replace it.
-4. If no key is found, continue to Step 2.
+2. Run the check from **Step 5** silently. It finds the key itself, so do not look for the key yourself.
+   - If it answers `"available": true`, tell the user they're already connected and skip to **Step 7** (Reconfiguration / what's enabled).
+   - If it answers that the query failed with HTTP 401, the key is stale — continue to Step 2 to replace it.
+   - If it answers that Granola is not connected, no key is in place — continue to Step 2.
+   - If it failed for another reason, such as the network, the key may be fine — say what happened and offer to try again. Do not replace the key.
 
 ### Step 2: Explain the New API-Based Sync
 
@@ -115,50 +115,67 @@ Let's create your Granola API key:
 4. Copy the key — it starts with `grn_`.
 
 If there's no API section in Settings, your plan doesn't support API keys yet
-(that's the Business-plan requirement). Otherwise, grab that `grn_...` key.
+(that's the Business-plan requirement). Otherwise, copy that `grn_...` key.
+
+Please don't paste it here. Next I'll open a file on your computer for you to
+paste it into. I won't see it.
 ```
 
-### Step 4: Ask Them to Paste the Key
+### Step 4: The User Puts the Key in `.env`
 
-```
-Paste your Granola API key here and I'll save it for you securely.
-(It starts with grn_ — I'll store it locally and never commit it.)
-```
+1. Run this yourself, from the Dex folder. It leaves an empty line for the key in the vault root `.env` file, creating the file if it is missing. It keeps every other line as it is and prints no values. The first command makes an older file readable only by its owner:
 
-Wait for the user to paste the key.
+   ```bash
+   [ ! -e .env ] || chmod 600 .env
+   ./.venv/bin/python -m core.utils.credential_workflow key-blank GRANOLA_API_KEY
+   ```
 
-- Do a light sanity check: it should look like `grn_...`. If it clearly doesn't (e.g. they pasted something else), ask them to re-copy it from Granola's API settings.
-- **Never** ask the user to put the key in a file themselves — they only paste it into the chat.
+   It empties the line if a key is already there, so run it only when Step 1 found no working key or the user asked to change the key.
 
-### Step 5: Store and Verify the Key
+2. Open the file in the user's text editor yourself: `open -t .env` on macOS, `xdg-open .env` on Linux. Then say:
 
-**Store it (Dex does this — not the user):**
+   ```
+   Your Dex keys file is open in a text editor. Find this line and paste your
+   Granola key straight after the = sign:
 
-1. Locate the vault root `.env` file (`VAULT_ROOT/.env`). Create it if it doesn't exist.
-2. Write or update the line `GRANOLA_API_KEY=<pasted key>` in that file.
-   - If a `GRANOLA_API_KEY=` line already exists, replace it; otherwise append it.
-3. Make the file owner-only: `chmod 600 "$VAULT_ROOT/.env"`. Run this every time — it also tightens a pre-existing `.env` that was left readable by other users of the machine.
-4. Confirm `.env` is gitignored (it is by convention — never commit it).
+   GRANOLA_API_KEY=
 
-**Verify it with a real request:**
+   Save the file, then tell me "saved". Don't paste the key here.
+   ```
 
-Make a single test call against the official API:
+3. When they say it is saved, run this check. It says only whether the line is filled in:
+
+   ```bash
+   chmod 600 .env
+   ./.venv/bin/python -m core.utils.credential_workflow key-check GRANOLA_API_KEY
+   ```
+
+   - **`"filled_in": true`:** continue to Step 5.
+   - **`"filled_in": false`:** the file was not saved, or nothing follows the `=`. Ask them to paste the key there and save again.
+
+**On Windows, or if a command answers `"status": "refused"`:** the user adds the line themselves. On Windows, skip both commands: Dex never changes this file there. Open the file with `notepad .env &`, and tell them to say yes if Notepad offers to create it. Elsewhere, open it as above; if `reason` names a line number, ask them to put that line right first. Ask them to add `GRANOLA_API_KEY=` on a line of its own, with the key straight after the `=`, and to take out any older line that starts the same way. Then continue to Step 5, which finds out whether the key works.
+
+**If the user pastes a key into the conversation anyway:** do not use it, repeat it or write it anywhere. Tell them it is now in this conversation's history, and ask them to delete that key in Granola → Settings → API, create a new one and put the new one in the file.
+
+**If the user stops here:** nothing needs undoing. An empty line counts as not connected.
+
+### Step 5: Verify the Key
+
+Call `granola_check_available` on the `granola-mcp` server. It reads the key from `.env` itself and asks Granola's official API for one note, so the key is never in a command. Never test the key with `curl`, and never run a command that holds the key or prints it.
+
+If that tool is not loaded in this session, run the same check from the Dex folder:
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}" \
-  -H "Authorization: Bearer $GRANOLA_API_KEY" \
-  "https://public-api.granola.ai/v1/notes?page_size=1"
+./.venv/bin/python -c 'import asyncio; from core.mcp import granola_server; print(asyncio.run(granola_server.handle_call_tool("granola_check_available", {}))[0].text)'
 ```
 
-(Equivalently: `GET https://public-api.granola.ai/v1/notes?page_size=1` with header `Authorization: Bearer <key>`.)
-
-- **On success (HTTP 200):**
+- **On `"available": true`:**
   ```
   Connected — I can see your Granola notes.
   ```
   Continue to Step 6.
 
-- **On 401 Unauthorized:**
+- **On HTTP 401:**
   ```
   That key was rejected by Granola.
 
@@ -167,11 +184,13 @@ curl -s -o /dev/null -w "%{http_code}" \
   - the account isn't on a Granola Business plan (only Business/Enterprise
     can create working API keys).
 
-  Want to paste it again, or create a fresh key in Granola → Settings → API?
+  Want to put it in again, or create a fresh key in Granola → Settings → API?
   ```
-  Offer to retry (back to Step 4). Retry up to 2 times, then offer to come back later.
+  Offer to retry: repeat Step 4, which empties the line for the new key. Retry up to 2 times, then offer to come back later.
 
-- **On HTTP 429 (rate limited):** wait a short moment and retry the verification request once. The API has no documented limits, so stay gentle (one request at a time, single retry).
+- **On "Granola not connected":** no key is in the file. Go back to Step 4.
+
+- **On HTTP 429 (rate limited):** the check has already retried once. Wait a minute and run it once more. The API has no documented limits, so stay gentle (one request at a time).
 
 - **On other errors (network/5xx):** report briefly and offer to retry.
 
@@ -186,7 +205,7 @@ granola:
   auth_type: api_key
   api_base_url: https://public-api.granola.ai
   key_env_var: GRANOLA_API_KEY   # value lives in VAULT_ROOT/.env, never here
-  account: user@example.com        # from the owner.email in the test response
+  account: user@example.com        # their Granola login email; leave the line out if you don't know it
   features:
     meeting_sync: true
     transcripts: true
@@ -246,10 +265,10 @@ These rules apply wherever Dex reads Granola data. The skill agent must follow t
 ### 401 Unauthorized
 
 The key was rejected. Either:
-- the key is wrong, incomplete, revoked, or expired — create a fresh one in **Granola → Settings → API** and paste it again, or
+- the key is wrong, incomplete, revoked, or expired — create a fresh one in **Granola → Settings → API** and put it in the file as in Step 4, or
 - the account isn't on a **Granola Business / Enterprise plan** — only those plans can create working API keys. Basic / free can't.
 
-Re-run `/granola-setup` to paste a new key.
+Re-run `/granola-setup` to put in a new key.
 
 ### No Notes Returned (empty list, 200 OK)
 
@@ -272,10 +291,10 @@ Granola doesn't publish rate limits, so Dex fetches gently. If you hit a 429, De
 
 If the user runs `/granola-setup` when already configured:
 
-1. Verify the current key with the Step 5 test request.
+1. Verify the current key with the Step 5 check.
 2. Show the current config from `System/integrations/config.yaml`.
 3. Offer options:
-   - **Rotate the key** — paste a new `grn_...` key; Dex updates `VAULT_ROOT/.env`.
+   - **Rotate the key** — repeat Step 4 with a new `grn_...` key, then Step 5.
    - **Re-test the connection.**
    - **Disconnect Granola.**
 
@@ -288,5 +307,5 @@ If the user wants to disconnect:
    granola:
      enabled: false
    ```
-2. Remove (or comment out) the `GRANOLA_API_KEY=...` line in `VAULT_ROOT/.env` for them.
+2. Take the key out of `VAULT_ROOT/.env` with the first command in Step 4, which leaves the line empty. If it answers `"status": "refused"`, open the file as Step 4 says and ask them to delete the `GRANOLA_API_KEY=` line.
 3. Confirm: "Granola is disconnected. Meeting sync and transcripts will pause. Run `/granola-setup` anytime to reconnect."

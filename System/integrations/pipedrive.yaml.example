@@ -1,9 +1,9 @@
 # Pipedrive non-secret settings (template).
 # Copy to pipedrive.yaml -- /pipedrive-setup fills this in for you.
 #
-# The access token is NEVER stored here. It lives in the macOS Keychain
-# (service: dex-pipedrive, account: api) or, on other systems, as
-# PIPEDRIVE_API_TOKEN in the ignored vault-root .env file.
+# The access token is NEVER stored here. It lives as PIPEDRIVE_API_TOKEN in the
+# ignored vault-root .env file or, from an earlier setup on a Mac, in the
+# Keychain (service: dex-pipedrive, account: api).
 
 configured_at: null            # YYYY-MM-DD, set by /pipedrive-setup
 company_domain: null           # the bit before .pipedrive.com in your web address

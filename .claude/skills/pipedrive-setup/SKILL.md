@@ -46,7 +46,9 @@ Connect your Pipedrive CRM to Dex. This gives Dex a **live view of your pipeline
 
 ## Privacy & Security
 
-- Your access token is stored in the **macOS Keychain** (service `dex-pipedrive`) on a Mac, or in the gitignored vault-root `.env` file (`PIPEDRIVE_API_TOKEN=...`) on other systems. It is **never committed**.
+- Your access token is stored in the gitignored vault-root `.env` file (`PIPEDRIVE_API_TOKEN=...`), which only you can read. It is **never committed**.
+- You put the token in that file yourself, so it is never typed into the conversation and never sent to the AI provider.
+- A token that an earlier setup stored in the **macOS Keychain** (service `dex-pipedrive`) keeps working, and Dex reads it first.
 - Non-secret settings (your Pipedrive domain, stage/owner mappings) live in `System/integrations/pipedrive.yaml`.
 - The token is **never** placed in `.mcp.json` or `config.yaml` (both are committed to git).
 - Every write is confirm-gated. Dex uses `dry_run` previews so you always see the payload before it sends.
@@ -62,13 +64,16 @@ Connect your Pipedrive CRM to Dex. This gives Dex a **live view of your pipeline
 
 ## Setup Flow
 
-> Throughout this flow, **Dex performs every file action for the user**. They only ever paste their token into the chat; Dex does the rest.
+> **The token never goes in this conversation.** What is typed here is sent to the AI provider and kept in the session's history. Never ask for the token, never accept one, and never put one in a command. Dex adds a line for the token to `.env` and opens that file in the user's text editor; the user pastes the token there. Dex does every other file action.
+>
+> **Never open, read or print `.env`**, not with a file tool, `cat`, `grep` or an edit. It holds the user's keys, and anything you read becomes part of this conversation. Once you have opened a file, a later change to it can be shown to you too. Use only the commands in Step 4, which print no values.
 
 ### Step 1: Check if Already Connected
 
 1. Read `System/integrations/config.yaml` -> `pipedrive.enabled`.
 2. If `true`, run `pipedrive_status()`. If it returns `connected: true`, jump to **Reconfiguration**.
-3. Otherwise continue to Step 2.
+3. If it fails for a reason other than the token, such as the network, the token may be fine: say what happened and offer to try again. Do not replace the token.
+4. Otherwise continue to Step 2.
 
 ### Step 2: Explain What We're Setting Up
 
@@ -103,30 +108,58 @@ To get your Pipedrive API token:
 2. Open the **API** tab
 3. Copy **Your personal API token**
 
-Also tell me your Pipedrive web address, the bit before .pipedrive.com
+Please don't paste it here. Next I'll open a file on your computer for you to
+paste it into. I won't see it.
+
+Do tell me your Pipedrive web address, the bit before .pipedrive.com
 (e.g. if you log in at https://yourcompany.pipedrive.com, the domain is "yourcompany").
 ```
 
-Capture:
-- `api_token`: validate non-empty (Pipedrive tokens are ~40-character hexadecimal).
-- `company_domain`: the subdomain only.
+Save the web address, which is not secret, before Step 6 tests the connection: set `company_domain` in `System/integrations/pipedrive.yaml` to the subdomain only. If that file is missing, create it from the commented template at `System/integrations/pipedrive.yaml.example`. Leave its other settings as they are.
 
-### Step 4: Store the Token Securely
+### Step 4: The User Puts the Token in `.env`
 
-**On macOS**, store it in the Keychain (service `dex-pipedrive`, account `api`) as a small JSON blob so the domain travels with it:
+1. Run this yourself, from the Dex folder. It leaves an empty line for the token in the vault-root `.env` file, creating the file if it is missing. It keeps every other line as it is and prints no values. The first command makes an older file readable only by its owner:
 
-```bash
-security add-generic-password -U -s dex-pipedrive -a api \
-  -w '{"api_token": "<token>", "company_domain": "<domain>"}'
-```
+   ```bash
+   [ ! -e .env ] || chmod 600 .env
+   ./.venv/bin/python -m core.utils.credential_workflow key-blank PIPEDRIVE_API_TOKEN
+   ```
 
-**On other systems** (or if the Keychain write fails), append to the gitignored vault-root `.env` file instead:
+   It empties the line if a token is already there, so run it only when Step 1 found no working connection or the user asked to change the token.
 
-```
-PIPEDRIVE_API_TOKEN=<token>
-```
+2. Open the file in the user's text editor yourself: `open -t .env` on macOS, `xdg-open .env` on Linux. Then say:
 
-Then `chmod 600 .env` and confirm it is gitignored (`git check-ignore .env` should echo the path). Never ask the user to edit files themselves.
+   ```
+   Your Dex keys file is open in a text editor. Find this line and paste your
+   Pipedrive token straight after the = sign:
+
+   PIPEDRIVE_API_TOKEN=
+
+   Save the file, then tell me "saved". Don't paste the token here.
+   ```
+
+3. When they say it is saved, run this check. It says only whether the line is filled in:
+
+   ```bash
+   chmod 600 .env
+   ./.venv/bin/python -m core.utils.credential_workflow key-check PIPEDRIVE_API_TOKEN
+   ```
+
+   - **`"filled_in": true`:** continue.
+   - **`"filled_in": false`:** the file was not saved, or nothing follows the `=`. Ask them to paste the token there and save again.
+
+4. **On a Mac only**, take out a token that an earlier setup left in the Keychain. Dex reads the Keychain first, so an old token there would be used instead of the new one. This prints nothing and does nothing when there is none:
+
+   ```bash
+   security delete-generic-password -s dex-pipedrive -a api >/dev/null 2>&1 || true
+   ```
+
+**On Windows, or if a command answers `"status": "refused"`:** the user adds the line themselves. On Windows, skip both commands: Dex never changes this file there. Open the file with `notepad .env &`, and tell them to say yes if Notepad offers to create it. Elsewhere, open it as above; if `reason` names a line number, ask them to put that line right first. Ask them to add `PIPEDRIVE_API_TOKEN=` on a line of its own, with the token straight after the `=`, and to take out any older line that starts the same way. Then continue; Step 6 finds out whether the token works.
+
+**If the user pastes a token into the conversation anyway:** do not use it, repeat it or write it anywhere. Tell them it is now in this conversation's history, and ask them to make a new token in Pipedrive (Personal preferences -> API), which cancels the old one, and put the new one in the file.
+
+**If the user stops here:** nothing needs undoing. An empty line counts as not connected.
 
 ### Step 5: Register the MCP Server (idempotent)
 
@@ -151,7 +184,7 @@ vault's `.mcp.json`, so the entry above is added here, when the user chooses to 
 1. Set `pipedrive.enabled: true` in `System/integrations/config.yaml` (add the `pipedrive:` section if it is missing).
 2. Run `pipedrive_status()`.
    - **Success** (`connected: true`): show the authenticated user's name. Continue.
-   - **Failure**: surface the error message. Common fixes: full token copied, no trailing spaces, correct domain. Retry up to twice, then offer to come back later (leave `enabled: false`).
+   - **Failure**: surface the error message. Common fixes: full token copied, no trailing spaces, correct domain. To try another token, repeat Step 4; never ask for it here. Retry up to twice, then offer to come back later (leave `enabled: false`).
 
 ### Step 7: Build Stage + Owner Mappings
 
@@ -160,7 +193,7 @@ These let Dex translate your tracker's language to Pipedrive ids and back.
 1. Run `pipedrive_list_stages()` and `pipedrive_list_users()`.
 2. Propose a `stage_mapping` from the stage phrases used in the user's tracker to Pipedrive stage ids, and an `owner_mapping` from the owner names in the tracker to Pipedrive user ids. Show the proposal and let the user correct it.
 3. Optionally capture per-stage default probabilities into `stages:` (the API does not return them, so ask the user to read them from Pipedrive's pipeline settings if they want stage-inherited probabilities).
-4. Write `System/integrations/pipedrive.yaml`, following the commented template at `System/integrations/pipedrive.yaml.example`.
+4. Write the mappings into `System/integrations/pipedrive.yaml`, following the commented template at `System/integrations/pipedrive.yaml.example`. Keep the `company_domain` saved in Step 3.
 
 Leave any mapping the user is unsure about empty; reconciliation degrades gracefully without a complete map.
 
@@ -204,10 +237,10 @@ Pipedrive records so the two stay in sync from here on.
 
 If already connected and the user runs this again, offer:
 1. **Test**: run `pipedrive_status()`.
-2. **Re-enter token**: repeat Step 4.
+2. **Change token**: repeat Steps 3 and 4, then test.
 3. **Rebuild mappings**: re-run Step 7.
 4. **Change creation permission**: re-run Step 8.
-5. **Disconnect**: set `pipedrive.enabled: false`. Optionally delete the Keychain item (`security delete-generic-password -s dex-pipedrive -a api`) or the `.env` line. Leave the MCP entry and `pipedrive.yaml` in place (harmless; tools degrade gracefully).
+5. **Disconnect**: set `pipedrive.enabled: false`. If they want the token gone too, run the first command block in Step 4, which empties the `.env` line, and on a Mac the Keychain command there. Leave the MCP entry and `pipedrive.yaml` in place (harmless; tools degrade gracefully).
 
 ## Troubleshooting
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 from core.utils import credential_workflow
 from core.utils.credential_remediation import CredentialMigrationInspection, MigrationResult
 from core.utils.credential_workflow import run_credential_workflow
-from core.utils.integration_credentials import resolve_service_credentials
+from core.utils.integration_credentials import CONTAINED_WRITE_UNAVAILABLE, resolve_service_credentials
 
 
 def _legacy_vault(root: Path) -> Path:
@@ -153,3 +154,69 @@ def test_scan_echoes_uninspected_worktree_for_unparseable_mcp(tmp_path, env_pres
 
     assert "worktree" in scan["uninspected_scopes"]
     assert "unparseable-active-config" in scan["uninspected_reasons"]
+
+
+def _keys_file(root: Path, text: str) -> Path:
+    path = root / ".env"
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
+def _key_action(root: Path, capsys, action: str) -> tuple[int, dict[str, object]]:
+    code = credential_workflow.main([action, "GRANOLA_API_KEY", "--vault", str(root)])
+    return code, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Dex refuses .env authority on Windows")
+@pytest.mark.parametrize(
+    "line", ["GRANOLA_API_KEY=old", "export GRANOLA_API_KEY=old", "GRANOLA_API_KEY = old", " GRANOLA_API_KEY=old"]
+)
+def test_key_blank_empties_the_line_it_finds_and_leaves_the_rest(tmp_path, capsys, line):
+    keys = _keys_file(tmp_path, f"# mine\n{line}\nOTHER_KEY=kept\n")
+
+    code, answer = _key_action(tmp_path, capsys, "key-blank")
+
+    assert (code, answer["filled_in"]) == (0, False)
+    assert keys.read_text(encoding="utf-8") == "# mine\nGRANOLA_API_KEY=\nOTHER_KEY=kept\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Dex refuses .env authority on Windows")
+@pytest.mark.parametrize(
+    ("line", "filled_in"),
+    [("", False), ("GRANOLA_API_KEY=", False), ('GRANOLA_API_KEY=""', False),
+     ("GRANOLA_API_KEY=grn_your-key-here", False), ("GRANOLA_API_KEY=grn_example-real", True)],
+)
+def test_key_check_answers_only_whether_the_line_is_filled_in(tmp_path, capsys, line, filled_in):
+    _keys_file(tmp_path, f"{line}\n")
+
+    code, answer = _key_action(tmp_path, capsys, "key-check")
+
+    assert code == 0
+    assert answer == {"action": "key-check", "name": "GRANOLA_API_KEY", "filled_in": filled_in}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Dex refuses .env authority on Windows")
+@pytest.mark.parametrize("action", ["key-blank", "key-check"])
+def test_a_keys_file_with_a_broken_line_is_refused_by_its_line_number_alone(tmp_path, capsys, action):
+    keys = _keys_file(tmp_path, "OTHER_KEY=kept\ngrn_example-pasted-on-its-own-line\n")
+    before = keys.read_bytes()
+
+    code, answer = _key_action(tmp_path, capsys, action)
+
+    assert (code, answer["status"]) == (2, "refused")
+    assert "line 2" in answer["reason"]
+    assert "grn_example" not in json.dumps(answer)
+    assert keys.read_bytes() == before
+
+
+def test_a_refused_write_is_answered_in_words_with_no_traceback(tmp_path, capsys, monkeypatch):
+    def refuse(*_args):
+        raise OSError(CONTAINED_WRITE_UNAVAILABLE)
+
+    monkeypatch.setattr(credential_workflow, "update_vault_env", refuse)
+
+    code, answer = _key_action(tmp_path, capsys, "key-blank")
+
+    assert code == 2
+    assert answer == {"action": "key-blank", "reason": CONTAINED_WRITE_UNAVAILABLE, "status": "refused"}

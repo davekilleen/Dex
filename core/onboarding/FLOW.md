@@ -713,9 +713,23 @@ Want to connect Granola now with `/granola-setup`, then set up manual or automat
 2. Say: "✓ Manual processing enabled. Once Granola is connected via `/granola-setup`, run `/process-meetings` or `/getting-started` to process your meetings."
 
 **If automatic:**
-1. Ask which provider (Gemini has free tier)
-2. Get their API key
-3. Update `.env` with the provider key and `System/user-profile.yaml` with:
+1. Ask which provider (Gemini has free tier). The key's name is `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+2. Get the key into the vault-root `.env` file. **Never ask for the key here and never accept one:** what is typed in this conversation is sent to the AI provider and kept in the session's history. Never open, read or print `.env` either; it holds the user's keys. Run these yourself, with the chosen name in place of `GEMINI_API_KEY`:
+   - Check for a key first. If the answer is `"filled_in": true`, there is one already; go to step 3:
+     ```bash
+     [ ! -e .env ] || chmod 600 .env
+     ./.venv/bin/python -m core.utils.credential_workflow key-check GEMINI_API_KEY
+     ```
+   - Otherwise leave an empty line for it, which creates the file if it is missing:
+     ```bash
+     [ ! -e .env ] || chmod 600 .env
+     ./.venv/bin/python -m core.utils.credential_workflow key-blank GEMINI_API_KEY
+     ```
+   - Open the file in their text editor (`open -t .env` on macOS, `xdg-open .env` on Linux). Say: "Your Dex keys file is open in a text editor. Paste your key straight after `GEMINI_API_KEY=`, save the file, then tell me 'saved'. Don't paste the key here."
+   - When they say it is saved, run the check again. If it still answers `"filled_in": false`, ask them to paste the key there and save again.
+   - On Windows, or if a command answers `"status": "refused"`, open the file (`notepad .env &` on Windows) and ask them to add the line `GEMINI_API_KEY=` themselves, with the key straight after the `=`.
+   - If they paste a key here anyway, do not use it. Ask them to cancel it with the provider and put a new one in the file.
+3. Update `System/user-profile.yaml` with:
    ```yaml
    meeting_processing:
      mode: automatic
