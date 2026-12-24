@@ -216,7 +216,24 @@ For each unique external company:
    Key Contacts linking the person pages, Meeting History, and a note that it
    was auto-created from the meeting
 3. If it exists, add any new contacts to "Key Contacts" and the meeting to
-   "Meeting History"
+   "Meeting History". If one is already listed, however its link is written,
+   do not add it again
+4. On a new page or an existing one, write each contact and meeting link in
+   this form:
+
+   ```
+   - [{Person Name}](../People/External/{Person_Page}.md)
+   - [{Meeting Title}](../../00-Inbox/Meetings/{date}/{slug}.md) — {date}
+   ```
+
+   The link must open from the company page: the file's actual path from the
+   page's own folder, with each space written as `%20`, each round bracket as
+   `%28` or `%29`, `#` as `%23` and `?` as `%3F`. Leave other punctuation,
+   such as `&`, as it is. A company page sits two folders below the top of
+   the vault, so the note `00-Inbox/Meetings/2026-12-12 - Pricing review.md`
+   is linked as
+   `../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`. For a
+   contact, use the person page path that Step 3 returned.
 
 ---
 

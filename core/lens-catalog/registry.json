@@ -193,8 +193,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/process-meetings/SKILL.md",
-        "sha256": "5d21258cbcf1a538653e35e987963a919ddd35dc1b470969d09d22cab7fbbfca",
-        "byte_size": 25012
+        "sha256": "4dee27b5f30448671ab7559544fb3e708ef52bd6327d2aa6a0fccbf63934cc76",
+        "byte_size": 25662
       },
       "value": "Turns meeting material into people context and follow-up tasks, reducing the chance that decisions or promises disappear after the call.",
       "jobs_served": [
