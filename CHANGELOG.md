@@ -42,6 +42,23 @@ unrated and unfinished.
 * **A list of success points is still kept whole.** If you wrote what success
   looks like as a short list, Dex carries that list into the note, and reads
   the rating below it.
+### Updates on Windows now replace Dex's own files
+
+On Windows, an update could mistake Dex's own files for files you had changed.
+Files Dex had retired always stayed behind. With the standard settings of Git
+for Windows it was worse: nearly every Dex file kept its old version, with the
+new one saved beside it, while Dex said the update was installed.
+
+**What this fixes for you:**
+
+* **An update puts the new version of Dex's files in place**, instead of leaving
+  a second copy beside each one.
+* **Files Dex has retired are removed** if you never changed them. Undoing the
+  update brings them back.
+* **Files you changed are still kept.**
+
+Updating on Windows is still being worked on. If you installed Dex on Windows
+before this version, you may need a fresh install to get this fix.
 
 ### A full disk no longer makes setup start over
 

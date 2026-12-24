@@ -26,10 +26,11 @@ from typing import Any, Callable, Mapping
 
 from core import portable_contract
 from core.daily_plans_location import skip_default_daily_plans_seed
+from core.lifecycle.catalog import crlf_normalized_sha256
 from core.obsidian.preserve_config import backup_relative, merge_obsidian_json
 from core.path_safety import unsafe_existing_parent
 from core.transaction.engine import PlanEntry, Transaction
-from core.transaction.fsync import fsync_directory
+from core.transaction.fsync import fsync_directory, posix_permission_bits_apply
 from core.utils import release_channel
 from core.utils.local_git import git_output
 from core.utils.os_flags import binary_write_flags
@@ -953,27 +954,60 @@ def _matches_entry(vault_root: Path, entry: TreeEntry, expected: bytes) -> bool:
             not target.is_symlink()
             and target.is_file()
             and target.read_bytes() == expected
-            and (target.stat().st_mode & 0o777) == entry.mode
+            and (
+                not posix_permission_bits_apply()
+                or (target.stat().st_mode & 0o777) == entry.mode
+            )
         )
     except OSError:
         return False
 
 
-def _unedited_retired_mode(vault_root: Path, entry: TreeEntry, expected: bytes) -> int | None:
-    """Return the live mode of a retired file nobody changed, or ``None`` to keep it.
+def _is_released_content(live: bytes, released: bytes) -> bool:
+    """Whether live bytes are the released ones as Git may have written them.
+
+    Git for Windows, by default, checks text files out with CRLF line endings.
+    """
+    return (
+        live == released
+        or crlf_normalized_sha256(live) == hashlib.sha256(released).hexdigest()
+    )
+
+
+def _plan_retired_file_removal(
+    vault_root: Path, entry: TreeEntry, released: bytes
+) -> PlanEntry | None:
+    """Plan the removal of a retired file nobody changed, or ``None`` to keep it.
 
     Git records only the executable bit, so under umask 002 (Ubuntu's default)
     it installs a 0644 file as 0664. That group-write bit is not an edit. Every
-    other permission difference still counts as one.
+    other permission difference still counts as one. Windows stores none of
+    these bits, only a read-only mark, and refuses to delete a file that has it.
     """
     target = vault_root / entry.path
     try:
-        if target.is_symlink() or not target.is_file() or target.read_bytes() != expected:
+        if target.is_symlink() or not target.is_file():
             return None
+        live = target.read_bytes()
         live_mode = target.stat().st_mode & 0o777
     except OSError:
         return None
-    return live_mode if live_mode & ~stat.S_IWGRP == entry.mode else None
+    if not _is_released_content(live, released):
+        return None
+    if posix_permission_bits_apply():
+        unedited_mode = live_mode & ~stat.S_IWGRP == entry.mode
+    else:
+        unedited_mode = bool(live_mode & stat.S_IWRITE)
+    if not unedited_mode:
+        return None
+    # The transaction refuses a deletion whose live mode and bytes are not
+    # exactly the planned ones, which would abort the update.
+    return PlanEntry(
+        entry.path,
+        None,
+        live_mode,
+        expected_current_sha256=hashlib.sha256(live).hexdigest(),
+    )
 
 
 def _keep_existing_with_new_version(
@@ -1120,7 +1154,7 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
                     and composer is None
                     and target.is_file()
                     and not target.is_symlink()
-                    and target.read_bytes() != previous_bytes
+                    and not _is_released_content(target.read_bytes(), previous_bytes)
                 ):
                     _keep_existing_with_new_version(
                         root,
@@ -1189,23 +1223,12 @@ def build_update_plan(vault_root: Path, release: VerifiedReleaseRef) -> UpdatePl
             )
             continue
         previous_content = _blob(root, release.brain_git, previous.object_id)
-        live_mode = _unedited_retired_mode(root, previous, previous_content)
-        if live_mode is not None:
+        removal = _plan_retired_file_removal(root, previous, previous_content)
+        if removal is not None:
             verdict = portable_contract.update_write_verdict(previous.path, exists=True)
             if not verdict.allowed or verdict.ownership != "brain":
                 raise UpdateError(f"ownership contract refuses pruning {previous.path}")
-            planned.append(
-                PlanEntry(
-                    previous.path,
-                    None,
-                    # The transaction refuses a deletion whose live mode is not
-                    # exactly the planned one, which would abort the update.
-                    live_mode,
-                    expected_current_sha256=hashlib.sha256(
-                        previous_content
-                    ).hexdigest(),
-                )
-            )
+            planned.append(removal)
             pruned.append(previous.path)
         else:
             kept.append(previous.path)
