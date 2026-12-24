@@ -53,6 +53,21 @@ snapshot of your settings first, checks the result against it, and can put it
 back. If Dex cannot read your saved settings, it stops instead of writing over
 them. Settings an earlier reset already blanked are not brought back.
 
+### Redoing your setup no longer stops at the last step
+
+If you asked Dex to redo your setup, or told it you had changed jobs, it asked
+every question and then refused to save. It told you to confirm where Dex should
+work first, even though you had just done that. This happened in every folder
+that had already finished setup.
+
+**What this fixes for you:**
+
+* **A reset or a job change now finishes.** Dex remembers where you said it
+  should work and saves your new answers.
+* **Nothing was lost while it was stuck.** Dex changed none of your settings when
+  it refused, so you can simply run `/reset` or `/change-job` again. Settings you
+  do not answer again stay as they are.
+
 ### Dex can add to a week you started by hand
 
 If you had typed a priority into your week yourself, asking Dex to add another
