@@ -491,7 +491,9 @@ the page's own folder, with each space written as `%20` and each round bracket
 as `%28` or `%29`. Leave other punctuation, such as `&`, as it is. A person
 page sits three folders below the top of the vault, so the note
 `00-Inbox/Meetings/2026-12-12 - Pricing review.md` is linked as
-`../../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`.
+`../../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`. In the
+title, write a backslash before each square bracket (`\[`, `\]`): a stray one
+otherwise shows the whole line as plain text.
 
 If that note is already listed, however its link is written, change nothing.
 Do not create person pages here; list people with no page for the conversation
