@@ -24,6 +24,16 @@ and setup began again from the first question.
 * **Setup carries on from the same question.** Once there is room on the disk
   again, give that answer once more and Dex continues from there.
 * **This covers first-time setup, `/reset` and `/change-job`.**
+### Career tools read a ladder saved as a simple list
+
+If you gave career setup your next level's expectations as a plain list, it
+saved them that way. The career tools then found no skills in the file, and a
+promotion score counted your skills as zero.
+
+**What this fixes for you:** each expectation in that list now counts as a
+skill to show evidence for, whether the list uses dashes, stars or numbers. If
+Dex still cannot read any expectations in your ladder, it says so instead of
+giving a promotion score or an empty skills gap.
 
 ### Finished goals saved as bullets count as career evidence
 
@@ -315,16 +325,6 @@ notes folder you picked while setting up for the first time. Dex takes a
 snapshot of your settings first, checks the result against it, and can put it
 back. If Dex cannot read your saved settings, it stops instead of writing over
 them. Settings an earlier reset already blanked are not brought back.
-### Career tools read a ladder saved as a simple list
-
-If you gave career setup your next level's expectations as a plain list, it
-saved them that way. The career tools then found no skills in the file, and a
-promotion score counted your skills as zero.
-
-**What this fixes for you:** each expectation in that list now counts as a
-skill to show evidence for, whether the list uses dashes, stars or numbers. If
-Dex still cannot read any expectations in your ladder, it says so instead of
-giving a promotion score or an empty skills gap.
 
 ### A skills gap can now point to work you already did
 
