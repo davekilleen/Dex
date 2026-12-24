@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 /**
- * PreToolUse hook: enforce user scope for MCP additions.
+ * PreToolUse hook: require an explicit scope for MCP additions.
+ *
+ * Claude Code's default scope is neither the Dex folder's tool list nor every
+ * folder, so a server added without a scope is one Dex's health check never sees.
  *
  * Behavior:
  * - If command is `claude mcp add` without an explicit --scope, ask/confirm (interactive)
@@ -36,16 +39,16 @@ const nonInteractive =
   process.env.CLAUDE_CODE_NONINTERACTIVE === '1';
 
 const reasonLines = [
-  'Dex requires an explicit MCP scope so your config stays safe.',
+  'Dex requires an explicit MCP scope, so the tool is added where Dex looks for it.',
   '',
   'Use the Dex wrapper:',
   '  /dex-add-mcp',
   '',
-  'Or run:',
-  '  claude mcp add --scope user <server-name> -- <command> <args>',
+  'Or run, from the Dex folder:',
+  '  claude mcp add --scope project <server-name> -- <command> <args>',
   '',
-  'If you want to share with a team:',
-  '  claude mcp add --scope project <server-name> -- <command> <args>'
+  'Only if you want the tool in every folder on this computer:',
+  '  claude mcp add --scope user <server-name> -- <command> <args>'
 ];
 
 const output = {
