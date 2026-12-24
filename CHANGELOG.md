@@ -79,6 +79,9 @@ turns down.
   starts. You no longer copy settings into a file by hand.
 * **The tool's add-ons go where Dex looks for them**, so the tool does not stop
   on a missing add-on the first time you use it.
+* **Saying yes to "Want me to prove it starts?" now works on a Mac.** Dex refused
+  to run the check because of how a Mac names its folder for temporary files, and
+  did not say so.
 * **Saying yes to "Trust this exact file" now works on Linux.** Dex made its
   list of trusted tools less locked down than it requires, then refused to use
   that list.

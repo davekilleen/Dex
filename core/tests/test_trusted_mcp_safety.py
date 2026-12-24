@@ -907,6 +907,36 @@ def test_g2_one_off_token_under_symlinked_temp_parent_is_refused(tmp_path: Path)
     assert smoke._consume_mcp_once_consent_token("custom-once", token) is False
 
 
+def test_one_off_check_accepts_its_own_token_when_the_temp_folder_is_a_link(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Intent: the one-off check refused every tool on a Mac, whose temp folder is
+    under `/var`, a link to `/private/var`."""
+    vault = _valid_vault(tmp_path)
+    script = vault / "custom-mcp" / "server.py"
+    script.write_bytes(_server(tmp_path / "one-off-ran", "CONSENTED"))
+    _write_config(vault, "custom-once", _entry(script))
+    real_temp = tmp_path / "real-temp"
+    real_temp.mkdir()
+    linked_temp = tmp_path / "linked-temp"
+    linked_temp.symlink_to(real_temp, target_is_directory=True)
+    monkeypatch.setattr(smoke.tempfile, "tempdir", str(linked_temp))
+
+    issued = smoke.main(["--issue-mcp-once-consent", "custom-once"], vault_root=vault)
+    token = capsys.readouterr().out.strip()
+    assert issued == 0, token
+    checked = smoke.main(
+        ["--check-mcp-once", "custom-once", "--consent-token", token], vault_root=vault
+    )
+
+    assert capsys.readouterr().out.strip() == (
+        "OK: custom-once started from its private snapshot"
+    )
+    assert checked == 0
+
+
 def test_blessed_local_python_executes_snapshot_with_configured_env_scrubbed(
     tmp_path: Path,
 ) -> None:
