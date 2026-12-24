@@ -3613,9 +3613,11 @@ def generate_priority_id(week_date: date, existing_priorities: List[Dict]) -> st
     max_num = 0
     prefix = f"week-{year}-W{week_num:02d}-p"
     for priority in existing_priorities:
-        if 'priority_id' in priority and priority['priority_id'].startswith(prefix):
+        # A priority typed by hand has no ID until Dex gives it one.
+        existing_id = priority.get('priority_id')
+        if existing_id and existing_id.startswith(prefix):
             try:
-                num = int(priority['priority_id'].split('-p')[-1])
+                num = int(existing_id.split('-p')[-1])
                 max_num = max(max_num, num)
             except (ValueError, IndexError):
                 continue
@@ -3646,6 +3648,46 @@ def _priority_id_week_key(priority_id: Optional[str]) -> Optional[tuple[int, int
     if not match:
         return None
     return int(match.group(1)), int(match.group(2))
+
+
+TOP3_MARKER = "## 🎯 Top 3 This Week"
+
+
+def _top3_section_span(content: str) -> Optional[tuple[int, int]]:
+    """Character span between the Top 3 heading and the next section, if any."""
+    marker_at = content.find(TOP3_MARKER)
+    if marker_at < 0:
+        return None
+    start = marker_at + len(TOP3_MARKER)
+    next_section = re.search(r'\n##\s', content[start:])
+    return start, start + next_section.start() if next_section else len(content)
+
+
+def _priorities_on_live_list(
+    priorities: List[Dict[str, Any]], content: str, week_date: date
+) -> List[Dict[str, Any]]:
+    """Priorities a new one is numbered after: this week's IDs, plus unmarked ones.
+
+    The parser reads any numbered line in the file as a priority, so an unmarked
+    one counts only inside Top 3. Otherwise a numbered list in Notes would push
+    the new priority's number up.
+    """
+    span = _top3_section_span(content)
+    first_line, last_line = (
+        (content.count('\n', 0, span[0]) + 1, content.count('\n', 0, span[1]) + 1)
+        if span
+        else (1, content.count('\n') + 1)
+    )
+    wanted = _iso_week_key(week_date)
+    return [
+        priority
+        for priority in priorities
+        if (
+            _priority_id_week_key(priority['priority_id']) == wanted
+            if priority['priority_id']
+            else first_line <= priority['line_number'] <= last_line
+        )
+    ]
 
 
 def _priorities_for_week(
@@ -3727,9 +3769,7 @@ def prepare_week_priorities_file_for_week(
         archive_week = _infer_week_date_from_priorities(other_weeks) or week_date
 
     if not stale:
-        return this_week if any(
-            _priority_id_week_key(p.get('priority_id')) for p in existing
-        ) else existing, None
+        return _priorities_on_live_list(existing, content, week_date), None
 
     dest = _week_priorities_archive_path(archive_week)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -4471,13 +4511,14 @@ def migrate_weekly_priorities() -> Dict[str, Any]:
     # Find priorities without IDs and add them
     for i, line in enumerate(lines):
         # Match priority lines without IDs (numbered 1-3)
-        priority_match = re.match(r'(\d+\.\s+.+?\s+—\s+\*\*.*?\*\*)(?!\s+\^)', line)
-        if priority_match:
+        priority_match = re.match(r'(\d+\.\s+.+?\s+—\s+\*\*.*?\*\*)', line)
+        if priority_match and not extract_priority_id(line):
             # This priority doesn't have an ID, add one
             priority_header = priority_match.group(1)
             
             priority_id = generate_priority_id(week_date, existing_priorities)
-            lines[i] = f"{priority_header} ^{priority_id}"
+            # A goal link or completion mark can follow the pillar on the same line.
+            lines[i] = f"{priority_header} ^{priority_id}{line[priority_match.end():]}"
             
             # Add to existing so next ID is incremented
             existing_priorities.append({'priority_id': priority_id})
@@ -8202,19 +8243,16 @@ async def _handle_call_tool_inner(
         content = read_vault_text(priorities_file)
         
         # Insert after "## 🎯 Top 3 This Week" section
-        top3_marker = "## 🎯 Top 3 This Week"
-        if top3_marker in content:
-            before_top3, after_top3 = content.split(top3_marker, 1)
-            next_section = re.search(r'\n##\s', after_top3)
-            section_end = next_section.start() if next_section else len(after_top3)
-            section_content = after_top3[:section_end]
-            section_tail = after_top3[section_end:]
+        top3_span = _top3_section_span(content)
+        if top3_span:
+            section_start, section_end = top3_span
+            section_content = content[section_start:section_end]
             if section_content.strip():
                 separator = '' if section_content.endswith('\n') else '\n'
                 section_content += separator + priority_entry + '\n'
             else:
                 section_content = '\n\n' + priority_entry + '\n\n'
-            new_content = before_top3 + top3_marker + section_content + section_tail
+            new_content = content[:section_start] + section_content + content[section_end:]
         else:
             content += "\n" + priority_entry + "\n"
             new_content = content
