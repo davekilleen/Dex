@@ -9,6 +9,30 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Ready-made tools you add show up and start
+
+When you asked Dex to add a ready-made tool with `/integrate-mcp`, its steps
+could finish without the tool ever appearing. Dex added the tool to a list it
+no longer reads, kept the tool's access key where the tool never looks, and
+installed some tools' add-ons where they could not be found again.
+
+**What this fixes for you:**
+
+* **The tool appears in your next session.** Dex now adds it to the one list
+  that Dex and Claude Code both read, then asks you to start a new session and
+  say yes when you are asked to allow the tool.
+* **The tool gets the access key you gave Dex.** The key now sits with the
+  tool's own settings, where the tool reads it, and Dex locks that file so
+  other people who use your computer cannot open it.
+* **Tools that bring their own add-ons start the first time.** Dex keeps each
+  such tool's add-ons in a space of its own, so the tool finds them when it
+  starts and cannot disturb Dex's own tools.
+* **Dex's health check no longer reports the new tool as broken.** The old
+  steps could leave a setting half filled in, and `/dex-doctor` flagged it.
+
+If you added a tool this way before and it never showed up, ask Dex to add it
+again with `/integrate-mcp`.
+
 ### A full disk no longer makes setup start over
 
 Dex keeps your setup answers as you go, so you can stop and pick up where you
