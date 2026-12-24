@@ -121,7 +121,7 @@ with a temporary vault and home directory. Its release journeys are:
 - `task_lifecycle` -> create and update a task, preserving `03-Tasks/Tasks.md`
 - `mcp_startup` -> handshake pristine Dex-owned local Python servers plus exact user-blessed
   custom local Python snapshots; validate all other entries structurally without executing
-  them
+  them, and name each of those as `SKIPPED`
 - `skills` -> validate shipped skill frontmatter, legacy `-custom` skills, and skills under `.claude/skills-custom/`
 - `hooks` -> check presence, executable bits, and syntax without running hooks
 
@@ -147,6 +147,21 @@ uses the release branch in its own `.git`. Either way, Dex's code runs only when
 matches that release. An installed copy with a missing or linked Dex file, or with files newer
 than its recorded release, keeps its other journeys and reports the task and server journeys
 as `UNKNOWN`.
+
+The servers Dex owns are the files matching `core/mcp/*_server.py`, plus
+`core/mcp/update_checker.py` and `core/integrations/pipedrive/pipedrive_server.py`. A server
+shipped under any other name has to be added to `OWNED_SERVER_RELATIVES` in
+`core/utils/smoke.py`, and a test holds every entry of `System/.mcp.json.example` to the set
+the journey starts.
+
+A `SKIPPED` entry is one the journey never starts by design: a remote server, another
+program such as an `npx` tool or `qmd`, including one started through Dex's session wrapper,
+or a `custom-*` server nobody has blessed. Its structure was checked, so it is named in the
+journey's detail and left out of the journey's result. A healthy copy can therefore read
+`OK` while it lists such tools. `UNKNOWN` is kept for an entry the journey should have been
+able to judge and could not: one with structural errors, a blessed custom server that fails
+its identity check, or an entry naming one of Dex's server files that does not match the
+release, which includes an entry left pointing at another or a moved Dex folder.
 
 Windows has no way to open a file without following links, so there the runner checks every
 folder and file on the path for symlinks and junctions, then confirms the opened file is the

@@ -9,6 +9,27 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### The deep health check can give you an all-clear
+
+The deep scan in `/dex-doctor` sums up its test of your tasks and connections in
+one line. That line always read "couldn't check", even when everything was fine.
+Two of Dex's own connections were never tried, and every tool you had added
+yourself counted against it.
+
+**What this fixes for you:**
+
+* **A healthy Dex now says so.** When your tasks and every connection Dex comes
+  with pass, the line reads as healthy.
+* **Pipedrive and the update checker get a real test.** The scan starts them in
+  the throwaway copy, like Dex's other connections, and names either one if it
+  will not start.
+* **Tools you added yourself are listed as skipped.** Dex does not start other
+  people's programs, so the scan names each one it left alone and says why. They
+  no longer turn the whole line into "couldn't check".
+* **"Couldn't check" now points at something.** You see it when Dex should have
+  been able to test one of its own connections and could not, for example when
+  its program files no longer match the version you installed.
+
 ### New Dex folders no longer list a broken Slack tool
 
 Every new Dex folder came with a Slack tool already on its list. It needed
@@ -40,9 +61,6 @@ fault there went unnoticed.
 * **Changed program files are still never run.** If Dex's own program files no
   longer match the version you installed, the scan says so and does not start
   them.
-* **A few connections are still not tried.** Pipedrive, the update checker and
-  most tools you add yourself read as "couldn't check", and so does the line that
-  sums up this part of the scan. That does not mean they are broken.
 
 ### Your connected tools close when Claude Code closes
 

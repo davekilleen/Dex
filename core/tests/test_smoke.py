@@ -346,6 +346,60 @@ def test_mcp_startup_reports_never_spawned_work_mcp_without_isolated_mcp_json(
     assert "calendar-mcp: OK" in result["detail"]
 
 
+def test_mcp_startup_reports_never_spawned_work_mcp_listed_after_a_skipped_entry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from core.utils import mcp_handshake, preflight
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / smoke.MCP_PLAN).write_text(
+        json.dumps(
+            {
+                "state": "OK",
+                "entries": [
+                    {"name": "qmd", "verdict": "SKIPPED", "detail": "not started"},
+                    {
+                        "name": "work-mcp",
+                        "verdict": "EXECUTE",
+                        "script": "core/mcp/work_server.py",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bootstrap = smoke._install_network_guard(tmp_path) / "server_bootstrap.py"
+    monkeypatch.setenv("DEX_SMOKE_SERVER_BOOTSTRAP", str(bootstrap))
+    monkeypatch.setattr(
+        mcp_handshake,
+        "mcp_stdio_handshake",
+        lambda *_args, **_kwargs: mcp_handshake.MCPHandshakeResult(
+            ok=True,
+            response={"jsonrpc": "2.0", "id": 1, "result": {}},
+            error=None,
+            stderr="",
+            returncode=0,
+        ),
+    )
+    monkeypatch.setattr(
+        preflight,
+        "apply_never_spawned_overlay",
+        lambda health, **_kwargs: {"servers": {"work-mcp": {"status": "error"}}},
+    )
+
+    result = smoke._journey_mcp_startup(vault, tmp_path / "release")
+
+    assert result == {
+        "verdict": "BROKEN",
+        "detail": (
+            "qmd: SKIPPED — not started; "
+            f"work-mcp: BROKEN — {preflight.NEVER_SPAWNED_HUMAN_ERROR}"
+        ),
+    }
+
+
 def test_mcp_timeout_budget_ordering_invariant() -> None:
     mcp_startup = next(journey for journey in smoke.JOURNEYS if journey.id == "mcp_startup")
 
@@ -1847,9 +1901,11 @@ def test_custom_mcp_command_is_structural_only_and_never_launched(tmp_path: Path
 
     result = run.report["journeys"][0]
     assert run.exit_code == 0
-    assert result["verdict"] == "UNKNOWN"
-    assert "custom-sentinel" in result["detail"]
-    assert "not executed for safety" in result["detail"]
+    assert result["verdict"] == "OK"
+    assert result["detail"] == (
+        "custom-sentinel: SKIPPED — your own server, not started until you ask "
+        "Dex to check it with /create-mcp"
+    )
     assert not sentinel.exists()
 
 
@@ -1909,8 +1965,8 @@ def test_mcp_credentials_are_absent_from_child_plan_environment_and_argv(
     )
 
     assert run.exit_code == 0
-    assert run.report["journeys"][0]["verdict"] == "UNKNOWN"
-    assert "not executed for safety" in run.report["journeys"][0]["detail"]
+    assert run.report["journeys"][0]["verdict"] == "OK"
+    assert run.report["journeys"][0]["detail"].startswith("custom-secret: SKIPPED — ")
 
 
 def test_symlinked_mcp_config_is_not_read_or_executed(tmp_path: Path) -> None:

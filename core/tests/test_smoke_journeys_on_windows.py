@@ -38,6 +38,27 @@ def _git(repo: Path, *arguments: str) -> str:
     ).stdout
 
 
+def _dex_server(root: Path, relative: str) -> dict[str, object]:
+    """The entry setup writes for one of Dex's servers."""
+    # The interpreter spelling setup writes: a full path, ending .exe on Windows.
+    python = "python.exe" if os.name == "nt" else "python"
+    return {
+        "type": "stdio",
+        "command": f"{root.as_posix()}/.venv/bin/{python}",
+        "args": [f"{root.as_posix()}/{relative}"],
+    }
+
+
+def _list_servers(root: Path, servers: dict[str, object]) -> None:
+    (root / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+
+
+def _server_line(result: doctor.ProbeResult) -> str:
+    return next(
+        part for part in result.detail.split(" | ") if part.startswith("mcp_startup ")
+    )
+
+
 def _finish_setup(root: Path) -> None:
     """Write Dex's own files and what setup leaves beside them, with no history."""
     for relative in _git(REPO_ROOT, "ls-files", "-z", "--", "core", CONTRACT).split("\0"):
@@ -56,22 +77,7 @@ def _finish_setup(root: Path) -> None:
     (root / "03-Tasks/Tasks.md").write_text(
         "# Tasks\n\n- [ ] Existing task ^task-20260711-001\n", encoding="utf-8"
     )
-    # The interpreter spelling setup writes: a full path, ending .exe on Windows.
-    python = "python.exe" if os.name == "nt" else "python"
-    (root / ".mcp.json").write_text(
-        json.dumps(
-            {
-                "mcpServers": {
-                    "work-mcp": {
-                        "type": "stdio",
-                        "command": f"{root.as_posix()}/.venv/bin/{python}",
-                        "args": [f"{root.as_posix()}/core/mcp/work_server.py"],
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
+    _list_servers(root, {"work-mcp": _dex_server(root, "core/mcp/work_server.py")})
     skill = root / ".claude/skills/daily-plan/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: daily-plan\ndescription: Plan the day.\n---\n", encoding="utf-8")
@@ -238,6 +244,101 @@ def test_a_broken_server_in_an_installed_release_is_found(installed_copy):
     assert "task_lifecycle [BROKEN]: " in result.detail
     assert "mcp_startup [BROKEN]: work-mcp: BROKEN" in result.detail
     assert marker.exists()
+
+
+def test_every_server_a_new_dex_folder_lists_is_started(installed_copy):
+    root = installed_copy.vault_root
+    starter = (REPO_ROOT / "System/.mcp.json.example").read_text(encoding="utf-8")
+    (root / ".mcp.json").write_text(
+        starter.replace("{{VAULT_PATH}}", root.as_posix()), encoding="utf-8"
+    )
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    started = "; ".join(f"{name}: OK" for name in json.loads(starter)["mcpServers"])
+    assert _server_line(result) == f"mcp_startup [OK]: {started}"
+    assert result.verdict == "OK"
+
+
+def test_a_broken_update_checker_or_pipedrive_server_is_found(installed_copy):
+    root = installed_copy.vault_root
+    servers = {
+        "work-mcp": "core/mcp/work_server.py",
+        "update-checker": "core/mcp/update_checker.py",
+        "pipedrive-mcp": "core/integrations/pipedrive/pipedrive_server.py",
+    }
+    for relative, first_import in (
+        (servers["update-checker"], b"import os\n"),
+        (servers["pipedrive-mcp"], b"import json\n"),
+    ):
+        working = (root / relative).read_bytes()
+        assert first_import in working
+        (root / relative).write_bytes(working.replace(first_import, b"raise RuntimeError\n", 1))
+    _record_installed_release(root, _commit_release(root))
+    _list_servers(root, {name: _dex_server(root, path) for name, path in servers.items()})
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    line = _server_line(result)
+    assert line.startswith("mcp_startup [BROKEN]: work-mcp: OK; update-checker: BROKEN \u2014 ")
+    assert "; pipedrive-mcp: BROKEN \u2014 " in line
+    assert result.verdict == "BROKEN"
+
+
+def test_tools_dex_never_starts_are_named_and_do_not_hide_the_all_clear(installed_copy):
+    root = installed_copy.vault_root
+    marker = root.parent / "someone-elses-program-ran"
+    leave_marker = f"open({str(marker)!r}, 'w').close()"
+    own_server = root / "my_server.py"
+    own_server.write_text(leave_marker + "\n", encoding="utf-8")
+    wrapped = _dex_server(root, "core/utils/mcp_session_lifecycle.py")
+    wrapped["args"] += ["serve", "--", "npx", "-y", "acme-mcp"]
+    _list_servers(
+        root,
+        {
+            "work-mcp": _dex_server(root, "core/mcp/work_server.py"),
+            "qmd": {"command": "qmd", "args": ["mcp"]},
+            "acme": wrapped,
+            "one-liner": {"command": sys.executable, "args": ["-c", leave_marker]},
+            "notes-app": {"type": "http", "url": "https://example.com/mcp"},
+            "custom-mine": {"command": sys.executable, "args": [str(own_server)]},
+        },
+    )
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    not_dex = "SKIPPED \u2014 not one of Dex's own servers, so it is not started"
+    assert _server_line(result).split("; ") == [
+        "mcp_startup [OK]: work-mcp: OK",
+        f"qmd: {not_dex}",
+        f"acme: {not_dex}",
+        f"one-liner: {not_dex}",
+        "notes-app: SKIPPED \u2014 a remote server, so it is not contacted",
+        "custom-mine: SKIPPED \u2014 your own server, not started until you ask Dex to "
+        "check it with /create-mcp",
+    ]
+    assert result.verdict == "OK"
+    assert not marker.exists()
+
+
+def test_a_dex_server_listed_from_another_folder_still_reads_unknown(installed_copy):
+    root = installed_copy.vault_root
+    marker = root.parent / "dex-code-ran"
+    former = root.parent / "Dex before the move"
+    (former / "core/mcp").mkdir(parents=True)
+    (former / "core/mcp/work_server.py").write_text(
+        f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8"
+    )
+    _list_servers(root, {"work-mcp": _dex_server(former, "core/mcp/work_server.py")})
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    assert _server_line(result) == (
+        "mcp_startup [UNKNOWN]: work-mcp: UNKNOWN \u2014 not executed for safety "
+        "(server target is not a file in this Dex folder)"
+    )
+    assert result.verdict == "UNKNOWN"
+    assert not marker.exists()
 
 
 def test_edited_dex_code_in_an_installed_copy_is_never_started(installed_copy):
