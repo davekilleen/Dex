@@ -223,6 +223,8 @@ called it broken.
 * **The connection starts.** Dex now fills in your folder's location, and uses
   the copy of Python it installed for itself instead of hoping your computer has
   one.
+* **It starts on Windows too.** On Windows, Dex could not find the program that
+  runs the connection, so it never started there. Now it does.
 * **Dex's health check accepts it.** `/dex-doctor` no longer reports a
   connection you have just set up as broken.
 * **You know when to expect it.** Dex tells you to open a new session once you

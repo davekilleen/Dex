@@ -98,6 +98,7 @@ jobs:
             core/tests/test_lifecycle_relocated_vault.py \
             core/tests/test_lifecycle_service_contract.py \
             core/tests/test_lifecycle_topology_migration.py \
+            core/tests/test_mcp_lifecycle_default_command.py \
             core/tests/test_windows_binary_credential_trust_writes.py \
             core/tests/test_qmd_timeout_cleanup.py \
             core/tests/test_doctor_git_on_windows.py \
