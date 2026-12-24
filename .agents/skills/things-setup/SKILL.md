@@ -123,12 +123,21 @@ It talks directly to Things 3 on your Mac.
 ```json
 {
   "things3-mcp": {
-    "command": "npx",
-    "args": ["-y", "things3-mcp"],
+    "command": "[full-path-to-dex]/.venv/bin/python",
+    "args": [
+      "[full-path-to-dex]/core/utils/mcp_session_lifecycle.py",
+      "serve",
+      "--",
+      "npx",
+      "-y",
+      "things3-mcp"
+    ],
     "env": {}
   }
 }
 ```
+
+`[full-path-to-dex]` is the Dex folder's full path. The command is Dex's own Python, which starts the connector through a session wrapper: the wrapper stops the connector when the session closes, and `npx` alone can leave it running.
 
 3. Tell the user the MCP server needs to restart for changes to take effect.
 

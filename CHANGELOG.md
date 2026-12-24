@@ -22,6 +22,24 @@ close to twice as long as it needed to.
   thousand files, getting ready to update takes about a third less time.
 * **What Dex protects has not changed.** It reads the same files and reaches
   the same answers as before.
+### Your connected tools close when Claude Code closes
+
+Tools you connect to Dex, such as Slack, Jira, Teams or Things, could keep
+running out of sight after you closed Claude Code. Every session could leave a
+few more behind, until your computer slowed down.
+
+**What this fixes for you:**
+
+* **Closing Claude Code closes the tools it started.** This works on Mac and
+  Linux whether you type `/exit`, close the window, or Claude Code is forced to
+  quit. It covers Slack as Dex sets it up, and tools you add from now on with
+  `/integrate-mcp`, `/dex-add-mcp` or the Jira, Teams and Things setups.
+* **Tools already in your Dex folder are cleaned up too.** Whatever they leave
+  behind is cleared the next time you open Claude Code there. Tools that another
+  open window is using keep running.
+* **Starting a new conversation leaves your tools alone.** Typing `/clear` could
+  stop your Google connection and start it again. Now it keeps running.
+
 ### Your access keys stay out of the conversation when you add a tool
 
 When you added a ready-made tool with `/integrate-mcp`, Dex asked you to paste

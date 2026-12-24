@@ -241,13 +241,22 @@ For an npm package:
 ```json
 {
   "type": "stdio",
-  "command": "npx",
-  "args": ["-y", "[package-name]"],
+  "command": "[full-path-to-dex]/.venv/bin/python",
+  "args": [
+    "[full-path-to-dex]/core/utils/mcp_session_lifecycle.py",
+    "serve",
+    "--",
+    "npx",
+    "-y",
+    "[package-name]"
+  ],
   "env": {
     "ENV_VAR_1": "<paste ENV_VAR_1 here>"
   }
 }
 ```
+
+`[full-path-to-dex]` is the Dex folder's full path. The command is Dex's own Python, which starts the package through a session wrapper: the wrapper stops the tool when the session closes, and `npx` alone can leave it running. On Windows the command is `[full-path-to-dex]/.venv/Scripts/python.exe`. When the README gives its own `npx` command, put that whole command after `"--"`, one word per entry.
 
 For a Python package:
 

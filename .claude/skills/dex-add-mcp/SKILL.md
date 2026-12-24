@@ -40,6 +40,14 @@ A tool already added with `--scope user` still works. Leave it where it is.
 claude mcp add --scope project gmail --transport stdio -- node .scripts/mcp/gmail-mcp.js
 ```
 
+### Add an MCP that starts with `npx`
+
+```
+claude mcp add --scope project acme -- "$PWD/.venv/bin/python" "$PWD/core/utils/mcp_session_lifecycle.py" serve -- npx -y acme-mcp
+```
+
+Put `"$PWD/.venv/bin/python" "$PWD/core/utils/mcp_session_lifecycle.py" serve --` in front of the `npx` command, for either scope. That is Dex's session wrapper: it stops the tool when the session closes, and `npx` alone can leave it running. Run the command from the Dex folder, so `$PWD` becomes its full path. On Windows, Dex's Python is `.venv/Scripts/python.exe`.
+
 ### Add a remote HTTP MCP
 
 ```
@@ -49,7 +57,7 @@ claude mcp add --scope project notion --transport http https://mcp.notion.com/mc
 ### Add an MCP that needs a key
 
 ```
-claude mcp add --scope project acme --env 'ACME_API_KEY=<paste ACME_API_KEY here>' -- npx -y acme-mcp
+claude mcp add --scope project acme --env 'ACME_API_KEY=<paste ACME_API_KEY here>' -- "$PWD/.venv/bin/python" "$PWD/core/utils/mcp_session_lifecycle.py" serve -- npx -y acme-mcp
 ```
 
 Run it exactly like that, with the placeholder and never the key. Then follow "Step 6: The User Puts In Each Key" in `.claude/skills/integrate-mcp/SKILL.md`: the user puts the key into the file themselves, and you check it without printing it. Before that, run `chmod 600 .mcp.json` (macOS and Linux) so other users of the computer cannot read it.

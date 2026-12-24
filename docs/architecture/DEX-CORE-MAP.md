@@ -172,8 +172,8 @@ therefore remains false.
 - PreToolUse/Read → `person-context-injector.cjs`, `company-context-injector.cjs`.
 - PreToolUse/Bash → `dex-safety-guard.sh`, `ensure-mcp-user-scope.cjs`.
 - PreToolUse/`mcp__.*` → `dex-safety-guard.sh`.
-- SessionEnd → `mcp_session_lifecycle.py` (reap google-workspace-mcp), `session-end.sh`, `vault-autocommit.cjs`.
-- SessionStart also sweeps leftover google-workspace-mcp pairs via `mcp_session_lifecycle.py --sweep`.
+- SessionEnd → `mcp_session_lifecycle.py` (stop the tools it wrapped for this session), `session-end.sh`, `vault-autocommit.cjs`.
+- SessionStart also sweeps tools earlier sessions left running, via `mcp_session_lifecycle.py --sweep`: wrapped ones, and the ones `.mcp.json` starts with `npx` directly. The wrapper itself is `mcp_session_lifecycle.py serve -- <command>`; the shipped Slack entry and the setup skills use it for every `npx` tool, and bare `serve` starts the Google connector.
 - Stop / Notification → a sound (`afplay`).
 
 **Dead weight / audit findings.**
