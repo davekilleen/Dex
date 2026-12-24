@@ -677,11 +677,15 @@ def _prepare_mcp_vault(
                         }
                     )
                     continue
+                configured_target = Path(entry["args"][0]).expanduser()
+                if not configured_target.is_absolute():
+                    configured_target = repo_root / configured_target
                 entries.append(
                     {
                         "name": name,
                         "verdict": "EXECUTE",
                         "script": script.relative_to(repo_root.resolve()).as_posix(),
+                        "live_script": os.path.abspath(configured_target),
                     }
                 )
             # The journey runs from a throwaway snapshot. This is where the chat
@@ -2648,6 +2652,53 @@ def _script_is_unmodified(
     return True, ""
 
 
+_LINK_INSIDE_DEX_FOLDER = "its path goes through a link inside the Dex folder"
+
+
+def _resolve_linked_dex_target(
+    target: Path,
+    repo_root: Path,
+) -> tuple[Path | None, str]:
+    """Map a server path that reaches this Dex folder through a link onto the real folder.
+
+    A link at or above the Dex folder leaves everything inside the folder real,
+    so only the folder's own part of the path is replaced. A link further in
+    could bring in a file from outside the folder and is refused.
+    """
+    repository = repo_root.resolve()
+    raw = target.expanduser()
+    if not raw.is_absolute():
+        raw = repo_root / raw
+    if Path(os.path.abspath(raw)).is_relative_to(repository):
+        return raw, ""
+
+    for ancestor in reversed(raw.parents):
+        try:
+            if ancestor.resolve(strict=True) != repository:
+                continue
+        except OSError:
+            continue
+        tail = raw.relative_to(ancestor)
+        if ".." in tail.parts:
+            break
+        current = repository
+        for part in tail.parts:
+            current /= part
+            try:
+                if _is_link(os.lstat(current)):
+                    return None, _LINK_INSIDE_DEX_FOLDER
+            except OSError:
+                # _script_is_unmodified names a missing or unreadable file.
+                break
+        return repository / tail, ""
+
+    try:
+        reaches_dex_folder = raw.resolve(strict=True).is_relative_to(repository)
+    except OSError:
+        reaches_dex_folder = False
+    return (None, _LINK_INSIDE_DEX_FOLDER) if reaches_dex_folder else (raw, "")
+
+
 def _safe_owned_server(
     entry: Mapping[str, object],
     repo_root: Path,
@@ -2660,9 +2711,9 @@ def _safe_owned_server(
         return None, "entry is not a Python stdio server"
     if not isinstance(args, list) or len(args) != 1 or not isinstance(args[0], str):
         return None, "entry is not a single-script Python stdio server"
-    target = Path(args[0]).expanduser()
-    if not target.is_absolute():
-        target = repo_root / target
+    target, link_reason = _resolve_linked_dex_target(Path(args[0]), repo_root)
+    if target is None:
+        return None, link_reason
     safe, reason = _script_is_unmodified(target, repo_root, release_root, reference)
     if not safe or release_root is None:
         return None, reason or "verified release snapshot is unavailable"
@@ -2871,7 +2922,13 @@ def _plan_entries_for_never_spawned(
         parts = Path(relative_script).parts
         if parts[:2] != ("core", "mcp") or len(parts) != 3:
             continue
-        overlay_entries[name] = {"args": [str(live_root / relative_script)]}
+        live_script = entry.get("live_script")
+        configured = (
+            live_script
+            if isinstance(live_script, str) and Path(live_script).is_absolute()
+            else str(live_root / relative_script)
+        )
+        overlay_entries[name] = {"args": [configured]}
     return overlay_entries
 
 
