@@ -18,9 +18,18 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+
+# The interpreter as a process table names it: python, python3.12, pythonw,
+# python3.13t, and macOS framework builds' capitalised Python.
+_PYTHON_NAME = re.compile(r"python(?:\d+(?:\.\d+)*)?[a-z]?(?:\.exe)?", re.IGNORECASE)
+# Interpreter options sitting between the interpreter and its script, such as
+# -u, -B, -X utf8 and -Wignore.
+_TRAILING_PYTHON_OPTIONS = re.compile(r"(?:\s+(?:-[XW]\s+\S+|-[XW]\S+|-[A-Za-z]+))*\s*$")
 
 
 def get_vault_path() -> str:
@@ -137,16 +146,20 @@ def script_path_for(server_name: str, entry: dict | None = None) -> Path | None:
     module_file = SERVER_MODULES.get(server_name)
     if not module_file:
         return None
+    listed = _listed_script(module_file, entry)
+    if listed is None:
+        return Path(get_vault_path()) / "core" / "mcp" / module_file
+    return listed if listed.is_absolute() else Path(get_vault_path()) / listed
+
+
+def _listed_script(module_file: str, entry: dict | None) -> Path | None:
+    """The script argument an entry names for ``module_file``, or None when it names none."""
     args = entry.get("args") if isinstance(entry, dict) else None
     if isinstance(args, list):
         for argument in args:
-            if not isinstance(argument, str) or Path(argument).name != module_file:
-                continue
-            path = Path(os.path.expanduser(os.path.expandvars(argument)))
-            if not path.is_absolute():
-                path = Path(get_vault_path()) / path
-            return path
-    return Path(get_vault_path()) / "core" / "mcp" / module_file
+            if isinstance(argument, str) and Path(argument).name == module_file:
+                return Path(os.path.expanduser(os.path.expandvars(argument)))
+    return None
 
 
 def list_process_cmdlines() -> list[str] | None:
@@ -191,21 +204,71 @@ def list_process_cmdlines() -> list[str] | None:
     return [line.strip() for line in stdout.splitlines() if line.strip()]
 
 
-def script_is_live(script_path: Path, cmdlines: list[str]) -> bool:
-    """Whether any process command line is running this vault's script."""
+def _script_mentions(script_path: Path, cmdlines: list[str]) -> Iterator[tuple[str, int, int]]:
+    """Each place a command line holds this copy's script path, as (text, start, end)."""
     candidates = {os.path.normpath(str(script_path))}
     try:
         candidates.add(os.path.normpath(str(script_path.resolve())))
     except OSError:
         pass
-    module = script_path.name
-    if module in SERVER_MODULES.values():
-        candidates.add(os.path.normpath(f"core/mcp/{module}"))
+    # A relative spelling would match the same text in any copy's command line.
+    candidates = {candidate for candidate in candidates if os.path.isabs(candidate)}
     for cmdline in cmdlines:
-        normalized = os.path.normpath(cmdline)
-        if any(candidate and candidate in normalized for candidate in candidates):
-            return True
-    return False
+        # Normalised too, so a launch written as /vault//core/mcp/x.py still matches.
+        for text in {cmdline, os.path.normpath(cmdline)}:
+            for candidate in candidates:
+                start = text.find(candidate)
+                while start != -1:
+                    yield text, start, start + len(candidate)
+                    start = text.find(candidate, start + 1)
+
+
+def _is_path_character(character: str) -> bool:
+    return character.isalnum() or character in "._-/~"
+
+
+def _is_python_invocation(prefix: str) -> bool:
+    """Whether the text before a script argument is a Python interpreter and its options."""
+    options = _TRAILING_PYTHON_OPTIONS.search(prefix)
+    interpreter = (prefix[: options.start()] if options else prefix).strip()
+    if not _PYTHON_NAME.fullmatch(interpreter.rsplit("/", 1)[-1]):
+        return False
+    if not any(character.isspace() for character in interpreter):
+        return True
+    # A flat command line cannot tell an interpreter path holding spaces from
+    # `/bin/sh -c /usr/bin/python`. Accept one absolute path with no option in it.
+    return interpreter.startswith("/") and not re.search(r"\s-", interpreter)
+
+
+def script_is_live(script_path: Path, cmdlines: list[str]) -> bool:
+    """Whether a Python process is running this copy's own script.
+
+    A command line counts only when it is an interpreter, then its options, then
+    this script by absolute path. An editor, a search or a shell that names the
+    file, and another Dex copy's server, are not this copy's server running. A
+    launch by relative path is not counted, because the command line does not
+    say which copy it belongs to.
+    """
+    return any(
+        start > 0
+        and text[start - 1].isspace()
+        and (end == len(text) or text[end].isspace())
+        and _is_python_invocation(text[:start])
+        for text, start, end in _script_mentions(script_path, cmdlines)
+    )
+
+
+def script_may_be_live(script_path: Path, cmdlines: list[str]) -> bool:
+    """Whether any program's command line names this copy's own script.
+
+    Wider than ``script_is_live``: the program need not be Python, which covers
+    a launcher wrapped around the script.
+    """
+    return any(
+        not (start > 0 and _is_path_character(text[start - 1]))
+        and not (end < len(text) and _is_path_character(text[end]))
+        for text, start, end in _script_mentions(script_path, cmdlines)
+    )
 
 
 def never_spawned_work_mcp_result(
@@ -220,9 +283,17 @@ def never_spawned_work_mcp_result(
     or a checkup with no session does not look like a Task Manager failure.
     Pass ``entries`` to use an already-read config (smoke's isolated plan);
     otherwise read ``.mcp.json``.
+
+    The two questions are asked with different strictness, both leaning quiet:
+    a sibling counts only when it is surely this copy's server running, and
+    Task Manager counts as running on any sign that it might be. A wrong notice
+    sends the person to restart their session for nothing.
     """
     configured = get_configured_server_entries() if entries is None else entries
     if not isinstance(configured, dict) or WORK_MCP_NAME not in configured:
+        return None
+    work_entry = configured[WORK_MCP_NAME]
+    if not isinstance(work_entry, dict):
         return None
     work = servers.get(WORK_MCP_NAME)
     if not isinstance(work, dict) or work.get("status") == "error":
@@ -245,11 +316,13 @@ def never_spawned_work_mcp_result(
     if not sibling_live:
         return None
 
-    work_path = script_path_for(
-        WORK_MCP_NAME,
-        configured[WORK_MCP_NAME] if isinstance(configured[WORK_MCP_NAME], dict) else None,
-    )
-    if work_path is None or script_is_live(work_path, observed):
+    # Task Manager started by relative path, or through a module or a wrapper
+    # that hides the script, shows no path that belongs to this copy alone, so
+    # its process could not be told from its absence.
+    work_path = _listed_script(SERVER_MODULES[WORK_MCP_NAME], work_entry)
+    if work_path is None or not work_path.is_absolute():
+        return None
+    if script_may_be_live(work_path, observed):
         return None
 
     return {

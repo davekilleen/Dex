@@ -139,6 +139,15 @@ content-addressed filename, and executed from the verified bytes. If any identit
 release verification fails, the affected journey is `UNKNOWN` instead of falling back to
 live code.
 
+After the handshakes, `mcp_startup` asks whether the checked copy's Task Manager is running,
+as session start and Doctor's `preflight.queue` do. It reports that the chat app never
+started Task Manager only when a Python process is running one of that copy's own core
+servers by its full path and no command line names that copy's `work_server.py`. A program
+that only names a server file, such as an editor or a search, does not count, and neither
+does another copy's server. The journey runs from its snapshot, so the preparation step
+records where the checked copy lives in the journey's plan. On Windows Dex reads no list of
+running programs, so the question is not asked there.
+
 Where the runner finds the installed release depends on the copy. A copy the installer made
 keeps Dex's releases in `.dex/brain.git`, and its own `.git` holds only the person's notes.
 There the release is `refs/dex/installed`, trusted only when `System/.dex/topology.json` and
