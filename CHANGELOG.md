@@ -25,6 +25,21 @@ opened nothing.
   page. Until then the page stays as it is.
 * **A line whose note has been moved or deleted is left alone.**
 
+### Redoing your setup no longer stops at the last step
+
+If you asked Dex to redo your setup, or told it you had changed jobs, it asked
+every question and then refused to save. It told you to confirm where Dex should
+work first, even though you had just done that. This happened in every folder
+that had already finished setup.
+
+**What this fixes for you:**
+
+* **A reset or a job change now finishes.** Dex remembers where you said it
+  should work and saves your new answers.
+* **Nothing was lost while it was stuck.** Dex changed none of your settings when
+  it refused, so you can simply run `/reset` or `/change-job` again. Settings you
+  do not answer again stay as they are.
+
 ### Tools you build keep their own list of add-ons
 
 Some tools you build with `/create-mcp` need extra add-ons to run. Dex wrote

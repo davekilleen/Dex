@@ -2121,8 +2121,9 @@ async def handle_list_tools() -> list[types.Tool]:
             name="save_harness_selection",
             description=(
                 "Save the user's confirmed one-or-more harness selection in the resumable "
-                "onboarding session, or write only the harness receipt for an already-onboarded "
-                "vault. The final receipt is written only by provisioning."
+                "onboarding session. In an already-onboarded vault it writes the harness "
+                "receipt at once and also confirms a reset session that is waiting on the "
+                "choice. The final receipt is written only by provisioning."
             ),
             inputSchema={
                 "type": "object",
@@ -2488,17 +2489,38 @@ async def handle_call_tool(name: str, arguments: dict | None) -> list[types.Text
                         except RuntimeError as error:
                             result = create_error_response(str(error))
                         else:
+                            harness_setup = {
+                                "detected": detected,
+                                "selected": inspected["selected"],
+                                "confirmed": True,
+                            }
+                            # A reset or job change in a completed vault holds a
+                            # session that finalize_onboarding refuses until this
+                            # choice is confirmed in it; the receipt alone never
+                            # clears that. A session without the field predates the
+                            # confirmation step and already finalizes, so it is
+                            # left byte-identical.
+                            session_awaits_choice = (
+                                isinstance(session, dict) and "harness_setup" in session
+                            )
+                            if session_awaits_choice:
+                                session["harness_setup"] = harness_setup
+                                session["harness_capabilities"] = inspected["profiles"]
+                                save_session(session)
                             result = create_success_response(
                                 {
-                                    "harness_setup": {
-                                        "detected": detected,
-                                        "selected": inspected["selected"],
-                                        "confirmed": True,
-                                    },
+                                    "harness_setup": harness_setup,
                                     "profiles": inspected["profiles"],
                                     "receipt": receipt,
                                 },
-                                "Harness selection recorded without changing the existing profile or onboarding state.",
+                                (
+                                    "Harness selection recorded and confirmed for the "
+                                    "onboarding session in progress. The existing profile "
+                                    "stays unchanged until finalize_onboarding."
+                                    if session_awaits_choice
+                                    else "Harness selection recorded without changing the "
+                                    "existing profile or onboarding state."
+                                ),
                             )
                     elif session:
                         previous = session.get("harness_setup", {})
