@@ -554,6 +554,62 @@ def test_migration_never_adds_a_second_id_to_a_heading(planning_vault):
     assert "orphan" in entry["reason"]
 
 
+# A status word a person typed between the pillar and the ID. Dex reads the
+# ID there, so every tool below must treat the goal as having it.
+STATUS_HEADING_ID = "Q3-2026-goal-2"
+STATUS_HEADING_GOALS = (
+    "# Quarter Goals\n\n"
+    f"### 1. Ship the launch — **Growth** ^{ANCHORED_ID}\n\n"
+    f"### 2. Hire a lead — **Growth** · Moving ^{STATUS_HEADING_ID}\n"
+)
+
+
+def test_migration_leaves_an_id_after_a_status_word_alone(planning_vault):
+    planning_vault["goals"].write_text(STATUS_HEADING_GOALS, encoding="utf-8")
+
+    result = _call_tool("migrate_quarterly_goals")
+
+    assert result["goals_updated"] == 0
+    assert "headings_needing_manual_fix" not in result
+    assert planning_vault["goals"].read_text(encoding="utf-8") == STATUS_HEADING_GOALS
+
+
+def test_a_new_goal_does_not_reuse_an_id_that_follows_a_status_word(planning_vault):
+    """Two goals sharing an ID would share every priority and task linked to it."""
+    planning_vault["goals"].write_text(STATUS_HEADING_GOALS, encoding="utf-8")
+
+    result = _call_tool(
+        "create_quarterly_goal",
+        {
+            "title": "Open the Lisbon office",
+            "pillar": "pillar_1",
+            "success_criteria": "Staff work from the new office.",
+            "quarter": "Q3 2026",
+        },
+    )
+
+    assert result["goal_id"] == "Q3-2026-goal-3"
+    assert planning_vault["goals"].read_text(encoding="utf-8").count(
+        f"^{STATUS_HEADING_ID}"
+    ) == 1
+
+
+def test_goal_status_finds_priorities_linked_to_an_id_after_a_status_word(planning_vault):
+    planning_vault["goals"].write_text(STATUS_HEADING_GOALS, encoding="utf-8")
+    planning_vault["priorities"].write_text(
+        "# Week Priorities\n\n"
+        f"1. **Interview the final two** — Growth (Goal: {STATUS_HEADING_ID}) ^week-2026-W37-p1\n",
+        encoding="utf-8",
+    )
+
+    status = _call_tool("get_goal_status", {"goal_id": STATUS_HEADING_ID})
+    planning = _call_tool("get_weekly_planning_context")
+
+    assert status["linked_priorities_count"] == 1
+    assert all(goal["activity_known"] for goal in planning["goal_health"])
+    assert not any("no ID" in advice for advice in planning["recommendations"])
+
+
 def test_migration_reports_a_foreign_anchor_anywhere_on_the_line(planning_vault):
     """The anchor need not be the last token to strand the heading."""
     planning_vault["goals"].write_text(

@@ -4384,18 +4384,20 @@ def migrate_quarterly_goals() -> Dict[str, Any]:
         goal_header, title, trailing = heading.group(1), heading.group(2).strip(), heading.group(3)
 
         if canonical_re.search(line):
-            # Already has a goal ID. If it is not straight after the pillar the
-            # parser cannot read it, so name it rather than adding a second.
-            if not re.match(r'\s+\^' + GOAL_ID_PATTERN, trailing):
+            # Already has a goal ID. If the parser cannot read it where it
+            # sits, name it rather than adding a second.
+            readable = HEADING_GOAL_RE.match(line)
+            if not (readable and readable.group(4)):
                 headings_needing_manual_fix.append({
                     'line_number': i + 1,
                     'title': title,
                     'existing_anchor': canonical_re.search(line).group(0),
                     'reason': (
                         'This heading has a goal ID, but not straight after the '
-                        'bolded pillar, which is the only place Dex reads it. '
-                        'Move it there. Dex will not add a second ID, because '
-                        'that would orphan everything already linked to this one.'
+                        'bolded pillar, where Dex reads it. Only a status word, '
+                        'such as "· Moving", may sit between them. Move it '
+                        'there. Dex will not add a second ID, because that '
+                        'would orphan everything already linked to this one.'
                     ),
                 })
             continue

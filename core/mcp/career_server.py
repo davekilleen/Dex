@@ -746,19 +746,14 @@ def _read_quarter_goals() -> list[dict]:
 
     lines = work_server.read_vault_text(quarter_goals_file).split('\n')
     statuses = [re.search(_INLINE_GOAL_STATUS, line, re.IGNORECASE) for line in lines]
-    # HEADING_GOAL_RE stops at a status word, which would hide the goal ID after it.
-    headings = [
-        line[:inline.start()] + line[inline.end():] if inline else line
-        for line, inline in zip(lines, statuses)
-    ]
-    match_bulleted_goal = bulleted_goal_matcher(headings)
+    match_bulleted_goal = bulleted_goal_matcher(lines)
 
     goals = []
     bodies: list[list[str]] = []
     current_goal = None
     bulleted = False
-    for line, inline, heading in zip(lines, statuses, headings):
-        heading_match = HEADING_GOAL_RE.match(heading)
+    for line, inline in zip(lines, statuses):
+        heading_match = HEADING_GOAL_RE.match(line)
         bullet_match = None if heading_match else match_bulleted_goal(line)
 
         if heading_match or bullet_match:
