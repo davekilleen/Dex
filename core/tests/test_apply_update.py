@@ -29,6 +29,7 @@ from core.tests.lifecycle_test_helpers import (
     lifecycle_catalog_document,
     write_bridge_release,
 )
+from core.transaction import engine as transaction_engine
 from core.transaction.engine import PlanRejected
 from core.update import apply_update
 from core.utils import update_verifier
@@ -1982,6 +1983,99 @@ def test_update_plan_keeps_retired_file_the_person_changed(
 
     assert "core/obsolete.py" in plan.kept
     assert "core/obsolete.py" not in {entry.relative for entry in plan.entries}
+
+
+def _without_posix_permission_bits(monkeypatch: pytest.MonkeyPatch) -> None:
+    for module in (apply_update, transaction_engine):
+        monkeypatch.setattr(module, "posix_permission_bits_apply", lambda: False)
+
+
+# Source: maintenance request, "an update on Windows removes shipped files Dex has
+# retired when their contents are unchanged, and still keeps any file the person
+# changed". A hosted Windows run reported 0666 for every installed file.
+@pytest.mark.parametrize(
+    ("content", "mode", "removed"),
+    [
+        pytest.param(b"OLD = True\n", 0o666, True, id="unchanged"),
+        pytest.param(b"OLD = True\r\n", 0o666, True, id="unchanged-crlf-checkout"),
+        pytest.param(b"OLD = True\r\nMINE = 1\r\n", 0o666, False, id="edited"),
+        pytest.param(b"OLD = True\n", 0o444, False, id="marked-read-only"),
+    ],
+)
+def test_update_on_windows_removes_only_unchanged_retired_files(
+    split_release_fixture: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    content: bytes,
+    mode: int,
+    removed: bool,
+) -> None:
+    vault = split_release_fixture["vault"]
+    _without_posix_permission_bits(monkeypatch)
+    _write(vault, "core/obsolete.py", content, mode)
+    release = _verified(split_release_fixture)
+
+    plan = apply_update.build_update_plan(vault, release)
+    apply_update.apply_verified_release(vault, release)
+
+    assert (vault / "core/obsolete.py").exists() is not removed
+    assert ("core/obsolete.py" in plan.kept) is not removed
+
+
+def test_update_on_windows_does_not_rewrite_files_that_are_already_current(
+    split_release_fixture: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault = split_release_fixture["vault"]
+    _without_posix_permission_bits(monkeypatch)
+    _write(vault, "README.md", b"new brain\n", 0o666)
+
+    plan = apply_update.build_update_plan(vault, _verified(split_release_fixture))
+
+    assert "README.md" in plan.untouched
+    assert "README.md" not in {entry.relative for entry in plan.entries}
+
+
+def test_update_treats_a_crlf_checkout_as_unchanged_and_undo_restores_it(
+    split_release_fixture: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    vault = split_release_fixture["vault"]
+    retired = vault / "core/obsolete.py"
+    _write(vault, "core/obsolete.py", b"OLD = True\r\n", 0o755)
+    _write(vault, "README.md", b"old brain\r\n")
+    _equip_with_lifecycle_state(vault, "1.63.0")
+    _delivered, previewed = _deliver_and_preview_equipped_release(
+        split_release_fixture, tmp_path
+    )
+
+    service.execute_approved_delivered_release(
+        vault, previewed["preview"], previewed["approval_token"]
+    )
+
+    assert not retired.exists()
+    assert (vault / "README.md").read_bytes() == b"new brain\n"
+
+    entry = service.read_lifecycle_state(vault)["ledger_state"]["adopted"][
+        DELIVERED_RELEASE_ITEM_ID
+    ]
+    receipt = load_adoption_receipt(vault, str(entry["tx_id"]))
+    service.rewind_adoption_by_receipt(
+        vault, receipt, rewind_acknowledgement_token(receipt)
+    )
+    assert retired.read_bytes() == b"OLD = True\r\n"
+    assert (vault / "README.md").read_bytes() == b"old brain\r\n"
+
+
+def test_update_plan_keeps_an_edited_file_from_a_crlf_checkout(
+    split_release_fixture: dict[str, object],
+) -> None:
+    vault = split_release_fixture["vault"]
+    _write(vault, "README.md", b"old brain\r\nmy own line\r\n")
+
+    plan = apply_update.build_update_plan(vault, _verified(split_release_fixture))
+
+    assert "README.md" in plan.kept
+    assert "README.md" not in {entry.relative for entry in plan.entries}
 
 
 def test_update_plan_keeps_customised_and_missing_brain_files(
