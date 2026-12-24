@@ -9,6 +9,20 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### News of a Dex update no longer arrives a day late
+
+Once a day, when you start a session, Dex looks for a newer version of itself.
+Now and then it gave up partway and said nothing, although nothing was wrong.
+Dex looks only once a day, so you heard about that version a day late.
+
+**What this fixes for you:**
+
+* **Dex no longer gives up for no reason.** It was mistaking a short-lived file,
+  made by the tool it downloads updates with, for something unsafe.
+* **When Dex really cannot tell, it can say why.** Ask it to check for updates
+  and the answer now names what went wrong. Before, dozens of different problems
+  all gave the same answer.
+
 ### Ending a session closes your Google connection cleanly
 
 Dex runs a small program in the background to connect to your Gmail, Calendar
@@ -294,19 +308,6 @@ made. Old files stayed behind after the first update.
 or other permissions you changed is still kept, and undoing the update brings
 the removed files back. Files an earlier update already left behind stay where
 they are.
-
-### The update check no longer misses a release for no reason
-
-Once a day, when you start a session, Dex looks for a newer release. Now and
-then that check stopped early and said nothing, although nothing was wrong:
-while setting up a fresh folder for the check, Git makes a short-lived file of
-its own, and Dex took it for something that should not be there. Dex checks
-once a day, so you heard about that release a day late.
-
-**What this fixes for you:** Dex no longer trips over Git's own setup. And
-when a check really cannot tell, its answer now says what went wrong, such as
-which Git step failed and Git's own error. Before, it gave one code that
-covered dozens of different problems.
 
 ### Saving a task no longer waits for a search that never helped
 
