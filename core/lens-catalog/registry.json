@@ -5560,8 +5560,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/google-workspace-setup/SKILL.md",
-        "sha256": "be12fa1254b9866f8ccc9c80411bd277d5ec9918e340c9cea6c30d768d7ac95c",
-        "byte_size": 18435
+        "sha256": "944e550d6f20cf1af5450a930400370758a75a2e02c5561630a7b1bced7460b1",
+        "byte_size": 19377
       },
       "value": "Connect Google Workspace (Gmail, Calendar, Docs) for email-aware planning and meeting prep.",
       "jobs_served": [
