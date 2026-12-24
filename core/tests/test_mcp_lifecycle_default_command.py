@@ -32,7 +32,6 @@ StartThroughNpx = Callable[[str], "subprocess.Popen[bytes]"]
 def _alive(pid: int) -> bool:
     if os.name == "posix":
         return lifecycle._pid_is_alive(pid)
-    # Signal 0 is Ctrl+C on Windows, so the wrapper's own check cannot be used there.
     listed = subprocess.run(
         ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
         capture_output=True,

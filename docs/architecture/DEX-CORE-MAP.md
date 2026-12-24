@@ -173,7 +173,7 @@ therefore remains false.
 - PreToolUse/Bash → `dex-safety-guard.sh`, `ensure-mcp-user-scope.cjs`.
 - PreToolUse/`mcp__.*` → `dex-safety-guard.sh`.
 - SessionEnd → `mcp_session_lifecycle.py` (stop the tools it wrapped for this session), `session-end.sh`, `vault-autocommit.cjs`.
-- SessionStart also sweeps tools earlier sessions left running, via `mcp_session_lifecycle.py --sweep`: wrapped ones, and the ones `.mcp.json` starts with `npx` directly. The wrapper itself is `mcp_session_lifecycle.py serve -- <command>`; the setup skills use it for every `npx` tool (a new folder's own list holds none), and bare `serve` starts the Google connector. On Windows the sweep and the SessionEnd stop do nothing; the wrapper instead starts its tool in a job object (`core/utils/windows_job.py`) that Windows ends when the wrapper ends.
+- SessionStart also sweeps tools earlier sessions left running, via `mcp_session_lifecycle.py --sweep`: wrapped ones, and the ones `.mcp.json` starts with `npx` directly. The wrapper itself is `mcp_session_lifecycle.py serve -- <command>`; the setup skills use it for every `npx` tool (a new folder's own list holds none), and bare `serve` starts the Google connector. On Windows neither hook signals processes — the wrapper starts its tool in a job object (`core/utils/windows_job.py`) that Windows ends when the wrapper ends, and later sessions only clear session records that killed wrappers left behind.
 - Stop / Notification → a sound (`afplay`).
 
 **Dead weight / audit findings.**
