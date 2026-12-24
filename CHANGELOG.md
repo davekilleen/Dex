@@ -9,6 +9,20 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Big vaults get ready to update faster again
+
+Before Dex updates itself, it reads through your vault to find what you have
+changed or added, so your own work is protected. Since version 1.97.7 that
+read-through did extra work on every file, and on a very large vault it took
+close to twice as long as it needed to.
+
+**What this fixes for you:**
+
+* **Less waiting before an update.** In our test on a vault of a hundred
+  thousand files, getting ready to update takes about a third less time.
+* **What Dex protects has not changed.** It reads the same files and reaches
+  the same answers as before.
+
 ### Dex tells you when a goal's ID is just in the wrong place
 
 When you asked Dex to add missing IDs to your quarter goals, it could say a

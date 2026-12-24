@@ -32,9 +32,10 @@ def main() -> int:
     child_pid = os.fork()
     if child_pid == 0:
         signal.signal(signal.SIGTERM, _ignore_stop)
-        marker.write_text(f"{os.getppid()} {os.getpid()}\n", encoding="utf-8")
         while True:
             time.sleep(0.1)
+    # Only the parent writes: a second write empties the file first, under a
+    # test that has already seen both pids and is about to read them.
     marker.write_text(f"{os.getpid()} {child_pid}\n", encoding="utf-8")
     while True:
         time.sleep(0.1)

@@ -44,6 +44,15 @@ Ordinary pull-request tests run with `-m "not fuzz"`. Fast property tests remain
 suite; deliberately slow or large cases use `@pytest.mark.fuzz` and run in
 `nightly-quality.yml`.
 
+The nightly run also runs the ordinary suite twice on Linux through
+`scripts/detect-flaky-tests.sh` and fails when the two passes fail different
+tests. A test that fails in both passes does not fail that step, so read the
+pass output in the `nightly-quality-artifacts` upload when the step is green
+but a failure is suspected. The job checks out the full history and tags,
+because the historic-release tests check out old releases by commit and tag.
+A test that commits in a repository it creates sets that repository's author:
+a Linux runner has no author for git to fall back on.
+
 Python tests run against one disposable vault. `core/tests/session_vault.py` copies the
 fixture vault into the system temp folder and points `VAULT_PATH` at the copy, and the
 `conftest.py` of both `core/tests` and `core/mcp/tests` loads it. Either folder, or one

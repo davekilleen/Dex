@@ -1353,7 +1353,14 @@ def _matches_dir_rule(candidate: str, rule_path: str) -> bool:
     Most rules are literal prefixes. A small number intentionally use a
     segment wildcard (currently ``*-custom``) to describe user namespaces;
     matching each segment independently keeps ``*`` from crossing a slash.
+
+    A literal rule takes the plain prefix test, which gives the same answer as
+    matching its segments one by one. Inventory resolves every file in a vault
+    against every rule, and segment matching for all of them made a 100,000-file
+    inventory take about 1.8 times as long.
     """
+    if "*" not in rule_path and "?" not in rule_path and "[" not in rule_path:
+        return candidate == rule_path or candidate.startswith(rule_path + "/")
     rule_segments = rule_path.split("/")
     candidate_segments = candidate.split("/")
     if len(candidate_segments) < len(rule_segments):
