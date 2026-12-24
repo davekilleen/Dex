@@ -554,6 +554,43 @@ def test_migration_never_adds_a_second_id_to_a_heading(planning_vault):
     assert "orphan" in entry["reason"]
 
 
+MISPLACED_ID_HEADING = "### 1. Hire a lead — **Growth** (stretch) ^Q3-2026-goal-5\n"
+FOREIGN_ANCHOR_HEADING = "### 2. Ship v2 — **Growth** ^a1b2c3\n"
+
+
+@pytest.mark.parametrize(
+    ("headings", "summary"),
+    [
+        (
+            MISPLACED_ID_HEADING,
+            "left 1 heading(s) untouched: 1 with a goal ID in the wrong place",
+        ),
+        (
+            FOREIGN_ANCHOR_HEADING,
+            "left 1 heading(s) untouched: 1 with an anchor that is not a goal ID",
+        ),
+        (
+            MISPLACED_ID_HEADING + "\n" + FOREIGN_ANCHOR_HEADING,
+            "left 2 heading(s) untouched: 1 with a goal ID in the wrong place, "
+            "1 with an anchor that is not a goal ID",
+        ),
+    ],
+    ids=["misplaced-id", "foreign-anchor", "both"],
+)
+def test_migration_summary_names_why_each_heading_was_left(
+    planning_vault, headings, summary
+):
+    """The summary once called a misplaced goal ID "not a goal ID", which
+    contradicted the detail entry beside it."""
+    planning_vault["goals"].write_text(
+        f"# Quarter Goals\n\n{headings}", encoding="utf-8"
+    )
+
+    result = _call_tool("migrate_quarterly_goals")
+
+    assert result["message"] == f"Added IDs to 0 quarterly goals; {summary}"
+
+
 # A status word a person typed between the pillar and the ID. Dex reads the
 # ID there, so every tool below must treat the goal as having it.
 STATUS_HEADING_ID = "Q3-2026-goal-2"

@@ -9,6 +9,18 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Dex tells you when a goal's ID is just in the wrong place
+
+When you asked Dex to add missing IDs to your quarter goals, it could say a
+goal's ID was "not a goal ID" when the ID was fine and only needed moving.
+
+**What this fixes for you:**
+
+* **The summary now gives the real reason.** Dex says how many headings have
+  their goal ID in the wrong place, and how many have a different kind of
+  marker that is not a goal ID. As before, it leaves those headings as you
+  wrote them.
+
 ### A goal keeps its links when its heading shows a status
 
 If you typed a status such as "· Moving" on a quarter goal's heading, in front
