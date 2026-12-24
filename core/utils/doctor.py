@@ -6547,13 +6547,35 @@ def _qmd_status(binary: str) -> tuple[bool, str]:
     return result.returncode == 0, detail
 
 
+def _qmd_missing_models() -> set[str] | None:
+    from core.utils.qmd_query import known_missing_qmd_models
+
+    return known_missing_qmd_models()
+
+
+def _qmd_setup_unfinished(missing: set[str]) -> str:
+    return (
+        "Semantic search isn't finished setting up: qmd is installed but these models "
+        f"are not downloaded: {', '.join(sorted(missing))}"
+    )
+
+
+def _qmd_not_registered(context: DoctorContext) -> ProbeResult:
+    # Setup registers qmd only after its models download, so a failed download
+    # leaves it installed and unregistered. That can also be a qmd the person
+    # uses for something else, so it stays OFF rather than a problem.
+    if _qmd_binary(context) is not None and (missing := _qmd_missing_models()):
+        return ProbeResult("OFF", f"{_qmd_setup_unfinished(missing)}. Run /enable-semantic-search to finish")
+    return ProbeResult("OFF", "qmd is not registered, so semantic search remains opt-in")
+
+
 def _probe_qmd_live(context: DoctorContext) -> ProbeResult:
     try:
         config = _load_mcp_config(context)
     except FileNotFoundError:
-        return ProbeResult("OFF", "qmd is not registered, so semantic search remains opt-in")
+        return _qmd_not_registered(context)
     if not _qmd_registered(config):
-        return ProbeResult("OFF", "qmd is not registered, so semantic search remains opt-in")
+        return _qmd_not_registered(context)
     binary = _qmd_binary(context)
     if not binary:
         return ProbeResult(
@@ -6576,6 +6598,18 @@ def _probe_qmd_live(context: DoctorContext) -> ProbeResult:
             "BROKEN",
             f"qmd status failed: {detail}",
             Heal(tier=3, action="Run /enable-semantic-search to repair qmd.", applied=False),
+        )
+    missing = _qmd_missing_models()
+    if missing is None:
+        return ProbeResult(
+            "UNKNOWN",
+            "qmd status completed, but Dex could not tell whether the models semantic search needs are downloaded",
+        )
+    if missing:
+        return ProbeResult(
+            "BROKEN",
+            _qmd_setup_unfinished(missing),
+            Heal(tier=3, action="Run /enable-semantic-search to finish setting up semantic search.", applied=False),
         )
     return ProbeResult("OK", f"qmd status completed successfully: {detail}")
 
