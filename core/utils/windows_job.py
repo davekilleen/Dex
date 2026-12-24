@@ -9,18 +9,26 @@ has already exited.
 import subprocess
 
 _CREATE_SUSPENDED = 0x00000004
+_EXTENDED_LIMIT_INFORMATION = 9
+_KILL_ON_JOB_CLOSE = 0x00002000
 
 
 class WindowsJob:
-    """One job object holding one command. Only usable on Windows."""
+    """One job object holding one command. Only usable on Windows.
 
-    def __init__(self) -> None:
+    With ``ends_with_owner`` Windows also ends everything in the job when the
+    process that made it ends, however that happens.
+    """
+
+    def __init__(self, *, ends_with_owner: bool = False) -> None:
         import ctypes
         from ctypes import wintypes
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
         kernel32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
         kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
         kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
         kernel32.TerminateJobObject.restype = wintypes.BOOL
@@ -37,11 +45,21 @@ class WindowsJob:
         self._handle = kernel32.CreateJobObjectW(None, None)
         if not self._handle:
             raise self._last_error()
+        if ends_with_owner:
+            try:
+                self._end_when_last_handle_closes()
+            except BaseException:
+                self.close()
+                raise
 
     def __enter__(self) -> "WindowsJob":
         return self
 
     def __exit__(self, *_exc_info) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Let go of the job; one made with ``ends_with_owner`` ends with this."""
         self._kernel32.CloseHandle(self._handle)
 
     def popen(self, command: list[str], **kwargs) -> subprocess.Popen:
@@ -66,6 +84,43 @@ class WindowsJob:
     def terminate(self) -> None:
         """End every process in the job."""
         if not self._kernel32.TerminateJobObject(self._handle, 1):
+            raise self._last_error()
+
+    def _end_when_last_handle_closes(self) -> None:
+        # The only handle is this process's, and Windows closes it when the
+        # process ends, a kill included. The handle is not inheritable: a child
+        # holding one would keep the job, and so itself, alive.
+        ctypes = self._ctypes
+        from ctypes import wintypes
+
+        class BasicLimits(ctypes.Structure):
+            _fields_ = (
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            )
+
+        class ExtendedLimits(ctypes.Structure):
+            _fields_ = (
+                ("BasicLimitInformation", BasicLimits),
+                ("IoInfo", ctypes.c_ulonglong * 6),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            )
+
+        limits = ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE
+        if not self._kernel32.SetInformationJobObject(
+            self._handle, _EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)
+        ):
             raise self._last_error()
 
     def _last_error(self) -> OSError:
