@@ -124,8 +124,16 @@
       }
     },
     "slack-mcp": {
-      "command": "npx",
-      "args": ["-y", "slack-mcp"],
+      "type": "stdio",
+      "command": "{{VAULT_PATH}}/.venv/bin/python",
+      "args": [
+        "{{VAULT_PATH}}/core/utils/mcp_session_lifecycle.py",
+        "serve",
+        "--",
+        "npx",
+        "-y",
+        "slack-mcp"
+      ],
       "env": {}
     }
   }

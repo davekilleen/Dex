@@ -45,6 +45,7 @@ from core.utils import (
     automation_ownership,
     dex_logger,
     launch_agents,
+    mcp_session_lifecycle,
     platform_support,
     preflight,
     release_channel,
@@ -2789,6 +2790,9 @@ def _probe_mcp_registered(context: DoctorContext) -> ProbeResult:
                 missing.append(f"{name} -> command {command_target} is not executable")
             elif command_target is None and not shutil.which(expanded_command):
                 missing.append(f"{name} -> command {expanded_command}")
+            wrapped = mcp_session_lifecycle.wrapped_program(entry.get("args"))
+            if wrapped and not shutil.which(_expand_path_token(wrapped, context)):
+                missing.append(f"{name} -> command {wrapped}")
             for target in _entry_targets(entry, context):
                 if not target.is_file():
                     missing.append(f"{name} -> {target}")

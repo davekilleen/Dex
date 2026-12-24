@@ -95,8 +95,15 @@ through the Microsoft Graph API using OAuth 2.0.
 ```json
 {
   "teams-mcp": {
-    "command": "npx",
-    "args": ["-y", "teams-mcp"],
+    "command": "[full-path-to-dex]/.venv/bin/python",
+    "args": [
+      "[full-path-to-dex]/core/utils/mcp_session_lifecycle.py",
+      "serve",
+      "--",
+      "npx",
+      "-y",
+      "teams-mcp"
+    ],
     "env": {
       "TEAMS_TENANT_ID": "<tenant-id>",
       "TEAMS_CLIENT_ID": "<client-id>"
@@ -104,6 +111,8 @@ through the Microsoft Graph API using OAuth 2.0.
   }
 }
 ```
+
+`[full-path-to-dex]` is the Dex folder's full path. The command is Dex's own Python, which starts the connector through a session wrapper: the wrapper stops the connector when the session closes, and `npx` alone can leave it running. On Windows the command is `[full-path-to-dex]/.venv/Scripts/python.exe`.
 
 3. Tell the user the MCP server needs to restart for changes to take effect.
 

@@ -85,7 +85,7 @@ Session-end writers are neither inject nor gates nor scheduled work:
 | --- | --- | --- |
 | `correction-capture.sh` | `UserPromptSubmit` | Writes a user correction into today's session-learnings file |
 | `session-end.sh` | `SessionEnd` | Session marker, transcript reference, and candidate lesson extract |
-| `mcp_session_lifecycle.py` | `SessionEnd` / `SessionStart` | Reap this session's `google-workspace-mcp` process pair; sweep orphans (`core/utils/`) |
+| `mcp_session_lifecycle.py` | `SessionEnd` / `SessionStart` | Stop the tools its wrapper started for this session; sweep orphaned `npx` tools (`core/utils/`) |
 | `vault-autocommit.cjs` | `SessionEnd` | Optional local Git checkpoint |
 | `memory_mirror.py` | `SessionEnd` | Copy Claude Code project notes into the vault (`core/utils/`) |
 | `post-meeting-person-update.cjs` | skill-scoped `PostToolUse` | Updates person pages after a meeting note write |

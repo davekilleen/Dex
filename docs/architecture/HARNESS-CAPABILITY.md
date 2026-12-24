@@ -121,7 +121,7 @@ timer, but the notice still has to land in a turn.
 | `feedback_sweep.py` | `SessionStart` | Once-daily feedback inbox |
 | `release_notes_sweep.py` | `SessionStart` | Once-daily what’s-new notice |
 | `session-end.sh` | `SessionEnd` | Session marker, transcript reference, and candidate lesson extract |
-| `mcp_session_lifecycle.py` | `SessionEnd` / `SessionStart` | Reap this session's Google Workspace connector pair; sweep leftovers |
+| `mcp_session_lifecycle.py` | `SessionEnd` / `SessionStart` | Stop the tools its wrapper started for this session; sweep orphaned `npx` tools |
 | `vault-autocommit.cjs` | `SessionEnd` | Optional local Git checkpoint of vault edits |
 
 `feedback_sweep`, `release_notes_sweep`, and `update_verifier` are already
