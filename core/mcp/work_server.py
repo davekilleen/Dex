@@ -3714,6 +3714,36 @@ def _first_blank_top3_line(
     return None
 
 
+# A Markdown divider line, together with the blank lines above it.
+_DIVIDER_RE = re.compile(
+    r'(?:^[ \t]*\n)*^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$',
+    re.MULTILINE,
+)
+_NUMBERED_LINE_RE = re.compile(r'^\d+\.', re.MULTILINE)
+
+
+def _insert_above_top3_divider(content: str, priority_entry: str) -> Optional[str]:
+    """Content with the entry between the Top 3 list and the divider under it.
+
+    None when Top 3 has no numbered list with a divider after it.
+    """
+    span = _top3_section_span(content)
+    if not span:
+        return None
+    first_item = _NUMBERED_LINE_RE.search(content, *span)
+    if not first_item:
+        return None
+    divider = _DIVIDER_RE.search(content, first_item.end(), span[1])
+    if not divider:
+        return None
+    above, below = content[:divider.start()], content[divider.start():]
+    # Markdown folds a numbered line into a plain paragraph right above it,
+    # unless a blank line separates the two.
+    last_block = re.split(r'\n[ \t]*\n', above)[-1]
+    gap = '' if _NUMBERED_LINE_RE.search(last_block) else '\n'
+    return f"{above}{gap}{priority_entry}\n{below}"
+
+
 def _priorities_on_live_list(
     priorities: List[Dict[str, Any]], content: str, week_date: date
 ) -> List[Dict[str, Any]]:
@@ -8308,11 +8338,15 @@ async def _handle_call_tool_inner(
         if quarterly_goal_id and quarterly_goal_id != 'operational':
             priority_entry += f"\n   - Quarterly goal: [{quarterly_goal_id}]"
         
-        # Fill a blank numbered line, else add to the end of the Top 3 section
+        # Fill a blank numbered line, else add under the list and above its
+        # divider, else add to the end of the Top 3 section
         top3_span = _top3_section_span(content)
+        above_divider = _insert_above_top3_divider(content, priority_entry)
         if blank_line:
             _, blank_start, blank_end = blank_line
             new_content = content[:blank_start] + priority_entry + content[blank_end:]
+        elif above_divider is not None:
+            new_content = above_divider
         elif top3_span:
             section_start, section_end = top3_span
             section_content = content[section_start:section_end]
