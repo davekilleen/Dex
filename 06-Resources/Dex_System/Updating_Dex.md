@@ -139,6 +139,12 @@ you" next time, without nagging.
 breaking. Dex explains the refusal in plain language and leaves everything untouched.
 Run `/dex-doctor` for a full health check.
 
+**On Windows, Dex can't check for updates, or setup never finishes?** Git for
+Windows may have changed Dex's files while downloading them. An update cannot put
+that right. Install a fresh copy and bring your notes with you: the steps are in
+`docs/windows-fresh-install.md` in your Dex folder, and at
+https://github.com/davekilleen/dex/blob/main/docs/windows-fresh-install.md
+
 **Windows said the update engine doesn't match, or undo is refused?** Dex's own
 bookkeeping files were sometimes saved with Windows line endings, which made the
 next update and every undo fail. Dex now repairs those files once, keeps a copy
