@@ -208,8 +208,16 @@ def setup(tmp_path: Path) -> Setup:
     )
 
 
-@pytest.mark.skipif(shutil.which("npx") is None, reason="Dex's own Slack entry needs Node.js")
-@pytest.mark.parametrize("method", ["npm package", "Python package"])
+@pytest.mark.parametrize(
+    "method",
+    [
+        pytest.param(
+            "npm package",
+            marks=pytest.mark.skipif(shutil.which("npx") is None, reason="an npm package starts with npx"),
+        ),
+        "Python package",
+    ],
+)
 def test_dex_loads_the_registered_server_and_its_health_check_accepts_it(
     setup: Setup, tmp_path: Path, method: str
 ) -> None:

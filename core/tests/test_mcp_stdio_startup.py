@@ -139,6 +139,19 @@ def test_dex_owned_server_completes_stdio_initialize(
     assert isinstance(result.response["result"]["serverInfo"], dict)
 
 
+def test_a_new_dex_folder_lists_only_servers_that_start_without_setup() -> None:
+    """Reported: every new Dex folder listed a Slack tool that stopped at once.
+
+    It needed two settings Dex never mentioned, so Claude Code showed it as
+    failed in every session. The test above starts each server Dex owns, so a
+    listed server it does not cover is one nobody has seen start.
+    """
+
+    listed = json.loads(MCP_TEMPLATE.read_text(encoding="utf-8"))["mcpServers"]
+
+    assert set(listed) - {name for name, *_rest in DEX_OWNED_SERVERS} == set()
+
+
 def test_handshake_cleanup_survives_killpg_permission_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

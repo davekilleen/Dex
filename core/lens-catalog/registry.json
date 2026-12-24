@@ -5498,8 +5498,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/getting-started/SKILL.md",
-        "sha256": "8365bf2eccc891849e34d2370d13db15529a4ed6a7dc7e60432b3ab650a0945a",
-        "byte_size": 28836
+        "sha256": "1c9c7e4a2920b3a25912a8a847499332dd9a30d37c69e4f4a808e240804e88b5",
+        "byte_size": 28797
       },
       "value": "Interactive post-onboarding tour that adapts to whatever data exists (calendar, Granola, or none). Use right after onboarding, or when the user says 'show me around', 'how do I start'. Also use proactively when the vault is < 7 days old. Not for the initial setup itself; use `setup`.",
       "jobs_served": [
