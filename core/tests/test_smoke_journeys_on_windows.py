@@ -1,8 +1,10 @@
 """The deep checkup's smoke program, started for real by Doctor.
 
 Intent: a deep checkup of a healthy copy runs its smoke checks and reports what
-they found, on Windows as on a Mac or Linux. The Windows install workflow runs
-this file on a hosted Windows machine, where nothing here is simulated.
+they found, on Windows as on a Mac or Linux, in a development checkout and in
+the copy the installer leaves. Dex's own task and server code runs only when it
+matches the release the copy records. The Windows install workflow runs this
+file on a hosted Windows machine, where nothing here is simulated.
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ from core.utils import doctor, smoke
 pytestmark = pytest.mark.windows_supported
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+CONTRACT = "packages/dex-contracts/dist/portable-vault.contract.json"
+BRAIN = ".dex/brain.git"
 
 
 def _git(repo: Path, *arguments: str) -> str:
@@ -34,12 +38,9 @@ def _git(repo: Path, *arguments: str) -> str:
     ).stdout
 
 
-@pytest.fixture
-def copy(tmp_path: Path) -> doctor.DoctorContext:
-    """A copy of Dex that finished setup and matches its release."""
-    root = tmp_path / "Dex copy"
-    contract = "packages/dex-contracts/dist/portable-vault.contract.json"
-    for relative in _git(REPO_ROOT, "ls-files", "-z", "--", "core", contract).split("\0"):
+def _finish_setup(root: Path) -> None:
+    """Write Dex's own files and what setup leaves beside them, with no history."""
+    for relative in _git(REPO_ROOT, "ls-files", "-z", "--", "core", CONTRACT).split("\0"):
         if relative and (REPO_ROOT / relative).is_file():
             (root / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO_ROOT / relative, root / relative)
@@ -97,18 +98,103 @@ def copy(tmp_path: Path) -> doctor.DoctorContext:
         encoding="utf-8",
     )
 
-    _git(root, "init", "--quiet")
-    _git(root, "config", "user.name", "Smoke Test")
-    _git(root, "config", "user.email", "smoke@example.com")
-    _git(root, "add", "--", "core")
-    _git(root, "commit", "--quiet", "-m", "release")
-    _git(root, "update-ref", "refs/remotes/origin/release", "HEAD")
+
+def _context(root: Path) -> doctor.DoctorContext:
     return doctor.DoctorContext(
         vault_root=root,
         repo_root=root,
-        home=tmp_path,
+        home=root.parent,
         now=datetime(2026, 12, 24, tzinfo=timezone.utc),
     )
+
+
+def _brain_git(root: Path, *arguments: str) -> str:
+    return _git(
+        root,
+        f"--git-dir={root / BRAIN}",
+        f"--work-tree={root}",
+        "-c",
+        "user.name=Smoke Test",
+        "-c",
+        "user.email=smoke@example.com",
+        *arguments,
+    )
+
+
+def _commit_release(root: Path) -> str:
+    """Commit the copy's Dex files to its release history and name the commit."""
+    _brain_git(root, "add", "--all", "--", "core", CONTRACT)
+    _brain_git(root, "commit", "--quiet", "-m", "release")
+    return _brain_git(root, "rev-parse", "HEAD").strip()
+
+
+def _record_installed_release(root: Path, release: str) -> None:
+    """Record a release in the three places the updater writes it."""
+    _brain_git(root, "update-ref", "refs/dex/installed", release)
+    (root / BRAIN / "dex-brain-v2").write_text(
+        json.dumps({"schemaVersion": 1, "role": "brain", "installed": release}),
+        encoding="utf-8",
+    )
+    (root / "System/.dex").mkdir(exist_ok=True)
+    (root / "System/.dex/topology.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "topology": "brain-vault-split",
+                "vaultGitDir": ".git",
+                "brainGitDir": BRAIN,
+                "installedRelease": release,
+                "environment": {"DEX_VAULT": str(root)},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _run_marker(root: Path) -> Path:
+    """Make the copy's work server leave a file behind if its code is ever started."""
+    marker = root.parent / "dex-code-ran"
+    server = root / "core/mcp/work_server.py"
+    server.write_bytes(
+        f"open({str(marker)!r}, 'w').close()\n".encode() + server.read_bytes()
+    )
+    return marker
+
+
+@pytest.fixture
+def copy(tmp_path: Path) -> doctor.DoctorContext:
+    """A development checkout of Dex that finished setup and matches its release."""
+    root = tmp_path / "Dex copy"
+    _finish_setup(root)
+    _git(root, "init", "--quiet")
+    _git(root, "config", "user.name", "Smoke Test")
+    _git(root, "config", "user.email", "smoke@example.com")
+    _git(root, "add", "--", "core", CONTRACT)
+    _git(root, "commit", "--quiet", "-m", "release")
+    _git(root, "update-ref", "refs/remotes/origin/release", "HEAD")
+    return _context(root)
+
+
+@pytest.fixture
+def installed_copy(tmp_path: Path) -> doctor.DoctorContext:
+    """A copy as the installer leaves it after setup.
+
+    Dex's releases sit in ``.dex/brain.git`` and the copy's own ``.git`` holds
+    only the person's notes, so it names no release.
+    """
+    root = tmp_path / "Dex copy"
+    _finish_setup(root)
+    _git(root, "init", "--quiet", "--bare", str(root / BRAIN))
+    _record_installed_release(root, _commit_release(root))
+    _git(root, "init", "--quiet")
+    _git(root, "config", "user.name", "Smoke Test")
+    _git(root, "config", "user.email", "smoke@example.com")
+    _git(root, "add", "--", "03-Tasks")
+    _git(root, "commit", "--quiet", "-m", "notes")
+    (root / ".git/dex-vault-v2").write_text(
+        json.dumps({"schemaVersion": 1, "role": "vault"}), encoding="utf-8"
+    )
+    return _context(root)
 
 
 def test_a_healthy_copy_passes_every_smoke_check(copy):
@@ -123,6 +209,81 @@ def test_a_healthy_copy_passes_every_smoke_check(copy):
         "hooks [OK]: structurally validated 2 hook commands",
     ]
     assert result.verdict == "OK"
+
+
+def test_an_installed_copy_has_its_task_and_server_checks_run(installed_copy):
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    assert result.detail.split(" | ") == [
+        "topology [OK]: split topology markers and vault environment wiring agree",
+        "configs [OK]: parsed and validated 2 configuration files",
+        "task_lifecycle [OK]: create_task and update_task_status preserved Tasks.md integrity",
+        "mcp_startup [OK]: work-mcp: OK",
+        "skills [OK]: validated 1 skills (0 user, 1 shipped)",
+        "hooks [OK]: structurally validated 2 hook commands",
+    ]
+    assert result.verdict == "OK"
+
+
+def test_a_broken_server_in_an_installed_release_is_found(installed_copy):
+    root = installed_copy.vault_root
+    marker = _run_marker(root)
+    server = root / "core/mcp/work_server.py"
+    server.write_bytes(server.read_bytes().replace(b"import json\n", b"raise RuntimeError\n", 1))
+    _record_installed_release(root, _commit_release(root))
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    assert result.verdict == "BROKEN"
+    assert "task_lifecycle [BROKEN]: " in result.detail
+    assert "mcp_startup [BROKEN]: work-mcp: BROKEN" in result.detail
+    assert marker.exists()
+
+
+def test_edited_dex_code_in_an_installed_copy_is_never_started(installed_copy):
+    root = installed_copy.vault_root
+    release = _brain_git(root, "rev-parse", "refs/dex/installed").strip()
+    marker = _run_marker(root)
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    refusal = f"not executed for safety (Dex-owned core differs from {release})"
+    assert f"task_lifecycle [UNKNOWN]: task lifecycle {refusal}" in result.detail
+    assert f"mcp_startup [UNKNOWN]: work-mcp: UNKNOWN \u2014 {refusal}" in result.detail
+    assert not marker.exists()
+
+
+def test_a_release_the_updater_did_not_record_is_never_started(installed_copy):
+    root = installed_copy.vault_root
+    marker = _run_marker(root)
+    _brain_git(root, "update-ref", "refs/dex/installed", _commit_release(root))
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    reason = "the installed Dex release could not be confirmed from .dex/brain.git"
+    assert f"task_lifecycle [UNKNOWN]: task lifecycle not executed for safety ({reason})" in (
+        result.detail
+    )
+    assert "mcp_startup [UNKNOWN]: work-mcp: UNKNOWN" in result.detail
+    assert not marker.exists()
+
+
+def test_an_installed_copy_missing_a_dex_file_still_reports_its_other_checks(installed_copy):
+    root = installed_copy.vault_root
+    release = _brain_git(root, "rev-parse", "refs/dex/installed").strip()
+    (root / "core/mcp/career_server.py").unlink()
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    refusal = f"not executed for safety (Dex-owned core differs from {release})"
+    assert result.detail.split(" | ") == [
+        "topology [OK]: split topology markers and vault environment wiring agree",
+        "configs [OK]: parsed and validated 2 configuration files",
+        f"task_lifecycle [UNKNOWN]: task lifecycle {refusal}",
+        f"mcp_startup [UNKNOWN]: work-mcp: UNKNOWN \u2014 {refusal}",
+        "skills [OK]: validated 1 skills (0 user, 1 shipped)",
+        "hooks [OK]: structurally validated 2 hook commands",
+    ]
 
 
 def test_a_broken_hook_and_a_broken_setting_are_named(copy):
