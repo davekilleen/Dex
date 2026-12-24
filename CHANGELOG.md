@@ -24,6 +24,7 @@ and setup began again from the first question.
 * **Setup carries on from the same question.** Once there is room on the disk
   again, give that answer once more and Dex continues from there.
 * **This covers first-time setup, `/reset` and `/change-job`.**
+
 ### Career tools read a ladder saved as a simple list
 
 If you gave career setup your next level's expectations as a plain list, it
