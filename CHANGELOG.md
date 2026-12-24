@@ -52,6 +52,7 @@ called it broken.
 
 If you set up Google Workspace before and it never worked, run
 `/google-workspace-setup` again. Dex replaces the broken entry.
+
 ### Planning and reviews no longer start a hidden download
 
 If local search was installed without all its AI models, planning your day,
