@@ -11,18 +11,18 @@ old folder stays whole as a backup. Nothing on this page deletes anything.
 
 ## Check that this is your problem
 
+These commands assume your folder is called `Dex` and sits in your home folder,
+which is where Git Bash opens. If yours is somewhere else, change `~/Dex` and
+`~/Dex-old` in every command on this page.
+
 Open **Git Bash** and paste this:
 
 ```bash
-if grep -q $'\r' ~/Dex/core/paths.py; then echo "Follow this page."; else echo "This page will not help."; fi
+if [ "$(tr -dc '\r' < ~/Dex/core/paths.py | wc -c)" -gt 0 ]; then echo "Follow this page."; else echo "This page will not help."; fi
 ```
 
 If it says **"This page will not help."**, your copy was downloaded correctly and
 something else is wrong. Use [Dex's help page](https://heydex.ai/help/) instead.
-
-These commands assume your folder is called `Dex` and sits in your home folder,
-which is where Git Bash opens. If yours is somewhere else, change `~/Dex` and
-`~/Dex-old` in every command on this page.
 
 ## Steps
 
@@ -112,8 +112,9 @@ Open the new `Dex` folder in Claude Code or Cursor, then:
   switches your optional features back on to match your saved settings.
 - **If setup never finished,** type `/setup`.
 
-On Windows, `/dex-doctor` also reports that Dex's history cannot be opened or
-needs repair. That is a known fault in the checkup, not in your new copy.
+On Windows, `/dex-doctor` also says that Dex's history cannot be opened or needs
+repair, and that it did not check file permissions. Those are known gaps in the
+checkup, not faults in your new copy.
 
 ### 5. Check your notes, and keep the backup for a while
 
