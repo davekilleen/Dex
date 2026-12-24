@@ -149,9 +149,8 @@ def test_bare_serve_starts_the_connector_through_npx_and_carries_its_messages(
 def test_the_connector_npx_started_leaves_with_its_session(
     tmp_path: Path, start_through_npx: StartThroughNpx, host: str
 ) -> None:
-    # Like the real connector, this one leaves once its input closes. Windows
-    # has no process group to stop it by, so its input has to close through
-    # npx.cmd for it to leave at all.
+    # Like the real connector, this one leaves once its input closes. A tool that
+    # does not is in test_mcp_lifecycle_stubborn_tool.py.
     wrapper = start_through_npx("echo")
     tool = _tool_pid(tmp_path)
     assert wrapper.stdin is not None
