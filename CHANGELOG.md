@@ -9,6 +9,23 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Ending a session closes your Google connection cleanly
+
+Dex runs a small program in the background to connect to your Gmail, Calendar
+and Docs, and stops it when your session ends. That program often crashed as it
+stopped, and a Mac saved a crash report each time. In rare cases it did not
+stop at all.
+
+**What this fixes for you:**
+
+* **No more crash reports from ending a session.** The program now stops
+  normally.
+* **It no longer gets stuck.** If your AI app or the Google connection had
+  stopped responding, the program could stay open in the background and use
+  memory. Now it closes, and closes the Google connection with it.
+
+This is for Mac and Linux. Gmail, Calendar and Docs work as before.
+
 ### Links on a new company page open the note straight away
 
 When you process meetings, your assistant can write a page for a company Dex
