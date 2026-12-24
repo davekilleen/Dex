@@ -120,6 +120,23 @@ a throwaway copy, and that part never started on Windows.
   scan could be stopped after 35 seconds although it is allowed 60. It now gets
   the full time.
 
+### The health check stops calling a healthy Windows copy broken
+
+On Windows, `/dex-doctor` said the saved history of your notes could not be
+opened and needed repair, and that Dex's own history was broken too. Both were
+usually fine. Dex was looking for Git, the program that keeps those histories,
+only in places that exist on a Mac or Linux.
+
+**What this fixes for you:**
+
+* **A healthy copy now reads as healthy.** The health check finds the Git you
+  installed, opens both histories and tells you what is really there.
+* **It can tell you which of Dex's own files you have changed.** On Windows it
+  could not check this at all. A file Windows has only saved in its own style,
+  with the words unchanged, does not count as changed.
+* **If it cannot find Git, it says so.** You are told the check did not run and
+  how to fix that, instead of being sent to repair a history that is fine.
+
 ### The search tool itself can no longer start a hidden download
 
 Search by meaning comes with its own search tool, which your assistant can use
