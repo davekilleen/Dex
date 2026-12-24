@@ -9,6 +9,19 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Your first priority of the week goes where you expect it
+
+A new week page comes with three blank lines, numbered 1 to 3, for your
+priorities. When you asked Dex to add one, it left those lines empty and wrote
+the priority further down, below the dividing line.
+
+**What this fixes for you:**
+
+* **New priorities fill the blank lines in order.** The first goes on line 1,
+  the next on line 2, and so on.
+* **Lines you have filled in yourself stay as you wrote them.** Dex uses the
+  next blank one.
+
 ### A full disk no longer makes setup start over
 
 Dex keeps your setup answers as you go, so you can stop and pick up where you
