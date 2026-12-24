@@ -1,3 +1,7 @@
+# scripts/compose-release-gitattributes.py writes the lines between the two
+# "release rules" markers as a release's whole .gitattributes. Everything
+# after the closing marker serves Dex's own development and never ships.
+# >>> release rules
 # Line endings (issue #256): Dex verifies the exact bytes of release-owned
 # files against release hashes — the installed-files manifest is bound to
 # the release catalog, catalog items declare per-file payload hashes
@@ -5,7 +9,7 @@
 # core/ and scripts/. Git's own recommended core.autocrlf=true on Windows
 # converts text files to CRLF on checkout, which broke every such check on
 # every Windows install. Force LF for Dex-shipped scopes only — NEVER a
-# blanket rule: this same repo holds the user's own vault content
+# blanket rule: this same folder holds the user's own vault content
 # (autocommitted notes, seed files like CLAUDE.md), whose bytes must round-
 # trip exactly as the user wrote them through any restore or rewind.
 core/**     text=auto eol=lf
@@ -15,10 +19,16 @@ docs/**     text=auto eol=lf
 packages/** text=auto eol=lf
 .claude/**  text=auto eol=lf
 System/.installed-files.manifest text eol=lf
+# Git reads these rules from the downloaded file, so a converted copy of this
+# file would no longer be the released one.
+/.gitattributes text eol=lf
 
 # User-owned areas inside covered scopes keep the user's exact bytes.
 .claude/skills-custom/** -text
 .claude/skills/*-custom/** -text
+core/mcp-custom/** -text
+core/mcp-premium/** -text
+# <<< release rules
 
 # Portable skill trees are byte-for-byte generated mirrors. Some canonical
 # Markdown deliberately uses two trailing spaces for a hard line break, and a
@@ -59,7 +69,6 @@ DISTRIBUTION_READY.md   export-ignore
 .claude/skills/dex-orient/ export-ignore
 .ao-issue.md            export-ignore
 .distignore             export-ignore
-.gitattributes          export-ignore
 .codex/                 export-ignore
 .obsidianignore         export-ignore
 _import/                export-ignore

@@ -275,7 +275,10 @@ function Install-DexRepository {
         Write-Host "Download Git for Windows from: https://git-scm.com/download/win"
         throw "git missing"
     }
-    & $git.Source clone --branch release --single-branch "https://github.com/davekilleen/dex.git" $Target
+    # Git for Windows converts text files to CRLF as it downloads them, and Dex
+    # refuses its own files once their bytes differ from the release. The
+    # setting is saved in the new folder only, not in the person's Git settings.
+    & $git.Source clone --branch release --single-branch -c core.autocrlf=false "https://github.com/davekilleen/dex.git" $Target
     if ($LASTEXITCODE -ne 0) {
         throw "git clone failed"
     }
