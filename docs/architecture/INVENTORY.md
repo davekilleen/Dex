@@ -1,6 +1,6 @@
 <!-- GENERATED FILE — DO NOT EDIT BY HAND. -->
 <!-- Generator: scripts/generate-architecture-inventory.py -->
-<!-- Content SHA-256: ff34524f4a2ba8b371b62fe055bf6cb7dc6e0182f0a69fd99de696a91740a47b -->
+<!-- Content SHA-256: 42d8128458d5dde092e9f2fc0e62b934bf37e1da25986910db74d092a7101bf8 -->
 
 # Architecture Inventory
 
@@ -63,7 +63,7 @@ A description has a trigger when its frontmatter contains the word `when` or `wh
 | `daily-review` | `.claude/skills/daily-review/SKILL.md` | Close out the day: what got done vs planned, meeting follow-ups, learnings, and tomorrow's focus. Use when the user says 'review my day', 'wrap up', 'end of day', or it's evening. Also use proactively when the day's work is clearly done. Not for setting up the morning; use `daily-plan`. | 287 | when |
 | `decision-log` | `.claude/skills/decision-log/SKILL.md` | Capture an important decision with its context, options, rationale, and review date, then find it again when it matters. | 120 | when |
 | `delegate-check` | `.claude/skills/delegate-check/SKILL.md` | Review open delegations — what you handed off, to whom, its status, and the next useful nudge. Use when the user says 'what did I delegate', 'who owes me', 'check my handoffs', 'follow up with someone'. Not for prepping a meeting; use meeting-prep. | 248 | when |
-| `dex-add-mcp` | `.claude/skills/dex-add-mcp/SKILL.md` | Add a known MCP server to config using Dex-safe user scope. Use when the user has server details in hand and says 'add this MCP', 'register this server'. Not for discovering/installing from a marketplace; use `integrate-mcp`. Not for building one; use `create-mcp`. | 265 | when |
+| `dex-add-mcp` | `.claude/skills/dex-add-mcp/SKILL.md` | Add a known MCP server to your Dex folder's tool list, where updates keep it. Use when the user has server details in hand and says 'add this MCP', 'register this server'. Not for discovering/installing from a marketplace; use `integrate-mcp`. Not for building one; use `create-mcp`. | 283 | when |
 | `dex-backlog` | `.claude/skills/dex-backlog/SKILL.md` | Show the AI-ranked backlog of Dex system-improvement ideas. Use when the user says 'show my Dex ideas', 'what's in the backlog', 'what should we build next'. Not for workshopping one idea into a plan; use `dex-improve`. Not for discovering existing features; use `dex-level-up`. | 278 | when |
 | `dex-doctor` | `.claude/skills/dex-doctor/SKILL.md` | Whole-system checkup: verifies every Dex feature honestly (working/off/broken/couldn't-check), self-heals what's provably safe, guides the rest. Use when the user says 'is Dex healthy', 'something's broken', 'check my setup', 'run diagnostics'. Not for discovering unused *features*; use `dex-level-up`. Not for applying an update; use `dex-update`. | 349 | when |
 | `dex-improve` | `.claude/skills/dex-improve/SKILL.md` | Workshop one improvement idea into an implementation plan. Use when the user says 'let's flesh out idea-X', 'turn this into a plan', 'improve Dex's Y'. Not for ranking the whole backlog; use `dex-backlog`. Not for a PRD for the user's own product; use `product-brief`. | 268 | when |

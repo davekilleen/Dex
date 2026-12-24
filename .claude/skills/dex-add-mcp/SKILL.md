@@ -1,63 +1,65 @@
 ---
 name: dex-add-mcp
-description: "Add a known MCP server to config using Dex-safe user scope. Use when the user has server details in hand and says 'add this MCP', 'register this server'. Not for discovering/installing from a marketplace; use `integrate-mcp`. Not for building one; use `create-mcp`."
+description: "Add a known MCP server to your Dex folder's tool list, where updates keep it. Use when the user has server details in hand and says 'add this MCP', 'register this server'. Not for discovering/installing from a marketplace; use `integrate-mcp`. Not for building one; use `create-mcp`."
 ---
 
 ## Purpose
 
-Add a new MCP server the safe way: **user scope by default** so your custom MCP survives Dex updates.
+Add an MCP server the user already has the details for. A personal tool goes in the `.mcp.json` file in the Dex folder, the same place `/integrate-mcp` puts one.
 
 ## When to Use
 
-- You want to add an MCP server without touching `.mcp.json`
-- You want it to work across all projects (user scope)
-- You are not sure which scope to pick
+- The user has the server's command or web address and wants it added
+- The user is not sure where a tool should be registered
 
-## Default Behavior (Recommended)
+## Where a Personal Tool Goes
 
-Use **user scope** unless you explicitly want to share with a team.
-
-### User scope (recommended)
-
-```
-claude mcp add --scope user <server-name> -- <command> <args>
-```
-
-**Why:** Survives Dex updates and applies across all projects.
-
-### Project scope (team-shared)
+**Default: the Dex folder.** Run this from the Dex folder itself, because the command writes to the `.mcp.json` of the folder it runs in:
 
 ```
 claude mcp add --scope project <server-name> -- <command> <args>
 ```
 
-**Why:** Stored in `.mcp.json` and shared with everyone on this repo.
+**Why:** Dex and Claude Code both load tools from this file, Dex updates keep the entries a user added, and Dex's health check covers them. Git ignores the file, so nobody else gets the tool.
+
+**Only when the user wants the tool in every folder on this computer:**
+
+```
+claude mcp add --scope user <server-name> -- <command> <args>
+```
+
+**What that gives up:** the entry lives in Claude Code's own settings, outside the Dex folder, where Dex's health check does not look for it. A setup skill that names its own scope, such as `/apple-mail-setup`, keeps it.
+
+A tool already added with `--scope user` still works. Leave it where it is.
 
 ## Examples
 
-### Add a local stdio MCP (user scope)
+### Add a local stdio MCP
 
 ```
-claude mcp add --scope user gmail --transport stdio -- node .scripts/mcp/gmail-mcp.js
+claude mcp add --scope project gmail --transport stdio -- node .scripts/mcp/gmail-mcp.js
 ```
 
-### Add a remote HTTP MCP (user scope)
+### Add a remote HTTP MCP
 
 ```
-claude mcp add --scope user notion --transport http https://mcp.notion.com/mcp
+claude mcp add --scope project notion --transport http https://mcp.notion.com/mcp
 ```
 
-### Add a project-shared MCP (explicit)
+### Add an MCP that needs a key
 
 ```
-claude mcp add --scope project github --transport http https://api.githubcopilot.com/mcp/
+claude mcp add --scope project acme --env 'ACME_API_KEY=<paste ACME_API_KEY here>' -- npx -y acme-mcp
 ```
+
+Run it exactly like that, with the placeholder and never the key. Then follow "Step 6: The User Puts In Each Key" in `.claude/skills/integrate-mcp/SKILL.md`: the user puts the key into the file themselves, and you check it without printing it. Before that, run `chmod 600 .mcp.json` (macOS and Linux) so other users of the computer cannot read it.
 
 ## Guardrails
 
-- If you are not sure, **use user scope**.
-- Only use project scope if **everyone** should get the server.
-- Do not add personal MCPs to `.mcp.json`.
+- If you are not sure, use the Dex folder (`--scope project`).
+- Never ask for a key, token or password in this conversation, and never put one in a command.
+- Never open or print `.mcp.json`: it can hold keys for other tools.
+- After adding a server, tell the user to start a new session in the Dex folder and to say yes if asked whether to allow it. A session loads its tools when it starts.
 
 ---
 

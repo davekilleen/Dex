@@ -4505,10 +4505,10 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/dex-add-mcp/SKILL.md",
-        "sha256": "dd20d3d2c3f550d36d4e79fce0195eacfcfaff29743d2c0bfcecc5b41f92bc4d",
-        "byte_size": 2213
+        "sha256": "411321bd7368fecff52e7b5e9de48132e75158d2a28e8c46e192d858ce0ac61f",
+        "byte_size": 3273
       },
-      "value": "Add a known MCP server to config using Dex-safe user scope.",
+      "value": "Add a known MCP server to your Dex folder's tool list, where updates keep it.",
       "jobs_served": [
         "evolve-the-system-itself"
       ],
@@ -4532,7 +4532,7 @@
         }
       ],
       "brief": {
-        "goal": "Add a known MCP server to config using Dex-safe user scope.",
+        "goal": "Add a known MCP server to your Dex folder's tool list, where updates keep it.",
         "method_outline": [
           "Inspect the current local state and the person's request.",
           "Run the Dex Add Mcp workflow within its documented safety boundary.",
@@ -5560,8 +5560,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/google-workspace-setup/SKILL.md",
-        "sha256": "944e550d6f20cf1af5450a930400370758a75a2e02c5561630a7b1bced7460b1",
-        "byte_size": 19377
+        "sha256": "e5148eafd8a564bf7149b8c60093b34bcc42b299230f62bd5312f2c6259b1d32",
+        "byte_size": 19251
       },
       "value": "Connect Google Workspace (Gmail, Calendar, Docs) for email-aware planning and meeting prep.",
       "jobs_served": [
@@ -5686,8 +5686,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/integrate-mcp/SKILL.md",
-        "sha256": "dec76ff1b2bd10e8465d7aa8cbc169a470efc322ef9e1fa5c94ba738e4e9f9f6",
-        "byte_size": 13913
+        "sha256": "4715dcfa66c62a8fc746a1d3930977b74a36f6df24e0865e9019c4d15213ccee",
+        "byte_size": 16844
       },
       "value": "Install and wire up an existing MCP server from Smithery.ai or a GitHub repo.",
       "jobs_served": [
