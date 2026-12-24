@@ -66,6 +66,7 @@ questions again and never said why.
 * **It stops at that question** instead of moving on. Once you have fixed what it
   names, Dex tries the same answer again.
 * **This covers first-time setup, `/reset` and `/change-job`.**
+
 ### A square bracket in a meeting title no longer breaks its link
 
 When you process a meeting, Dex adds a line to each attendee's page that links
