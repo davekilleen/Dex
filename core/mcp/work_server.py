@@ -3663,6 +3663,24 @@ def _top3_section_span(content: str) -> Optional[tuple[int, int]]:
     return start, start + next_section.start() if next_section else len(content)
 
 
+def _first_blank_top3_line(
+    content: str, taken_numbers: set[int]
+) -> Optional[tuple[int, int, int]]:
+    """(number, start, end) of the first blank numbered line in Top 3, if any.
+
+    A blank whose number is already in use is skipped, so a page where an
+    earlier priority sits below the blanks never shows the same number twice.
+    """
+    span = _top3_section_span(content)
+    if not span:
+        return None
+    for blank in re.finditer(r'^(\d+)\.[ \t]*$', content[span[0]:span[1]], re.MULTILINE):
+        number = int(blank.group(1))
+        if number not in taken_numbers:
+            return number, span[0] + blank.start(), span[0] + blank.end()
+    return None
+
+
 def _priorities_on_live_list(
     priorities: List[Dict[str, Any]], content: str, week_date: date
 ) -> List[Dict[str, Any]]:
@@ -8227,11 +8245,14 @@ async def _handle_call_tool_inner(
         )
         priority_id = generate_priority_id(week_date, existing_priorities)
         
+        content = read_vault_text(priorities_file)
+        taken_numbers = {
+            priority.get('priority_num', 0) for priority in existing_priorities
+        }
+        blank_line = _first_blank_top3_line(content, taken_numbers)
+        
         # Build priority entry
-        priority_num = max(
-            (priority.get('priority_num', 0) for priority in existing_priorities),
-            default=0,
-        ) + 1
+        priority_num = blank_line[0] if blank_line else max(taken_numbers, default=0) + 1
         
         pillar_name = PILLARS[pillar]['name']
         priority_line = f"{priority_num}. {title} — **{pillar_name}** ^{priority_id}"
@@ -8242,11 +8263,12 @@ async def _handle_call_tool_inner(
         if quarterly_goal_id and quarterly_goal_id != 'operational':
             priority_entry += f"\n   - Quarterly goal: [{quarterly_goal_id}]"
         
-        content = read_vault_text(priorities_file)
-        
-        # Insert after "## 🎯 Top 3 This Week" section
+        # Fill a blank numbered line, else add to the end of the Top 3 section
         top3_span = _top3_section_span(content)
-        if top3_span:
+        if blank_line:
+            _, blank_start, blank_end = blank_line
+            new_content = content[:blank_start] + priority_entry + content[blank_end:]
+        elif top3_span:
             section_start, section_end = top3_span
             section_content = content[section_start:section_end]
             if section_content.strip():
