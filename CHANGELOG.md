@@ -415,6 +415,7 @@ notes folder you picked while setting up for the first time. Dex takes a
 snapshot of your settings first, checks the result against it, and can put it
 back. If Dex cannot read your saved settings, it stops instead of writing over
 them. Settings an earlier reset already blanked are not brought back.
+
 ### Searching no longer starts a hidden 1.2 GB download
 
 If local search was installed without all its AI models, asking for a skills
