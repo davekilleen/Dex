@@ -1570,7 +1570,9 @@ def issue_mcp_once_consent_token(name: str, *, directory: Path | None = None) ->
     """
     if not name.startswith("custom-") or not name.strip():
         raise ValueError("one-off consent tokens require a non-empty custom-* name")
-    parent = directory or Path(tempfile.gettempdir())
+    # macOS reaches its temp folder through a link (/var to /private/var), and the check
+    # refuses a token whose path goes through one.
+    parent = directory or Path(tempfile.gettempdir()).resolve()
     if not parent.is_dir() or not _is_system_temporary_path(parent):
         raise ValueError("one-off consent tokens must be created in system temp")
     descriptor, raw_path = tempfile.mkstemp(prefix=MCP_ONCE_TOKEN_PREFIX, dir=parent)

@@ -315,8 +315,9 @@ Example config:
 Run `/create-mcp` to create a new MCP server integration through a guided wizard. No coding required — describe what you want to connect, and the wizard will:
 1. Design the integration with you
 2. Generate the MCP server code
-3. Document it in CLAUDE-custom.md
-4. Provide setup instructions
+3. Install its packages into Dex's own Python and register it in `.mcp.json` as `custom-<name>`
+4. Document it in CLAUDE-custom.md
+5. Provide setup instructions
 
 ### Naming Your Custom MCP Servers (Important for Updates)
 
