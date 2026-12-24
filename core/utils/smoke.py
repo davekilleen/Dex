@@ -70,6 +70,22 @@ PYTHON_COMMAND = re.compile(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$")
 SCRIPT_SUFFIXES = {".js", ".cjs", ".mjs", ".sh", ".py"}
 TASK_PLAN = ".dex-smoke-task-plan.json"
 MCP_PLAN = ".dex-smoke-mcp-plan.json"
+# An entry the server journey never starts by design. Its structure was checked,
+# so it is named in the detail and left out of the verdict: counting it as
+# UNKNOWN meant a healthy copy could never report OK.
+SKIPPED = "SKIPPED"
+SKIPPED_NOT_DEX_DETAIL = "not one of Dex's own servers, so it is not started"
+SKIPPED_REMOTE_DETAIL = "a remote server, so it is not contacted"
+SKIPPED_CUSTOM_DETAIL = (
+    "your own server, not started until you ask Dex to check it with /create-mcp"
+)
+# Servers Dex ships outside the core/mcp/*_server.py naming rule.
+OWNED_SERVER_RELATIVES = frozenset(
+    {
+        "core/mcp/update_checker.py",
+        "core/integrations/pipedrive/pipedrive_server.py",
+    }
+)
 SENSITIVE_CONFIG_KEY = re.compile(
     r"(?:api[_-]?key|authorization|credential|password|secret|token)",
     re.IGNORECASE,
@@ -572,7 +588,7 @@ def _prepare_mcp_vault(
                         trust_registry_path.exists() or trust_registry_path.is_symlink()
                     ):
                         entries.append(
-                            {"name": name, "verdict": "UNKNOWN", "detail": "not executed for safety"}
+                            {"name": name, "verdict": SKIPPED, "detail": SKIPPED_CUSTOM_DETAIL}
                         )
                         continue
                     if trust_registry is None:
@@ -594,7 +610,7 @@ def _prepare_mcp_vault(
                         continue
                     if raw_name not in trust_registry.entries:
                         entries.append(
-                            {"name": name, "verdict": "UNKNOWN", "detail": "not executed for safety"}
+                            {"name": name, "verdict": SKIPPED, "detail": SKIPPED_CUSTOM_DETAIL}
                         )
                         continue
                     decision = snapshot_trusted_mcp(
@@ -622,9 +638,19 @@ def _prepare_mcp_vault(
                         }
                     )
                     continue
-                if remote or not isinstance(entry, Mapping):
+                if not isinstance(entry, Mapping):
                     entries.append(
                         {"name": name, "verdict": "UNKNOWN", "detail": "not executed for safety"}
+                    )
+                    continue
+                if remote:
+                    entries.append(
+                        {"name": name, "verdict": SKIPPED, "detail": SKIPPED_REMOTE_DETAIL}
+                    )
+                    continue
+                if not _names_dex_server(entry):
+                    entries.append(
+                        {"name": name, "verdict": SKIPPED, "detail": SKIPPED_NOT_DEX_DETAIL}
                     )
                     continue
                 if runtime_reason:
@@ -2528,6 +2554,38 @@ def _release_execution_reason(
     return None
 
 
+def _is_owned_server_relative(relative: Path) -> bool:
+    """Whether a path inside a Dex copy is one of the servers Dex ships."""
+    parts = relative.parts
+    return (
+        len(parts) == 3 and parts[:2] == ("core", "mcp") and parts[2].endswith("_server.py")
+    ) or relative.as_posix() in OWNED_SERVER_RELATIVES
+
+
+def _names_dex_server(entry: Mapping[str, object]) -> bool:
+    """Whether an entry's arguments name a file where Dex ships a server.
+
+    Neither the folder it sits in nor the case it is written in is read here,
+    so an entry left pointing at another or a moved Dex folder still counts as
+    Dex's own and stays UNKNOWN instead of being passed over as someone else's
+    program.
+    """
+    arguments = entry.get("args")
+    if not isinstance(arguments, list):
+        return False
+    for argument in arguments:
+        if not isinstance(argument, str):
+            continue
+        parts = Path(os.path.normpath(argument.lower())).parts
+        if any(
+            _is_owned_server_relative(Path(*parts[-depth:]))
+            for depth in (3, 4)
+            if len(parts) >= depth
+        ):
+            return True
+    return False
+
+
 def _script_is_unmodified(
     script: Path,
     repo_root: Path,
@@ -2535,25 +2593,23 @@ def _script_is_unmodified(
     reference: str | None = None,
 ) -> tuple[bool, str]:
     repository = repo_root.resolve()
-    lexical_root = repository / "core" / "mcp"
     lexical_script = Path(os.path.abspath(script))
     try:
-        lexical_relative = lexical_script.relative_to(lexical_root)
+        lexical_relative = lexical_script.relative_to(repository)
     except ValueError:
-        return False, "server target is not a local core/mcp file"
-    if len(lexical_relative.parts) != 1 or not lexical_relative.name.endswith("_server.py"):
-        return False, "server target is not a core/mcp/*_server.py file"
-    if any(path.is_symlink() for path in (repository / "core", lexical_root, lexical_script)):
-        return False, "server target is symlinked"
-    expected_root = lexical_root.resolve()
+        return False, "server target is not a file in this Dex folder"
+    if not _is_owned_server_relative(lexical_relative):
+        return False, "server target is not one of the servers Dex ships"
+    if _path_has_link(repository, lexical_relative):
+        return False, "server target is missing or symlinked"
     try:
         resolved = lexical_script.resolve(strict=True)
-        relative = resolved.relative_to(expected_root)
+        relative = resolved.relative_to(repository)
     except (FileNotFoundError, ValueError):
-        return False, "server target is not a local core/mcp file"
-    if len(relative.parts) != 1 or not relative.name.endswith("_server.py"):
-        return False, "server target is not a core/mcp/*_server.py file"
-    current = expected_root / relative
+        return False, "server target is not a file in this Dex folder"
+    if not _is_owned_server_relative(relative):
+        return False, "server target is not one of the servers Dex ships"
+    current = repository / relative
     if current.is_symlink() or not current.is_file():
         return False, "server target is missing or symlinked"
 
@@ -2659,6 +2715,10 @@ def _journey_mcp_startup(vault: Path, _release_root: Path) -> dict[str, str]:
             continue
         label = _one_line(entry.get("name", "unnamed MCP entry"))
         planned_verdict = entry.get("verdict")
+        if planned_verdict == SKIPPED:
+            statuses.append(SKIPPED)
+            details.append(f"{label}: {SKIPPED} — {_one_line(entry.get('detail', 'not started'))}")
+            continue
         if planned_verdict != "EXECUTE":
             verdict = planned_verdict if planned_verdict in VERDICTS else "UNKNOWN"
             statuses.append(verdict)
@@ -2685,9 +2745,7 @@ def _journey_mcp_startup(vault: Path, _release_root: Path) -> dict[str, str]:
         else:
             script = RUNNER_ROOT / relative_script
             valid_script = (
-                len(parts) == 3
-                and parts[:2] == ("core", "mcp")
-                and parts[2].endswith("_server.py")
+                _is_owned_server_relative(Path(relative_script))
                 and not RUNNER_ROOT.is_symlink()
                 and not script.is_symlink()
                 and script.is_file()
@@ -2744,7 +2802,8 @@ def _journey_mcp_startup(vault: Path, _release_root: Path) -> dict[str, str]:
 
     if not statuses:
         return {"verdict": "OK", "detail": "MCP config has no server entries"}
-    return {"verdict": _roll_up(statuses), "detail": "; ".join(details)}
+    judged = [status for status in statuses if status != SKIPPED]
+    return {"verdict": _roll_up(judged) if judged else "OK", "detail": "; ".join(details)}
 
 
 def _overlay_never_spawned_work_mcp(
