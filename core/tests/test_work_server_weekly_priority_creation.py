@@ -402,3 +402,66 @@ def test_migrate_weekly_priorities_keeps_the_rest_of_each_line(priority_file: Pa
         f"{head}2. Call Acme — **Customer Growth** "
         "^week-2026-W29-p2 [Q3-2026-goal-2]\n"
     )
+
+
+# Intent for the tests below: the starter week page ships blank lines 1 to 3
+# under Top 3, and new priorities used to land below the divider after them.
+STARTER_PAGE = (
+    Path(__file__).resolve().parents[2]
+    / "02-Week_Priorities"
+    / "Week_Priorities.md"
+)
+BLANK_LINES = "1. \n2. \n3. \n"
+
+
+def test_new_priorities_fill_the_starter_page_blank_lines_in_order(
+    priority_file: Path,
+):
+    starter = STARTER_PAGE.read_text(encoding="utf-8")
+    before, after = starter.split(BLANK_LINES)
+    priority_file.write_text(starter, encoding="utf-8")
+
+    _call_create_priority(
+        title="Ship the pricing page", success_criteria="Live by Friday"
+    )
+    first = (
+        "1. Ship the pricing page — **Customer Growth** ^week-2026-W29-p1\n"
+        "   - Success criteria: Live by Friday\n"
+    )
+    assert priority_file.read_text(encoding="utf-8") == (
+        f"{before}{first}2. \n3. \n{after}"
+    )
+
+    _call_create_priority(title="Agree the launch date")
+    _call_create_priority(title="Publish renewal playbook")
+    assert priority_file.read_text(encoding="utf-8") == (
+        f"{before}{first}"
+        "2. Agree the launch date — **Customer Growth** ^week-2026-W29-p2\n"
+        "3. Publish renewal playbook — **Customer Growth** ^week-2026-W29-p3\n"
+        f"{after}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("top3", "expected"),
+    [
+        ("1. Call Acme\n2. \n3. \n\n---\n", "1. Call Acme\n2. {new}\n3. \n\n---\n"),
+        ("1. \n2. Call Acme\n3. \n\n---\n", "1. {new}\n2. Call Acme\n3. \n\n---\n"),
+        ("1. \n2. \n3. \n\n---\n1. Call Acme\n", "1. \n2. {new}\n3. \n\n---\n1. Call Acme\n"),
+    ],
+    ids=["first-typed", "second-typed", "earlier-one-below-divider"],
+)
+def test_new_priority_takes_the_first_blank_line_with_a_free_number(
+    priority_file: Path,
+    top3: str,
+    expected: str,
+):
+    page = f"# Week Priorities\n\n{TOP_3}\n\n{{}}\n## 📝 Notes\n\n1. \n"
+    priority_file.write_text(page.format(top3), encoding="utf-8")
+
+    _call_create_priority(title="Agree the launch date")
+
+    new = "Agree the launch date — **Customer Growth** ^week-2026-W29-p1"
+    assert priority_file.read_text(encoding="utf-8") == page.format(
+        expected.format(new=new)
+    )
