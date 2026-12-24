@@ -71,6 +71,7 @@ from core.paths import (
     VAULT_ROOT as BASE_DIR,
 )
 from core.transaction.engine import PlanRejected
+from core.utils import text_io
 from core.utils.nudge_calendar import build_nudge_calendar, is_dex_nudge_event
 from core.utils.validators import normalize_pillar
 
@@ -271,6 +272,18 @@ def load_session() -> Optional[Dict]:
         logger.error(f"Error loading session: {e}")
         return None
 
+def _refuse_session_file_that_cannot_be_written() -> None:
+    # Swapping a finished copy in replaces a read-only file on macOS and Linux
+    # but not on Windows. Opening the file for writing first keeps the rule the
+    # in-place write had on every platform: a session file that cannot be
+    # written stays as it is and the save fails.
+    try:
+        with open(SESSION_FILE, 'r+b'):
+            pass
+    except FileNotFoundError:
+        pass
+
+
 class SessionSaveError(Exception):
     """The onboarding session could not be written, so an answer is not on disk."""
 
@@ -287,15 +300,17 @@ def save_session(session_data: Dict) -> None:
 
     A failure raises so that no tool can answer success for an answer that
     never reached the disk.
+
+    The new save is written beside the session file and swapped in only once it
+    is whole. Writing over the file would empty it first, so a write that
+    stopped part-way, as on a full disk, would lose every earlier answer.
     """
     try:
-        # Ensure System directory exists
-        SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
-        
         session_data['last_updated'] = datetime.now().isoformat()
         
-        with open(SESSION_FILE, 'w') as f:
-            json.dump(session_data, f, indent=2, cls=DateTimeEncoder)
+        saved = json.dumps(session_data, indent=2, cls=DateTimeEncoder)
+        _refuse_session_file_that_cannot_be_written()
+        text_io.write_text(SESSION_FILE, saved)
     except Exception as e:
         logger.error(f"Error saving session: {e}")
         raise SessionSaveError(f"Could not save the onboarding session: {e}") from e
