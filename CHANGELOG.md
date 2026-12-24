@@ -43,6 +43,24 @@ Dex's two ways of adding a tool also disagreed about where the tool belonged.
 If you pasted a key into a chat before, you can cancel it where you got it and
 make a new one.
 
+### The deep health check works on Windows
+
+On Windows, if you asked `/dex-doctor` for the deep scan, it said the health
+check itself was broken, even when your copy of Dex was fine. One part of the
+scan tries out your settings, tasks, connections, skills and automatic steps in
+a throwaway copy, and that part never started on Windows.
+
+**What this fixes for you:**
+
+* **The deep scan runs and tells you what it found.** You see a result for each
+  part, as people on a Mac do. As on a Mac, when it cannot safely try out your
+  tasks or connections, it says so.
+* **A real problem is named.** If a setting or one of the automatic steps is
+  broken, the scan now says which one, instead of blaming itself.
+* **A slow computer gets time to finish.** On any computer, this part of the
+  scan could be stopped after 35 seconds although it is allowed 60. It now gets
+  the full time.
+
 ### Dex tells you when a goal's ID is just in the wrong place
 
 When you asked Dex to add missing IDs to your quarter goals, it could say a

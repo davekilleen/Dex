@@ -55,6 +55,9 @@ from core.utils.installed_version import installed_dex_version
 VERDICTS = frozenset({"OK", "OFF", "BROKEN", "UNKNOWN"})
 DOCTOR_GIT_CANDIDATES = (Path("/usr/bin/git"), Path("/bin/git"))
 QMD_STATUS_TIMEOUT_SECONDS = 10
+# Longer than the smoke program's own 60-second budget, so a slow computer may
+# use all of it: a shorter limit here stops a run that was still going to pass.
+SMOKE_PROGRAM_TIMEOUT_SECONDS = 90
 
 # The nightly ledger is written once a night, so two days tolerates a single
 # missed run before the ledger is treated as stopped rather than merely quiet.
@@ -7052,7 +7055,9 @@ def _probe_smoke_journeys(context: DoctorContext) -> ProbeResult:
     )
     env = {
         name: os.environ[name]
-        for name in ("PATH", "PYTHONPATH")
+        # Without SYSTEMROOT Python cannot open a socket on Windows and the
+        # program dies while importing; without TEMP it falls back to the vault.
+        for name in ("PATH", "PYTHONPATH", "SYSTEMROOT", "TEMP", "TMP")
         if name in os.environ
     }
     env.update(
@@ -7071,7 +7076,7 @@ def _probe_smoke_journeys(context: DoctorContext) -> ProbeResult:
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=35,
+        timeout=SMOKE_PROGRAM_TIMEOUT_SECONDS,
         check=False,
     )
     if result.returncode == 2:
