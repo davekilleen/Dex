@@ -428,6 +428,25 @@ snapshot of your settings first, checks the result against it, and can put it
 back. If Dex cannot read your saved settings, it stops instead of writing over
 them. Settings an earlier reset already blanked are not brought back.
 
+### Searching no longer starts a hidden 1.2 GB download
+
+If local search was installed without all its AI models, asking for a skills
+gap or for meeting context quietly started a download of more than 1 GB. Dex
+gave up after 30 seconds and answered as if it had found nothing. Dex's own
+setup said it was downloading the models, but did not.
+
+**What this fixes for you:**
+
+* **Dex's skills gap, meeting context and background index refresh never start
+  a model download.** If models are missing, the first two answer right away,
+  say that semantic search isn't finished setting up, and tell you how to
+  finish.
+* **`/enable-semantic-search` now downloads all three models**, about 2 GB, and
+  shows you the error if the download fails.
+
+If you set up semantic search before, run `/enable-semantic-search` once more.
+It checks what is missing and asks before downloading anything.
+
 ### A skills gap can now point to work you already did
 
 Dex could list a skill as missing even when your career notes showed you

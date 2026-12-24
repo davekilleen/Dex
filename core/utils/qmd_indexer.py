@@ -7,6 +7,7 @@ Only processes changed files — typically completes in under a second.
 Gracefully handles:
 - QMD not installed (silently skips)
 - QMD not configured (silently skips)
+- Embedding model not downloaded (refreshes keyword search only)
 - Index errors (logs warning, doesn't break caller)
 
 Usage:
@@ -19,7 +20,7 @@ import shutil
 import subprocess
 import threading
 
-from .qmd_query import run_qmd
+from .qmd_query import missing_qmd_models, no_download_env, run_qmd
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +74,14 @@ def _run_reindex():
             logger.debug(f"qmd update returned {result.returncode}: {result.stderr.strip()}")
             return
 
+        if "embedding" in missing_qmd_models():
+            logger.info("QMD embeddings not refreshed: the embedding model is not downloaded")
+            return
+
         # Update vector embeddings (changed chunks only)
-        result = run_qmd([qmd, "embed"], text=True, timeout=QMD_EMBED_TIMEOUT_SECONDS)
+        result = run_qmd(
+            [qmd, "embed"], text=True, timeout=QMD_EMBED_TIMEOUT_SECONDS, env=no_download_env()
+        )
         if result.returncode != 0:
             logger.debug(f"qmd embed returned {result.returncode}: {result.stderr.strip()}")
 

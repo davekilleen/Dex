@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from core.mcp import work_server
+from core.tests.support.qmd_doctor import ALL_MODELS
 from core.utils import qmd_query
 
 # Score, address and snippet printed by qmd 2.9.0 for
@@ -53,6 +54,9 @@ import json, sys
 args = sys.argv[1:]
 if args == ["status"]:
     sys.exit(0)
+if args == ["doctor"]:
+    sys.stdout.buffer.write({models!r}.encode())
+    sys.exit(0)
 if args[:2] == ["collection", "show"]:
     root = {roots!r}.get(args[2])
     if root is None:
@@ -82,12 +86,15 @@ def prep_with_qmd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         binary = tmp_path / "qmd"
         roots = {name: str(vault / folder) for name, folder in collections.items()}
         binary.write_text(
-            QMD_STAND_IN.format(python=sys.executable, roots=roots, rows=rows),
+            QMD_STAND_IN.format(
+                python=sys.executable, roots=roots, rows=rows, models=ALL_MODELS
+            ),
             encoding="utf-8",
         )
         binary.chmod(0o755)
         monkeypatch.setattr(qmd_query, "_qmd_path", str(binary))
         monkeypatch.setattr(qmd_query, "_qmd_available", None)
+        monkeypatch.setattr(qmd_query, "_qmd_models_complete", False)
         reply = asyncio.run(
             work_server.handle_call_tool(
                 "get_meeting_context",
