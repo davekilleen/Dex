@@ -3141,6 +3141,16 @@ _BULLETED_SUCCESS_RE = re.compile(
 _NESTED_MILESTONE_RE = re.compile(r'(\s+)[-*]\s+\[([ xX])\]')
 
 
+def _spell_nested_milestone(line: str) -> str:
+    """Spell a bulleted goal's nested box the way read_milestones reads it.
+
+    For the copy in memory only; the page keeps the person's own marks.
+    """
+    return _NESTED_MILESTONE_RE.sub(
+        lambda box: f'{box.group(1)}- [{box.group(2).lower()}]', line, count=1
+    )
+
+
 def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
     """Parse quarterly goals from 01-Quarter_Goals/Quarter_Goals.md"""
     if not filepath.exists():
@@ -3195,13 +3205,7 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
                 end += 1
             if bulleted_match:
                 freeform_lines[i:end] = [''] * (end - i)
-                # In memory only: spell nested boxes the way read_milestones reads them.
-                lines[i + 1:end] = [
-                    _NESTED_MILESTONE_RE.sub(
-                        lambda box: f'{box.group(1)}- [{box.group(2).lower()}]', body_line, count=1
-                    )
-                    for body_line in lines[i + 1:end]
-                ]
+                lines[i + 1:end] = map(_spell_nested_milestone, lines[i + 1:end])
 
             # Extract success criteria and milestones from following lines
             success_criteria = ''
