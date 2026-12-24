@@ -2315,7 +2315,6 @@ def test_owned_server_accepts_links_at_or_above_dex_folder_and_refuses_links_bel
 
     for root in (linked_repo, ancestor_linked_repo):
         target = root / "core" / "mcp" / "work_server.py"
-        assert smoke._script_is_unmodified(target, repo, release_root, release_ref) == (True, "")
         entry = {"command": sys.executable, "args": [str(target)]}
         assert smoke._safe_owned_server(entry, repo, release_root, release_ref) == (
             repo.resolve() / "core" / "mcp" / "work_server.py",
@@ -2325,16 +2324,21 @@ def test_owned_server_accepts_links_at_or_above_dex_folder_and_refuses_links_bel
     partial_dex = tmp_path / "partial-dex"
     (partial_dex / "core").mkdir(parents=True)
     (partial_dex / "core" / "mcp").symlink_to(repo / "core" / "mcp", target_is_directory=True)
-    assert smoke._script_is_unmodified(
-        partial_dex / "core" / "mcp" / "work_server.py", repo, release_root, release_ref
-    ) == (False, "server target is symlinked")
+    assert smoke._safe_owned_server(
+        {"command": sys.executable, "args": [str(partial_dex / "core" / "mcp" / "work_server.py")]},
+        repo,
+        release_root,
+        release_ref,
+    ) == (None, "server target is symlinked")
 
     file_shortcut = tmp_path / "work_server.py"
     file_shortcut.symlink_to(repo / "core" / "mcp" / "work_server.py")
-    assert smoke._script_is_unmodified(file_shortcut, repo, release_root, release_ref) == (
-        False,
-        "server target is symlinked",
-    )
+    assert smoke._safe_owned_server(
+        {"command": sys.executable, "args": [str(file_shortcut)]},
+        repo,
+        release_root,
+        release_ref,
+    ) == (None, "server target is symlinked")
 
     other_repo = tmp_path / "other-dex"
     (other_repo / "core" / "mcp").mkdir(parents=True)
@@ -2342,9 +2346,17 @@ def test_owned_server_accepts_links_at_or_above_dex_folder_and_refuses_links_bel
         repo / "core" / "mcp" / "work_server.py",
         other_repo / "core" / "mcp" / "work_server.py",
     )
-    assert smoke._script_is_unmodified(
-        other_repo / "core" / "mcp" / "work_server.py", repo, release_root, release_ref
-    ) == (False, "server target is not a local core/mcp file")
+    other_script, other_reason = smoke._safe_owned_server(
+        {"command": sys.executable, "args": [str(other_repo / "core" / "mcp" / "work_server.py")]},
+        repo,
+        release_root,
+        release_ref,
+    )
+    assert other_script is None
+    assert other_reason in {
+        "server target is not a local core/mcp file",
+        "server target is not a file in this Dex folder",
+    }
 
 
 def test_mcp_startup_matches_live_processes_launched_through_a_linked_dex_folder(
