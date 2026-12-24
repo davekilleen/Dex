@@ -245,6 +245,7 @@ def test_mcp_startup_reports_never_spawned_work_mcp_in_existing_voice(
         json.dumps(
             {
                 "state": "OK",
+                "repo_root": str(tmp_path / "copy"),
                 "entries": [
                     {
                         "name": "work-mcp",
@@ -291,10 +292,12 @@ def test_mcp_startup_reports_never_spawned_work_mcp_in_existing_voice(
     }
 
 
-def test_mcp_startup_reports_never_spawned_work_mcp_without_isolated_mcp_json(
+def _startup_with_two_live_plan_entries(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-) -> None:
+    running: list[str],
+) -> dict[str, str]:
+    """Run the startup journey for a copy at ``tmp_path / "copy"`` beside ``running`` programs."""
     from core.utils import mcp_handshake, preflight
 
     vault = tmp_path / "vault"
@@ -303,6 +306,7 @@ def test_mcp_startup_reports_never_spawned_work_mcp_without_isolated_mcp_json(
         json.dumps(
             {
                 "state": "OK",
+                "repo_root": str(tmp_path / "copy"),
                 "entries": [
                     {
                         "name": "work-mcp",
@@ -332,18 +336,47 @@ def test_mcp_startup_reports_never_spawned_work_mcp_without_isolated_mcp_json(
             returncode=0,
         ),
     )
-    monkeypatch.setattr(
-        preflight,
-        "list_process_cmdlines",
-        lambda: ["python /tmp/dex-fixture/core/mcp/calendar_server.py"],
-    )
+    monkeypatch.setattr(preflight, "list_process_cmdlines", lambda: running)
 
     assert not (vault / ".mcp.json").exists()
-    result = smoke._journey_mcp_startup(vault, tmp_path / "release")
+    return smoke._journey_mcp_startup(vault, tmp_path / "release")
+
+
+def test_mcp_startup_reports_never_spawned_work_mcp_without_isolated_mcp_json(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from core.utils import preflight
+
+    result = _startup_with_two_live_plan_entries(
+        monkeypatch,
+        tmp_path,
+        [f"python {tmp_path / 'copy' / 'core' / 'mcp' / 'calendar_server.py'}"],
+    )
 
     assert result["verdict"] == "BROKEN"
     assert f"work-mcp: BROKEN — {preflight.NEVER_SPAWNED_HUMAN_ERROR}" in result["detail"]
     assert "calendar-mcp: OK" in result["detail"]
+
+
+def test_mcp_startup_stays_quiet_about_programs_that_are_not_this_copys_servers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calendar = tmp_path / "copy" / "core" / "mcp" / "calendar_server.py"
+
+    result = _startup_with_two_live_plan_entries(
+        monkeypatch,
+        tmp_path,
+        [
+            "python /srv/other-dex/core/mcp/calendar_server.py",
+            "bash -c while sleep 1; do :; done # core/mcp/calendar_server.py",
+            f"vim {calendar}",
+            f"python -S {tmp_path / 'server_bootstrap.py'} {smoke.RUNNER_ROOT / 'core/mcp/calendar_server.py'}",
+        ],
+    )
+
+    assert result == {"verdict": "OK", "detail": "work-mcp: OK; calendar-mcp: OK"}
 
 
 def test_mcp_timeout_budget_ordering_invariant() -> None:

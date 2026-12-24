@@ -3,7 +3,9 @@
 When sibling core Python MCP processes are running and Task Manager is listed
 but has no process, preflight and Doctor use the never-spawned next-step voice.
 An idle machine with no MCP processes stays quiet so this notice cannot
-false-alarm a checkup outside a live session.
+false-alarm a checkup outside a live session. A sibling counts only when it is
+this copy's own server running: a program that merely names the file, or
+another Dex copy's server, does not.
 """
 
 from __future__ import annotations
@@ -11,6 +13,8 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 from core.utils import doctor, preflight
 
@@ -153,6 +157,155 @@ def test_stays_quiet_when_work_mcp_process_is_live(tmp_path: Path, monkeypatch) 
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "vim {calendar}",
+        "grep -rn import {calendar}",
+        "bash -c while sleep 1; do :; done # core/mcp/calendar_server.py",
+        "/bin/bash -c /usr/bin/python {calendar}",
+        "python -m pytest {calendar}",
+        "python /opt/tools/lint.py {calendar}",
+        "python {calendar}.bak",
+    ],
+    ids=["editor", "search", "shell-text", "shell-wrapper", "module-run", "argument", "other-file"],
+)
+def test_stays_quiet_when_a_program_only_names_a_sibling_file(
+    tmp_path: Path, monkeypatch, command: str
+) -> None:
+    monkeypatch.setenv("VAULT_PATH", str(tmp_path))
+    scripts = _write_core_servers(tmp_path, ("work-mcp", "calendar-mcp"))
+
+    assert (
+        preflight.never_spawned_work_mcp_result(
+            _ok_servers(("work-mcp", "calendar-mcp")),
+            cmdlines=[command.format(calendar=scripts["calendar-mcp"])],
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python /srv/other-dex/core/mcp/calendar_server.py",
+        "python /backups{calendar}",
+        "python core/mcp/calendar_server.py",
+    ],
+    ids=["another-copy", "copy-of-this-copy", "relative-path"],
+)
+def test_stays_quiet_when_a_sibling_is_not_surely_this_copys(
+    tmp_path: Path, monkeypatch, command: str
+) -> None:
+    monkeypatch.setenv("VAULT_PATH", str(tmp_path))
+    scripts = _write_core_servers(tmp_path, ("work-mcp", "calendar-mcp"))
+
+    assert (
+        preflight.never_spawned_work_mcp_result(
+            _ok_servers(("work-mcp", "calendar-mcp")),
+            cmdlines=[command.format(calendar=scripts["calendar-mcp"])],
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "{vault}/.venv/bin/python {calendar}",
+        "{vault}/.venv/bin/python -u -X utf8 -Wignore {calendar}",
+        "/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app"
+        "/Contents/MacOS/Python {calendar}",
+        "python3.12 {vault}//core/mcp/calendar_server.py",
+    ],
+    ids=["vault-interpreter", "interpreter-options", "macos-framework", "doubled-slash"],
+)
+def test_notices_a_sibling_started_the_way_a_chat_app_starts_it(
+    tmp_path: Path, monkeypatch, command: str
+) -> None:
+    vault = tmp_path / "My Dex"
+    vault.mkdir()
+    monkeypatch.setenv("VAULT_PATH", str(vault))
+    scripts = _write_core_servers(vault, ("work-mcp", "calendar-mcp"))
+
+    notice = preflight.never_spawned_work_mcp_result(
+        _ok_servers(("work-mcp", "calendar-mcp")),
+        cmdlines=[command.format(vault=vault, calendar=scripts["calendar-mcp"])],
+    )
+
+    assert notice is not None
+    assert notice["humanError"] == preflight.NEVER_SPAWNED_HUMAN_ERROR
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "node /opt/launcher.mjs {work}",
+        "python -S /opt/bootstrap.py {work}",
+        "uv run --script={work}",
+    ],
+    ids=["launcher", "bootstrap", "option-value"],
+)
+def test_stays_quiet_when_task_manager_might_be_running(
+    tmp_path: Path, monkeypatch, command: str
+) -> None:
+    monkeypatch.setenv("VAULT_PATH", str(tmp_path))
+    scripts = _write_core_servers(tmp_path, ("work-mcp", "calendar-mcp"))
+
+    assert (
+        preflight.never_spawned_work_mcp_result(
+            _ok_servers(("work-mcp", "calendar-mcp")),
+            cmdlines=[
+                f"python {scripts['calendar-mcp']}",
+                command.format(work=scripts["work-mcp"]),
+            ],
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "work_arguments",
+    [["core/mcp/work_server.py"], ["-m", "core.mcp.work_server"]],
+    ids=["relative-path", "module"],
+)
+def test_stays_quiet_when_task_manager_is_not_listed_by_its_full_path(
+    tmp_path: Path, monkeypatch, work_arguments: list[str]
+) -> None:
+    monkeypatch.setenv("VAULT_PATH", str(tmp_path))
+    scripts = _write_core_servers(tmp_path, ("work-mcp", "calendar-mcp"))
+    config_path = tmp_path / ".mcp.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["mcpServers"]["work-mcp"]["args"] = work_arguments
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    assert (
+        preflight.never_spawned_work_mcp_result(
+            _ok_servers(("work-mcp", "calendar-mcp")),
+            cmdlines=[f"python {scripts['calendar-mcp']}"],
+        )
+        is None
+    )
+
+
+def test_another_copys_task_manager_does_not_hide_this_copys_miss(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("VAULT_PATH", str(tmp_path))
+    scripts = _write_core_servers(tmp_path, ("work-mcp", "calendar-mcp"))
+
+    notice = preflight.never_spawned_work_mcp_result(
+        _ok_servers(("work-mcp", "calendar-mcp")),
+        cmdlines=[
+            f"python {scripts['calendar-mcp']}",
+            "python /srv/other-dex/core/mcp/work_server.py",
+        ],
+    )
+
+    assert notice is not None
+    assert notice["humanError"] == preflight.NEVER_SPAWNED_HUMAN_ERROR
 
 
 def test_never_spawned_accepts_isolated_entries_without_mcp_json(

@@ -658,7 +658,9 @@ def _prepare_mcp_vault(
                         "script": script.relative_to(repo_root.resolve()).as_posix(),
                     }
                 )
-            plan = {"state": "READY", "entries": entries}
+            # The journey runs from a throwaway snapshot. This is where the chat
+            # app starts the servers, so the journey can tell which are live.
+            plan = {"state": "READY", "entries": entries, "repo_root": str(repo_root.resolve())}
     plan_path = vault / MCP_PLAN
     plan_path.write_text(json.dumps(plan, separators=(",", ":")), encoding="utf-8")
     plan_path.chmod(0o600)
@@ -2736,7 +2738,9 @@ def _journey_mcp_startup(vault: Path, _release_root: Path) -> dict[str, str]:
             statuses.append("BROKEN")
             details.append(f"{label}: BROKEN — {_one_line(result.error or result.stderr)}")
 
-    _overlay_never_spawned_work_mcp(statuses, details, plan.get("entries") or [])
+    _overlay_never_spawned_work_mcp(
+        statuses, details, plan.get("entries") or [], plan.get("repo_root")
+    )
 
     if not statuses:
         return {"verdict": "OK", "detail": "MCP config has no server entries"}
@@ -2747,11 +2751,14 @@ def _overlay_never_spawned_work_mcp(
     statuses: list[str],
     details: list[str],
     plan_entries: object,
+    live_root: object,
 ) -> None:
     """If Task Manager handshake succeeded but no live process exists, fail loudly."""
     try:
         index = details.index("work-mcp: OK")
     except ValueError:
+        return
+    if not isinstance(live_root, str) or not Path(live_root).is_absolute():
         return
     expected_preflight = RUNNER_ROOT / "core" / "utils" / "preflight.py"
     if (
@@ -2765,7 +2772,7 @@ def _overlay_never_spawned_work_mcp(
     if Path(preflight_mod.__file__).resolve() != expected_preflight.resolve():
         return
     overlay_entries = _plan_entries_for_never_spawned(
-        plan_entries, preflight_mod.SERVER_MODULES
+        plan_entries, preflight_mod.SERVER_MODULES, Path(live_root)
     )
     if preflight_mod.WORK_MCP_NAME not in overlay_entries:
         return
@@ -2783,8 +2790,9 @@ def _overlay_never_spawned_work_mcp(
 def _plan_entries_for_never_spawned(
     plan_entries: object,
     server_modules: Mapping[str, str],
+    live_root: Path,
 ) -> dict[str, dict[str, list[str]]]:
-    """Map isolated smoke-plan scripts onto the preflight live-process check."""
+    """Map smoke-plan scripts onto the checked copy's own servers for the live-process check."""
     if not isinstance(plan_entries, list):
         return {}
     overlay_entries: dict[str, dict[str, list[str]]] = {}
@@ -2804,7 +2812,7 @@ def _plan_entries_for_never_spawned(
         parts = Path(relative_script).parts
         if parts[:2] != ("core", "mcp") or len(parts) != 3:
             continue
-        overlay_entries[name] = {"args": [str(RUNNER_ROOT / relative_script)]}
+        overlay_entries[name] = {"args": [str(live_root / relative_script)]}
     return overlay_entries
 
 
