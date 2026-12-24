@@ -26,7 +26,7 @@ This will:
 
 ### 2. Connect Granola
 
-Dex talks to the official Granola public API using your own API key. Run `/granola-setup` to add it — Dex stores it as `GRANOLA_API_KEY` for you. Once connected, sync works automatically with no per-device or sign-in step.
+Dex talks to the official Granola public API using your own API key. Run `/granola-setup` to add it — Dex opens the vault-root `.env` file and you paste the key there, on the `GRANOLA_API_KEY=` line. Once connected, sync works automatically with no per-device or sign-in step.
 
 **Requirements:**
 - A Granola Business plan (the official API key, format `grn_...`, is created there)

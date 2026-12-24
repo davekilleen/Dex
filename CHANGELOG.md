@@ -22,6 +22,31 @@ close to twice as long as it needed to.
   thousand files, getting ready to update takes about a third less time.
 * **What Dex protects has not changed.** It reads the same files and reaches
   the same answers as before.
+
+### Setting up Granola or Pipedrive no longer puts your key in the chat
+
+When you connected Granola or Pipedrive, Dex asked you to paste your access key
+into the chat, where it went to the AI provider and stayed in the conversation's
+history. First-time setup did the same with the key for automatic meeting
+processing.
+
+**What this fixes for you:**
+
+* **You put the key in a file, not the chat.** Dex opens your private keys file
+  in your text editor and shows you which line to paste it on. It then checks
+  that the line is filled in, and tries the Granola or Pipedrive connection,
+  without showing the key in the chat.
+* **On a Mac, a new Pipedrive key is kept with your other Dex keys.** It goes in
+  the same private file, which other people's accounts on your Mac can't open. Dex
+  used to keep it in the Mac's built-in password store, but that meant typing it
+  into the chat. A key already stored there keeps working.
+* **Older setup guides for Notion, Slack and Google no longer ask for keys.**
+  They now point to `/integrate-mcp` for Notion or Slack, and to
+  `/google-workspace-setup` for Google, which keep keys out of the chat too.
+
+If you pasted a key into a chat before, you can cancel it where you got it and
+make a new one.
+
 ### Your access keys stay out of the conversation when you add a tool
 
 When you added a ready-made tool with `/integrate-mcp`, Dex asked you to paste

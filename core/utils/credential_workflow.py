@@ -1,4 +1,11 @@
-"""Reachable structured CLI for credential scan, migration, status, and rewind."""
+"""Reachable structured CLI for local credentials.
+
+`scan`, `migrate`, `status` and `rewind` cover the credential migration.
+`key-blank` and `key-check` let a setup guide get a key into the vault-root
+`.env` without the key passing through the conversation: Dex leaves the line
+empty, the user completes it in their own editor, and the check answers only
+whether it is filled in.
+"""
 
 from __future__ import annotations
 
@@ -18,10 +25,17 @@ from core.utils.credential_remediation import (
     rewind_credential_migration,
 )
 from core.utils.credential_scanner import scan_credentials
-from core.utils.integration_credentials import inspect_vault_env_authority, read_vault_env
+from core.utils.integration_credentials import (
+    inspect_vault_env_authority,
+    read_vault_env,
+    update_vault_env,
+)
 from core.utils.strict_yaml import DEFAULT_MAX_YAML_BYTES
 
 WorkflowAction = Literal["scan", "migrate", "status", "rewind"]
+KEY_ACTIONS = ("key-blank", "key-check")
+# How every example value in env.example ends.
+_EXAMPLE_VALUE_ENDING = "your-key-here"
 
 
 def _migration_json(result: MigrationResult) -> dict[str, object]:
@@ -120,12 +134,32 @@ def run_credential_workflow(
     return {"action": action, **_migration_json(migration), "copy": copy.__dict__}
 
 
+def run_key_action(vault_root: Path, action: str, name: str) -> dict[str, object]:
+    """Empty one `.env` line for the user, or say whether it is filled in. Never returns a value."""
+    if action == "key-blank":
+        update_vault_env(vault_root, {name: None})
+    value = read_vault_env(vault_root).get(name, "").strip()
+    filled = bool(value) and not value.endswith(_EXAMPLE_VALUE_ENDING)
+    return {"action": action, "name": name, "filled_in": filled}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("scan", "migrate", "status", "rewind"))
+    parser.add_argument("action", choices=("scan", "migrate", "status", "rewind", *KEY_ACTIONS))
+    parser.add_argument("name", nargs="?", help="the .env variable, for key-blank and key-check")
     parser.add_argument("--vault", type=Path, default=Path.cwd())
     parser.add_argument("--journal-id")
     args = parser.parse_args(argv)
+    if (args.action in KEY_ACTIONS) != (args.name is not None):
+        parser.error("key-blank and key-check take one variable name; the other actions take none")
+    if args.action in KEY_ACTIONS:
+        try:
+            print(json.dumps(run_key_action(args.vault, args.action, args.name), sort_keys=True))
+        except (OSError, ValueError) as error:
+            # The .env reader's messages name a line number or a repair, never a value.
+            print(json.dumps({"action": args.action, "reason": str(error), "status": "refused"}, sort_keys=True))
+            return 2
+        return 0
     try:
         result = run_credential_workflow(args.vault, args.action, journal_id=args.journal_id)
     except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError) as error:
