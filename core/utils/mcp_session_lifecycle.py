@@ -13,7 +13,8 @@ This module is the lifecycle owner:
   itself is killed. A session lease under a machine temp directory (never the
   vault) covers the case where the guard was killed too.
 - Windows has no process groups. There the tool runs in a job that Windows ends
-  with the wrapper, so neither guard nor sweep is needed for a wrapped tool.
+  with the wrapper, so later sessions only need to clear session records left
+  by killed wrappers.
 - SessionEnd reaps this session's leases and any leftover orphans.
 - SessionStart sweeps orphans from sessions that never got a clean close,
   including tools the vault's ``.mcp.json`` starts with ``npx`` directly.
@@ -66,6 +67,13 @@ LEASE_MARKER_VARIABLE = "DEX_MCP_LEASE"
 HOST_STAYS_OPEN_REASONS = frozenset({"clear", "resume"})
 NPX_FLAGS_WITH_VALUE = frozenset({"-p", "--package", "-c", "--call", "-w", "--workspace"})
 NPX_TOOL = re.compile(r"/_npx/([0-9a-f]{16})/node_modules/\.bin/\S+(?: (.*))?$")
+_WINDOWS_EPOCH_TICKS = 116_444_736_000_000_000
+_WINDOWS_TICKS_PER_SECOND = 10_000_000
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x00100000
+_WAIT_OBJECT_0 = 0
+_ERROR_ACCESS_DENIED = 5
+_WINDOWS_API: tuple[object, type] | None = None
 # Claude Code kills a tool outright about 0.45 s after first asking it to stop,
 # which is sooner than a tool that ignores polite stops can be dealt with. This
 # runs in a session of its own, so it outlives the wrapper: it learns the group,
@@ -96,6 +104,12 @@ class ProcessRecord:
 class ReapResult:
     reaped_pids: tuple[int, ...]
     skipped_pids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class _WindowsProcess:
+    birth: int | None
+    image: str | None
 
 
 def runtime_dir(explicit: str | os.PathLike[str] | None = None) -> Path:
@@ -179,7 +193,7 @@ def write_lease(
     directory = runtime_dir() / LEASE_DIRNAME
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / f"{_safe_token(session_id)}--{pgid}.json"
-    payload = {
+    payload: dict[str, object] = {
         "session_id": session_id,
         "host_pid": host_pid,
         "marker": marker,
@@ -188,6 +202,12 @@ def write_lease(
         "pgid": pgid,
         "created_at": time.time(),
     }
+    if os.name == "nt" and wrapper_pid == os.getpid():
+        own = _windows_running_process(wrapper_pid)
+        if own is not None and own.birth is not None:
+            payload["wrapper_birth"] = own.birth
+        if own is not None and own.image is not None:
+            payload["wrapper_image"] = own.image
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -256,11 +276,17 @@ def reap_orphans(*, living_session_ids: Iterable[str] | None = None) -> ReapResu
         # A live wrapper is still its session's tool, even if the
         # session-alive file was never written. Only reap_session() may
         # take down a living wrapper.
-        if _wrapper_is_running(_as_int(lease.get("wrapper_pid"))):
+        if _lease_wrapper_is_running(lease):
+            continue
+        if os.name != "posix":
+            _unlink_lease(lease)
             continue
         result = _reap_lease(lease)
         reaped.extend(result.reaped_pids)
         skipped.extend(result.skipped_pids)
+
+    if os.name != "posix":
+        return ReapResult((), ())
 
     leased_pgids = {
         _as_int(lease.get("pgid"))
@@ -297,9 +323,6 @@ def reap_orphans(*, living_session_ids: Iterable[str] | None = None) -> ReapResu
 def handle_hook(payload: object, *, mode: str = "auto") -> ReapResult:
     """SessionEnd reaps this session; SessionStart records it and sweeps orphans."""
 
-    if os.name != "posix":
-        # Nothing here can list or signal processes safely on Windows.
-        return ReapResult((), ())
     data = payload if isinstance(payload, dict) else {}
     event = ""
     if isinstance(data, dict):
@@ -315,15 +338,14 @@ def handle_hook(payload: object, *, mode: str = "auto") -> ReapResult:
         reaped.extend(result.reaped_pids)
         skipped.extend(result.skipped_pids)
     if mode == "hook" or event == "SessionEnd" or (mode == "auto" and event in {"", "SessionEnd"}):
-        if mode == "hook" or event == "SessionEnd" or mode == "auto":
-            if data.get("reason") not in HOST_STAYS_OPEN_REASONS:
-                result = reap_session(session_id)
-                reaped.extend(result.reaped_pids)
-                skipped.extend(result.skipped_pids)
-            mark_session_closed(session_id)
-            orphans = reap_orphans()
-            reaped.extend(orphans.reaped_pids)
-            skipped.extend(orphans.skipped_pids)
+        if os.name == "posix" and data.get("reason") not in HOST_STAYS_OPEN_REASONS:
+            result = reap_session(session_id)
+            reaped.extend(result.reaped_pids)
+            skipped.extend(result.skipped_pids)
+        mark_session_closed(session_id)
+        orphans = reap_orphans()
+        reaped.extend(orphans.reaped_pids)
+        skipped.extend(orphans.skipped_pids)
     return ReapResult(tuple(dict.fromkeys(reaped)), tuple(dict.fromkeys(skipped)))
 
 
@@ -365,6 +387,9 @@ def serve(
         if child.stdin is None or child.stdout is None:
             return 1
         mark_session_alive(resolved_session)
+        if os.name != "posix":
+            # A host on Windows may start wrapped tools without running bash hooks.
+            reap_orphans()
         lease_path = write_lease(
             resolved_session,
             wrapper_pid=os.getpid(),
@@ -586,7 +611,102 @@ def _pid_is_zombie(pid: int) -> bool:
     return stdout.strip().upper().startswith("Z")
 
 
+def _windows_api():
+    global _WINDOWS_API
+    if _WINDOWS_API is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class FileTime(ctypes.Structure):
+            _fields_ = (
+                ("dwLowDateTime", wintypes.DWORD),
+                ("dwHighDateTime", wintypes.DWORD),
+            )
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        kernel32.GetProcessTimes.argtypes = (
+            wintypes.HANDLE,
+            ctypes.POINTER(FileTime),
+            ctypes.POINTER(FileTime),
+            ctypes.POINTER(FileTime),
+            ctypes.POINTER(FileTime),
+        )
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.QueryFullProcessImageNameW.argtypes = (
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        )
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        _WINDOWS_API = (kernel32, FileTime)
+    return _WINDOWS_API
+
+
+def _windows_running_process(pid: int) -> _WindowsProcess | None:
+    """Query-only Windows liveness and identity; never signals or terminates ``pid``."""
+
+    if pid <= 0 or pid > 0xFFFFFFFF:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        kernel32, file_time_cls = _windows_api()
+    except OSError:
+        return None
+    can_wait = True
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE, False, pid)
+    if not handle:
+        if ctypes.get_last_error() != _ERROR_ACCESS_DENIED:
+            return None
+        can_wait = False
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            if ctypes.get_last_error() == _ERROR_ACCESS_DENIED:
+                return _WindowsProcess(birth=None, image=None)
+            return None
+    try:
+        # An open parent handle keeps an exited PID in the table until waited on.
+        if can_wait and kernel32.WaitForSingleObject(handle, 0) == _WAIT_OBJECT_0:
+            return None
+        creation = file_time_cls()
+        exited = file_time_cls()
+        kernel_time = file_time_cls()
+        user_time = file_time_cls()
+        birth: int | None = None
+        if kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(creation),
+            ctypes.byref(exited),
+            ctypes.byref(kernel_time),
+            ctypes.byref(user_time),
+        ):
+            if not can_wait and ((exited.dwHighDateTime << 32) | exited.dwLowDateTime):
+                return None
+            birth = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+        image: str | None = None
+        size = wintypes.DWORD(1024)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            image = os.path.basename(buffer.value).lower()
+        return _WindowsProcess(birth=birth, image=image)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        # os.kill(pid, 0) sends CTRL_C_EVENT on Windows instead of probing liveness.
+        return _windows_running_process(pid) is not None
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -634,10 +754,54 @@ def _own_and_ancestor_pids() -> set[int]:
 
 
 def _wrapper_is_running(pid: int | None) -> bool:
-    if pid is None or not _pid_is_alive(pid):
+    if pid is None:
+        return False
+    if os.name == "nt":
+        running = _windows_running_process(pid)
+        if running is None:
+            return False
+        return running.image is None or "python" in running.image or running.image == "py.exe"
+    if not _pid_is_alive(pid):
         return False
     record = _refresh_record(pid)
     return record is None or WRAPPER_TOKEN in record.cmdline
+
+
+def _lease_wrapper_is_running(lease: Mapping[str, object]) -> bool:
+    pid = _as_int(lease.get("wrapper_pid"))
+    if os.name != "nt":
+        return _wrapper_is_running(pid)
+    if pid is None:
+        return False
+    running = _windows_running_process(pid)
+    if running is None:
+        return False
+    expected_birth = _as_int(lease.get("wrapper_birth"))
+    if expected_birth is not None and running.birth is not None and running.birth != expected_birth:
+        return False
+    expected_image = lease.get("wrapper_image")
+    if isinstance(expected_image, str) and expected_image and running.image is not None:
+        if running.image != expected_image.lower():
+            return False
+    elif expected_birth is None:
+        # Windows recycles process IDs quickly; reject processes born after an older record.
+        created_at = lease.get("created_at")
+        if isinstance(created_at, (int, float)) and not isinstance(created_at, bool) and running.birth is not None:
+            started_at = (running.birth - _WINDOWS_EPOCH_TICKS) / _WINDOWS_TICKS_PER_SECOND
+            if started_at > float(created_at) + 2.0:
+                return False
+        if running.image is not None and "python" not in running.image and running.image != "py.exe":
+            return False
+    return True
+
+
+def _unlink_lease(lease: Mapping[str, object]) -> None:
+    path = lease.get("_path")
+    if isinstance(path, str):
+        try:
+            Path(path).unlink()
+        except OSError:
+            pass
 
 
 def _tree(root: ProcessRecord, records: Sequence[ProcessRecord]) -> list[ProcessRecord]:
