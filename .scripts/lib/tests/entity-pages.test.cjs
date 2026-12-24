@@ -98,6 +98,50 @@ test('meetingLinkTarget writes a link both a Markdown reader and Obsidian open',
   );
 });
 
+// Source: CommonMark 0.31.2. Section 6.3: link text may hold square brackets
+// only when they are balanced or backslash-escaped, and code spans "bind more
+// tightly than the brackets in link text". Section 2.4: backslash escapes "do
+// not work in code blocks, code spans", so a backslash added between backticks
+// would show. Section 6.1: a run of backticks closes only at a run as long.
+test('meetingRow writes a title so a Markdown reader shows it as typed', () => {
+  const { meetingRow } = require('../entity-pages.cjs');
+  const row = (title) => meetingRow(title, 'note.md', '2026-12-07');
+
+  assert.equal(row('Review draft] v2'), '- [Review draft\\] v2](note.md) — 2026-12-07');
+  assert.equal(row('Move to D:\\'), '- [Move to D:\\\\](note.md) — 2026-12-07');
+  assert.equal(row('Fix `rows[0]` bug'), '- [Fix `rows[0]` bug](note.md) — 2026-12-07');
+  // A lone backtick opens nothing, so the bracket after it still counts.
+  assert.equal(row('Tick ` then ]'), '- [Tick ` then \\]](note.md) — 2026-12-07');
+  // The single backtick sits inside the pair of doubled ones.
+  assert.equal(row('``a ` ]`` ]'), '- [``a ` ]`` \\]](note.md) — 2026-12-07');
+});
+
+// Source: the same sections. A row already on a page may hold escapes Dex or a
+// person wrote; doubling those would show a backslash that is not in the title.
+test('repairMeetingRows escapes a stray bracket once and keeps escapes already there', (t) => {
+  const { repairMeetingRows } = require('../entity-pages.cjs');
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-meeting-rows-'));
+  t.after(() => fs.rmSync(vault, { recursive: true, force: true }));
+  const page = path.join(vault, 'People', 'Rita_Lee.md');
+  fs.mkdirSync(path.dirname(page));
+  fs.writeFileSync(path.join(vault, 'note.md'), '# Note\n');
+  const rows = (...words) => words
+    .map((shown) => `- [${shown}](../note.md) — 2026-12-07`)
+    .join('\n');
+
+  const repaired = repairMeetingRows(
+    rows('Review draft] v2', '\\[EXT\\] Acme sync', 'Move to D:\\', 'Plan \\* v2', 'Fix `rows[0]` bug'),
+    page,
+    vault,
+  );
+
+  assert.equal(
+    repaired,
+    rows('Review draft\\] v2', '\\[EXT\\] Acme sync', 'Move to D:\\\\', 'Plan \\* v2', 'Fix `rows[0]` bug'),
+  );
+  assert.equal(repairMeetingRows(repaired, page, vault), repaired);
+});
+
 test('skipped person page warning names the page', () => {
   const { skippedPersonPageWarning } = require('../entity-pages.cjs');
   const warning = skippedPersonPageWarning(

@@ -53,8 +53,9 @@ const PARENT_HOPS_TO_VAULT_FOLDER_RE = new RegExp(
 );
 // A meeting row as Dex writes it: a list item holding one link, then a dash
 // and the meeting's date. The target runs to the last bracket before the date,
-// because older rows hold file names with spaces and brackets unencoded.
-const MEETING_ROW_SOURCE = String.raw`^([ \t]*[-*+][ \t]+\[.*?\]\()(.+)(\)[ \t]+—[ \t]+\d{4}-\d{2}-\d{2}[ \t]*\r?)$`;
+// because older rows hold file names with spaces and brackets unencoded. The
+// link's words end at the first `](`, wherever older rows hold stray brackets.
+const MEETING_ROW_SOURCE = String.raw`^([ \t]*[-*+][ \t]+\[)(.*?)\]\((.+)(\)[ \t]+—[ \t]+\d{4}-\d{2}-\d{2}[ \t]*\r?)$`;
 
 function emptyResult() {
   return {
@@ -111,10 +112,48 @@ function meetingLinkTarget(pagePath, notePath) {
     .join('/');
 }
 
-function withMeetingLinkTarget(row, target) {
+// A Markdown reader ends a link's words at a closing square bracket that has
+// no opener, starts the link late at an opener that has no closer, and reads a
+// backslash before the last bracket as hiding it. A backslash before each of
+// the three makes a reader show it as typed. Words between backticks stay as
+// they are: a reader ignores brackets there and would show an added backslash.
+// `typed` words come from a note's title. Words already on a page may hold
+// escapes Dex or a person wrote, so there a backslash keeps the character
+// after it and the pair stays.
+function escapeLinkWords(words, typed) {
+  const text = String(words);
+  let escaped = '';
+  for (let at = 0; at < text.length;) {
+    const char = text[at];
+    if (char === '`') {
+      const fence = /^`+/.exec(text.slice(at))[0];
+      const afterFence = at + fence.length;
+      const closing = new RegExp(`(?<!\`)${fence}(?!\`)`).exec(text.slice(afterFence));
+      const end = closing ? afterFence + closing.index + fence.length : afterFence;
+      escaped += text.slice(at, end);
+      at = end;
+    } else if (char === '\\' && !typed && at + 1 < text.length) {
+      escaped += text.slice(at, at + 2);
+      at += 2;
+    } else {
+      escaped += '\\[]'.includes(char) ? `\\${char}` : char;
+      at += 1;
+    }
+  }
+  return escaped;
+}
+
+function meetingRow(title, target, date) {
+  return `- [${escapeLinkWords(title, true)}](${target}) — ${date}`;
+}
+
+// A row queued by a version that sent no title holds the title as typed.
+function queuedMeetingRow(row, target) {
   return String(row).replace(
     new RegExp(MEETING_ROW_SOURCE),
-    (_row, opening, _written, closing) => `${opening}${target}${closing}`,
+    (_row, opening, typed, _written, closing) => (
+      `${opening}${escapeLinkWords(typed, true)}](${target}${closing}`
+    ),
   );
 }
 
@@ -150,9 +189,11 @@ function writtenMeetingNote(written, pagePath, vaultRoot) {
 function repairMeetingRows(text, pagePath, vaultRoot) {
   return String(text).replace(
     new RegExp(MEETING_ROW_SOURCE, 'gm'),
-    (row, opening, written, closing) => {
+    (row, opening, shown, written, closing) => {
       const note = writtenMeetingNote(written, pagePath, vaultRoot);
-      return note ? `${opening}${meetingLinkTarget(pagePath, note)}${closing}` : row;
+      return note
+        ? `${opening}${escapeLinkWords(shown, false)}](${meetingLinkTarget(pagePath, note)}${closing}`
+        : row;
     },
   );
 }
@@ -1036,8 +1077,9 @@ module.exports = {
   rewriteRelativeMeetingLinks,
   hasOlderMeetingLink,
   meetingLinkTarget,
+  meetingRow,
+  queuedMeetingRow,
   repairMeetingRows,
-  withMeetingLinkTarget,
   skippedPersonPageWarning,
   unreadablePersonPageWarning,
   upsertFrontmatter, renderPersonPage, renderCompanyPage,

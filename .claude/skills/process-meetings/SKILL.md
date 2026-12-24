@@ -309,6 +309,7 @@ For each participant in synced meetings:
 5. **If page exists, add meeting to Recent Interactions:**
    - Read existing page
    - Add new meeting link under "## Recent Interactions". Write it so it opens from the person page: the note's path from the page's own folder, with each space written as `%20` and each round bracket as `%28` or `%29`; leave other punctuation, such as `&`, as it is. `00-Inbox/Meetings/2026-12-12 - Pricing review.md` is linked as `../../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`
+   - In the meeting title, write a backslash before each square bracket (`\[`, `\]`): a stray one otherwise shows the whole line as plain text
    - If the meeting is already listed, however its link is written, add nothing
    - Keep max 20 entries (remove oldest if needed)
    - Update "Last Interaction" in frontmatter

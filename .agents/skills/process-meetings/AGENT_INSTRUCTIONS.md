@@ -194,6 +194,8 @@ For each participant in synced meetings:
    it is. A person page sits three folders below the top of the vault, so the
    note `00-Inbox/Meetings/2026-12-12 - Pricing review.md` is linked as
    `../../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`.
+   In the title, write a backslash before each square bracket (`\[`, `\]`):
+   a stray one otherwise shows the whole line as plain text.
    Keep a maximum of 20 entries, removing the oldest, and update
    `last_interaction` in the frontmatter. If a line for that meeting note is
    already present, however its link is written, change nothing — the same

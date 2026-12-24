@@ -105,6 +105,25 @@ turns down.
 
 If a tool you built earlier never started, ask Dex to connect it again the way
 `/create-mcp` now does.
+### A square bracket in a meeting title no longer breaks its link
+
+When you process a meeting, Dex adds a line to each attendee's page that links
+to the meeting note. If the title held a square bracket without its partner,
+such as "Review draft] v2", that line showed as plain text with the note's
+address spelled out, or only part of the title was a link. A title ending in a
+backslash, such as "Move to D:\", did the same.
+
+**What this fixes for you:**
+
+* **The whole title is the link, shown as you typed it**, and it opens the
+  meeting note.
+* **Older lines are put right too**, the next time Dex adds a meeting to that
+  page. Until then the page stays as it is.
+* **A line whose note has been moved or deleted is left alone.**
+
+In Obsidian's editing view, a title with a square bracket in it can show with
+an extra pair of brackets around it. Hold Ctrl (Cmd on a Mac) and click to open
+it there; in reading view one click opens it.
 
 ### Links on a new company page open the note straight away
 
