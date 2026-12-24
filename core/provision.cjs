@@ -1203,7 +1203,13 @@ function provisionInstallerConfig(options, vaultRoot, reporter, transaction = nu
     const mcp = configuredMcp(vaultRoot);
     if (options.enableQmd === true) {
       mcp.mcpServers ||= {};
-      mcp.mcpServers.qmd = { command: 'qmd', args: ['mcp'] };
+      // Nothing answers there, so qmd's query tool cannot start a model download unasked.
+      const nowhere = 'http://127.0.0.1:9/';
+      mcp.mcpServers.qmd = {
+        command: 'qmd',
+        args: ['mcp'],
+        env: { HF_ENDPOINT: nowhere, MODEL_ENDPOINT: nowhere },
+      };
     }
     writeIfMissing(
       mcpPath,

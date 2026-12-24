@@ -120,6 +120,22 @@ a throwaway copy, and that part never started on Windows.
   scan could be stopped after 35 seconds although it is allowed 60. It now gets
   the full time.
 
+### The search tool itself can no longer start a hidden download
+
+Search by meaning comes with its own search tool, which your assistant can use
+directly. If one of the AI models was missing, a single question through that
+tool could start a download of more than 1 GB that you had not asked for.
+
+**What this fixes for you:**
+
+* **The search tool only uses models you already have.** Downloads happen when
+  you run `/enable-semantic-search`, not in the middle of a question.
+* **Your searches stay the same** if search by meaning is already set up.
+
+If you set up search by meaning before this update, run
+`/enable-semantic-search` once more, then restart your editor. Updating Dex does
+not change the search tool's settings on its own.
+
 ### Dex tells you when a goal's ID is just in the wrong place
 
 When you asked Dex to add missing IDs to your quarter goals, it could say a

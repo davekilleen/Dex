@@ -1509,8 +1509,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/enable-semantic-search/SKILL.md",
-        "sha256": "4bd09eb04cf12431b5f1336ef99918103dd182668bc57fddd9ece5673625dc23",
-        "byte_size": 19387
+        "sha256": "69bb6d7bdaaef35292d31a5a82db54d5c1cc0a0946fc72c38e891c5917ab5325",
+        "byte_size": 20957
       },
       "value": "Makes the person's own notes searchable by meaning rather than exact wording, on their own machine \u2014 so looking for \u201ccustomer churn\u201d still finds the note that said \u201cpeople keep leaving\u201d.",
       "jobs_served": [
