@@ -89,7 +89,7 @@ Dex's update service previews product changes and protects personal content thro
 | --- | --- |
 | Install (Git Bash `install.sh`) | Preview — works on a clean Windows 11 with python.org 3.12/3.13, using the [command above](#quick-install-claude-code-or-cursor) |
 | First setup and daily use (notes, tasks, MCP tools) | Preview |
-| `/dex-update` and `/dex-rollback` | Not yet — a fix for how Dex read and wrote its own record files on Windows is in progress |
+| `/dex-update` and `/dex-rollback` | Preview — both work on a copy installed with the [command above](#quick-install-claude-code-or-cursor), from version 1.97.23 on. Any other copy: [install a fresh one and keep your notes](docs/windows-fresh-install.md) |
 | Connected-service keys (`.env`) and trusted local MCPs | Not yet — Windows file-permission checks are in progress |
 | Older vaults (before v1.80) moving to the current update engine | Not on Windows — start from a fresh install |
 | Calendar, background meeting sync, launch-at-login jobs | Mac only |
@@ -331,7 +331,7 @@ This usually means Git for Windows changed Dex's files while downloading them, s
 
 ### Windows: "this Dex copy's update engine doesn't match its release information"
 
-You have hit the record-file line-ending problem above; the fix arrives with the next release and repairs itself. Nothing in your notes is affected.
+Dex's own record files do not match the version you have. Your notes are not affected. If your Dex is older than version 1.97.23, an update cannot put this right: [install a fresh copy and keep your notes](docs/windows-fresh-install.md). Otherwise run `/dex-doctor`.
 
 ---
 
