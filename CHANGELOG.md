@@ -82,6 +82,18 @@ installed some tools' add-ons where they could not be found again.
 
 If you added a tool this way before and it never showed up, ask Dex to add it
 again with `/integrate-mcp`.
+### Your first priority of the week goes where you expect it
+
+A new week page comes with three blank lines, numbered 1 to 3, for your
+priorities. When you asked Dex to add one, it left those lines empty and wrote
+the priority further down, below the dividing line.
+
+**What this fixes for you:**
+
+* **New priorities fill the blank lines in order.** The first goes on line 1,
+  the next on line 2, and so on.
+* **Lines you have filled in yourself stay as you wrote them.** Dex uses the
+  next blank one.
 
 ### A full disk no longer makes setup start over
 
