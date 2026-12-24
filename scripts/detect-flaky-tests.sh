@@ -9,6 +9,7 @@ RUN2_OUT="$REPORT_DIR/run2.txt"
 RUN1_FAIL="$REPORT_DIR/run1_failed.txt"
 RUN2_FAIL="$REPORT_DIR/run2_failed.txt"
 DIFF_OUT="$REPORT_DIR/flaky_diff.txt"
+REPEATED_OUT="$REPORT_DIR/repeated_failures.txt"
 
 run_pytest_pass() {
   local label="$1"
@@ -21,8 +22,8 @@ run_pytest_pass() {
     status=$?
   fi
 
-  # pytest exit 1 means tests ran and at least one failed, which this detector
-  # intentionally tolerates so it can compare deterministic vs flaky failures.
+  # pytest exit 1 means tests ran and at least one failed. That does not stop
+  # here: the second pass tells a steady failure from a flaky one.
   if [ "$status" -eq 5 ]; then
     echo "Flaky-test detector $label collected no tests; refusing a false green." >&2
     cat "$output" >&2
@@ -62,19 +63,36 @@ run_pytest_pass() {
   fi
 }
 
+# A test whose fixture breaks is reported as ERROR, not FAILED, and pytest still
+# exits 1. The "core/" keeps out captured log lines, which also start with ERROR.
+list_failures() {
+  sed -nE 's/^(FAILED|ERROR) (core\/[^ ]+).*/\2/p' "$1" | sort -u
+}
+
 echo "Running flaky-test detector (pass 1)..."
 run_pytest_pass "pass 1" "$RUN1_OUT"
-grep -E '^FAILED ' "$RUN1_OUT" | awk '{print $2}' | sort -u >"$RUN1_FAIL" || true
+list_failures "$RUN1_OUT" >"$RUN1_FAIL"
 
 echo "Running flaky-test detector (pass 2)..."
 run_pytest_pass "pass 2" "$RUN2_OUT"
-grep -E '^FAILED ' "$RUN2_OUT" | awk '{print $2}' | sort -u >"$RUN2_FAIL" || true
+list_failures "$RUN2_OUT" >"$RUN2_FAIL"
 
-if diff -u "$RUN1_FAIL" "$RUN2_FAIL" >"$DIFF_OUT"; then
-  echo "No flaky test signature detected across two runs."
-  exit 0
+verdict=0
+
+comm -12 "$RUN1_FAIL" "$RUN2_FAIL" >"$REPEATED_OUT"
+if [ -s "$REPEATED_OUT" ]; then
+  echo "Tests failed in both passes. See $REPEATED_OUT"
+  cat "$REPEATED_OUT"
+  verdict=1
 fi
 
-echo "Potential flaky tests detected. See $DIFF_OUT"
-cat "$DIFF_OUT"
-exit 1
+if ! diff -u "$RUN1_FAIL" "$RUN2_FAIL" >"$DIFF_OUT"; then
+  echo "Potential flaky tests detected. See $DIFF_OUT"
+  cat "$DIFF_OUT"
+  verdict=1
+fi
+
+if [ "$verdict" -eq 0 ]; then
+  echo "No test failed in either pass."
+fi
+exit "$verdict"

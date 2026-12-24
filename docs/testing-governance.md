@@ -45,10 +45,12 @@ suite; deliberately slow or large cases use `@pytest.mark.fuzz` and run in
 `nightly-quality.yml`.
 
 The nightly run also runs the ordinary suite twice on Linux through
-`scripts/detect-flaky-tests.sh` and fails when the two passes fail different
-tests. A test that fails in both passes does not fail that step, so read the
-pass output in the `nightly-quality-artifacts` upload when the step is green
-but a failure is suspected. The job checks out the full history and tags,
+`scripts/detect-flaky-tests.sh` and fails when any test fails or cannot be set
+up. The step names the tests that failed in both passes, which are steady
+failures, apart from those that failed in only one, which are flaky. Pull
+request checks run this suite on macOS, so a steady failure here can be one that
+only Linux shows. The full output of each pass is in the
+`nightly-quality-artifacts` upload. The job checks out the full history and tags,
 because the historic-release tests check out old releases by commit and tag.
 A test that commits in a repository it creates sets that repository's author:
 a Linux runner has no author for git to fall back on.
