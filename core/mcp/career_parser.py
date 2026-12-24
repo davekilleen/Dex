@@ -283,9 +283,18 @@ def find_competency_headings(content: str, level: int = 3) -> List[str]:
     return headings
 
 
-def extract_bullet_list_under_heading(content: str, heading: str) -> List[str]:
+# Any Markdown list marker. The lookahead keeps a "* * *" divider from counting.
+ANY_LIST_MARKER = r'(?:[-*+]|\d{1,2}[.)])\s+(?=.*\w)'
+
+
+def extract_bullet_list_under_heading(content: str, heading: str, marker: str = '- ') -> List[str]:
     """
     Extract bullet list that appears under a specific heading.
+    
+    Args:
+        content: Markdown content
+        heading: Heading text without ### markers
+        marker: Pattern an item starts with
     """
     # Find the heading
     heading_pattern = rf'###\s+{re.escape(heading)}\s*\n(.*?)(?=\n###|\n##|\Z)'
@@ -299,12 +308,38 @@ def extract_bullet_list_under_heading(content: str, heading: str) -> List[str]:
     items = []
     for line in section.split('\n'):
         line = line.strip()
-        if line.startswith('- '):
-            item = line[2:].strip()
+        if match := re.match(marker, line):
+            item = line[match.end():].strip()
             if item:
                 items.append(item)
     
     return items
+
+
+def extract_plain_list_competencies(section: str) -> List[Dict[str, Any]]:
+    """
+    Turn a section's plain list into competencies, one per top-level item.
+    
+    Items indented further than the first become requirements of the item above them.
+    """
+    competencies = []
+    top_indent = None
+    for line in section.split('\n'):
+        match = re.match(rf'(\s*){ANY_LIST_MARKER}(.+)', line)
+        if not match:
+            continue
+        indent, text = len(match.group(1)), match.group(2).strip()
+        if top_indent is None:
+            top_indent = indent
+        if indent > top_indent:
+            competencies[-1]["target_level_requirements"].append(text)
+        else:
+            competencies.append({
+                "category": text,
+                "target_level_requirements": [text]
+            })
+    
+    return competencies
 
 
 # ============================================================================
@@ -461,18 +496,27 @@ def parse_ladder_file(filepath: Path) -> Dict[str, Any]:
     target_section_heading = f"## Target Level: {target_level}" if target_level else "## Target Level"
     target_section = extract_section(content, target_section_heading)
     
-    # Parse competencies (### headings under target level)
+    # Parse competencies (### headings under target level). Other list markers
+    # are tried only when dashes find nothing, so a ladder that already reads
+    # keeps exactly the skills it had.
     competencies = []
     comp_names = find_competency_headings(target_section, level=3)
     
-    for comp_name in comp_names:
-        requirements = extract_bullet_list_under_heading(target_section, comp_name)
-        
-        if requirements:  # Only include competencies with requirements
-            competencies.append({
-                "category": comp_name,
-                "target_level_requirements": requirements
-            })
+    for marker in ('- ', ANY_LIST_MARKER):
+        for comp_name in comp_names:
+            requirements = extract_bullet_list_under_heading(target_section, comp_name, marker)
+            
+            if requirements:  # Only include competencies with requirements
+                competencies.append({
+                    "category": comp_name,
+                    "target_level_requirements": requirements
+                })
+        if competencies:
+            break
+    
+    # career-setup keeps a plain list when the person names no categories.
+    if not competencies:
+        competencies = extract_plain_list_competencies(target_section)
     
     return {
         "filepath": str(filepath),
