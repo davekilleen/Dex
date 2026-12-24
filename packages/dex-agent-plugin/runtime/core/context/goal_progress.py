@@ -30,8 +30,14 @@ from typing import Any
 GOAL_ID_QUARTER_PATTERN = r'(?:Q\d+-\d{4}|FY\d{2,4}-Q\d+)'
 GOAL_ID_PATTERN = GOAL_ID_QUARTER_PATTERN + r'-goal-\d+'
 
+# A status word may sit just before a goal's ID: "... · Moving ^Q4-2026-goal-4".
+# It is skipped so the ID after it is still read.
+_STATUS_BEFORE_ID = r'(?:\s+·\s+(?i:Not started|Moving|Slipping|At risk|Done))?'
+
 HEADING_GOAL_RE = re.compile(
-    r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*(?:\s+\^(' + GOAL_ID_PATTERN + r'))?'
+    r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*'
+    + _STATUS_BEFORE_ID
+    + r'(?:\s+\^(' + GOAL_ID_PATTERN + r'))?'
 )
 # The goal line Dex's desktop app writes: "- Title · Moving ^Q4-2026-goal-4",
 # flush left with its details nested below. The ID must end the line, and a
@@ -42,8 +48,8 @@ BULLETED_GOAL_RE = re.compile(
     r'(?!(?:\*\*)?(?i:Parent|Feeds|Quarterly goal|Career goal|Status|Lives in):)'
     r'(?P<title>.+?)'
     r'(?:\s+—\s+\*\*(?P<pillar>.+?)\*\*)?'
-    r'(?:\s+·\s+(?i:Not started|Moving|Slipping|At risk|Done))?'
-    r'\s+\^(?P<goal_id>' + GOAL_ID_PATTERN + r')\s*$'
+    + _STATUS_BEFORE_ID
+    + r'\s+\^(?P<goal_id>' + GOAL_ID_PATTERN + r')\s*$'
 )
 
 # Bold labels that belong to the goal itself. Any other bold label that ends

@@ -9,6 +9,23 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### A goal keeps its links when its heading shows a status
+
+If you typed a status such as "· Moving" on a quarter goal's heading, in front
+of the goal's ID, Dex stopped recognising that ID. It told you the goal had no
+ID and could not say which weekly priorities or tasks belonged to it.
+
+**What this fixes for you:**
+
+* **Dex still knows which goal it is.** A heading that shows Not started,
+  Moving, Slipping, At risk or Done keeps its ID, so the goal's weekly
+  priorities and tasks stay linked to it.
+* **A new goal gets an ID of its own.** Before, the next goal you created could
+  be given the same ID as the goal with the status, so the two shared every
+  link.
+* **Dex no longer asks you to repair a heading that is fine.** It used to say
+  the goal had no ID, or ask you to move the ID.
+
 ### A full disk no longer makes setup start over
 
 Dex keeps your setup answers as you go, so you can stop and pick up where you
