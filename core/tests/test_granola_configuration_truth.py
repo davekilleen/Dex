@@ -103,6 +103,7 @@ def test_install_instructions_detect_the_app_without_claiming_connection() -> No
     assert "needs a Granola Business API key" in install_text
 
 
+@pytest.mark.usefixtures("hide_installed_granola")
 def test_onboarding_granola_detection_checks_the_application(monkeypatch, tmp_path: Path) -> None:
     app_path = tmp_path / "Granola.app"
     monkeypatch.setattr(onboarding_server.platform, "system", lambda: "Darwin")

@@ -289,6 +289,7 @@ def test_onboarding_check_granola_uses_windows_locator(monkeypatch) -> None:
     assert detected["setup"] == "/granola-setup"
 
 
+@pytest.mark.usefixtures("hide_installed_granola")
 def test_onboarding_granola_detection_checks_the_application(monkeypatch, tmp_path: Path) -> None:
     app_path = tmp_path / "Granola.app"
     monkeypatch.setattr(onboarding_server.platform, "system", lambda: "Darwin")
