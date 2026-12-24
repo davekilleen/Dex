@@ -274,13 +274,18 @@ The same job also checked out a single commit with no tags, so the tests that
 check out old releases or read release tags failed in it every night: 53 of
 them in October, 83 by December. Four more could not commit in a fixture
 repository because git on a Linux runner has no author to fall back on. Those were repeatable failures, which this step
-allows, so they would have stayed invisible once the floor was fixed. The job
+allowed at the time, so they would have stayed invisible once the floor was fixed. The job
 now fetches the full history and the fixture sets its own author.
 
 The first complete comparison, run on a Mac, found a test that failed in only
 one pass: the stand-in connector behind `core/tests/test_mcp_session_lifecycle.py`
 wrote its marker file twice, and a reader could catch it empty in between. It
 now writes once.
+
+Once a hosted run had passed with no failures in either pass, the step was made
+to fail on a repeated failure too *(2026-12-24)*. It had also ignored tests
+whose setup broke, which pytest lists as `ERROR` and not `FAILED`; it now
+counts both.
 
 This is the lesson recorded under F1 a second time: **a gate that has never
 once passed is as broken as a gate that has never once failed.** A step that is
