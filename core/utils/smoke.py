@@ -140,6 +140,10 @@ MCP_ONCE_CONSENT_DETAIL = "valid fresh single-use consent token is required"
 MCP_ONCE_TOKEN_PREFIX = "dex-mcp-once-consent-"
 MCP_ONCE_TOKEN_MAX_AGE_SECONDS = 120.0
 TRUSTED_GIT_CANDIDATES = (Path("/usr/bin/git"), Path("/bin/git"))
+TOPOLOGY_RELATIVE = Path("System/.dex/topology.json")
+BRAIN_GIT_RELATIVE = Path(".dex/brain.git")
+BRAIN_MARKER_NAME = "dex-brain-v2"
+INSTALLED_RELEASE_REF = "refs/dex/installed"
 RUNNER_EXTERNAL_RELATIVES = frozenset(
     {Path("packages/dex-contracts/dist/portable-vault.contract.json")}
 )
@@ -197,10 +201,25 @@ def _trusted_git() -> str | None:
     return None
 
 
+def _keeps_release_in_brain_history(repo_root: Path) -> bool:
+    """Whether this copy's Dex release lives in ``.dex/brain.git``.
+
+    An installed copy's own ``.git`` holds only the person's notes, so nothing
+    about Dex's release can be read from it.
+    """
+    topology = _topology_json(repo_root / TOPOLOGY_RELATIVE)
+    return topology is not None and topology.get("topology") == "brain-vault-split"
+
+
 def _git_command(repo_root: Path, *arguments: str) -> list[str] | None:
     executable = _trusted_git()
     if executable is None:
         return None
+    history = (
+        [f"--git-dir={repo_root / BRAIN_GIT_RELATIVE}"]
+        if _keeps_release_in_brain_history(repo_root)
+        else []
+    )
     return [
         executable,
         "-c",
@@ -215,6 +234,7 @@ def _git_command(repo_root: Path, *arguments: str) -> list[str] | None:
         "submodule.recurse=false",
         "-C",
         str(repo_root),
+        *history,
         *arguments,
     ]
 
@@ -964,7 +984,7 @@ def _block_python_network() -> None:
 
 def _tracked_runner_relatives(source_root: Path) -> tuple[Path, ...]:
     relatives = RUNNER_FALLBACK_RELATIVES
-    tracked = _git_tree_paths(source_root, "HEAD")
+    tracked = _git_tree_paths(source_root, _tracked_treeish(source_root))
     if tracked is None:
         return relatives
     runtime_paths = tuple(
@@ -972,6 +992,10 @@ def _tracked_runner_relatives(source_root: Path) -> tuple[Path, ...]:
         for relative in sorted(tracked)
         if _is_runner_runtime_path(relative)
     )
+    if _keeps_release_in_brain_history(source_root) and not set(relatives) <= set(runtime_paths):
+        # The program running now needs a file its recorded release lacks, as
+        # after an interrupted update. A snapshot without it could load nothing.
+        return relatives
     return runtime_paths or relatives
 
 
@@ -1117,10 +1141,15 @@ def _runner_file_matches_source(
                 os.close(descriptor)
 
 
-def _materialize_runner(destination: Path) -> Path:
+def _materialize_runner(
+    destination: Path,
+    *,
+    listed: Callable[[Path], tuple[Path, ...]] | None = None,
+) -> Path:
     """Snapshot the installed core generation away from the writable checkout."""
     source_root = RUNNER_ROOT
-    relatives = tuple(sorted(_tracked_runner_relatives(source_root)))
+    list_relatives = listed or _tracked_runner_relatives
+    relatives = tuple(sorted(list_relatives(source_root)))
 
     for relative in relatives:
         if (
@@ -1136,12 +1165,39 @@ def _materialize_runner(destination: Path) -> Path:
         source = source_root / relative
         _ensure_safe_source(source, source_root)
         _copy_runner_file(source_root, relative, destination / relative)
-    if tuple(sorted(_tracked_runner_relatives(source_root))) != relatives:
+    if tuple(sorted(list_relatives(source_root))) != relatives:
         raise JourneySafetySkip("tracked runner paths changed during snapshot")
     for relative in relatives:
         if not _runner_file_matches_source(source_root, relative, destination):
             raise JourneySafetySkip(f"tracked runner file changed during snapshot: {relative}")
     return destination
+
+
+def _materialize_installed_runner(temporary: Path) -> Path:
+    """Snapshot the runner, keeping an installed copy's read-only checks alive.
+
+    An installed copy lists every file of its release, so one the person
+    deleted or replaced with a link stops the full snapshot. The few files the
+    smoke program itself needs still make a snapshot the release gate reads as
+    different, which leaves Dex-owned code unrun and lets the other checks report.
+    """
+    try:
+        return _materialize_runner(temporary / "runner")
+    except JourneySafetySkip:
+        if not _keeps_release_in_brain_history(RUNNER_ROOT):
+            raise
+    return _materialize_runner(
+        temporary / "minimal-runner",
+        listed=lambda _source_root: RUNNER_FALLBACK_RELATIVES,
+    )
+
+
+def _is_release_snapshot_path(relative: Path) -> bool:
+    """Whether a release archive entry is ``core``, a runner file outside it, or its folder."""
+    return relative.parts[:1] == ("core",) or any(
+        relative == external or relative in external.parents
+        for external in RUNNER_EXTERNAL_RELATIVES
+    )
 
 
 def _materialize_release_core(
@@ -1150,12 +1206,23 @@ def _materialize_release_core(
     *,
     timeout_seconds: float,
 ) -> tuple[str | None, str]:
-    """Extract regular ``core`` files from the installed release Git tree."""
+    """Extract the regular runner files from the installed release Git tree."""
     channel = release_channel.read_channel(repo_root)
     reference = _git_release_ref(repo_root, channel)
     if reference is None:
-        return None, _missing_release_ref_reason(channel)
-    command = _git_command(repo_root, "archive", "--format=tar", reference, "--", "core")
+        return None, _missing_release_ref_reason(channel, repo_root=repo_root)
+    release_paths = _git_tree_paths(repo_root, reference)
+    if release_paths is None:
+        return None, f"release snapshot failed: {reference} could not be listed"
+    # ``git archive`` stops on a path the tree lacks, so only name the ones it holds.
+    external = sorted(
+        relative.as_posix()
+        for relative in RUNNER_EXTERNAL_RELATIVES
+        if relative.as_posix() in release_paths
+    )
+    command = _git_command(
+        repo_root, "archive", "--format=tar", reference, "--", "core", *external
+    )
     if command is None:
         return None, "trusted system git is unavailable"
     try:
@@ -1179,7 +1246,7 @@ def _materialize_release_core(
                     continue
                 if (
                     not parts
-                    or parts[0] != "core"
+                    or not _is_release_snapshot_path(Path(member.name))
                     or Path(member.name).is_absolute()
                     or any(part in {"", ".", ".."} for part in parts)
                     or (
@@ -1980,7 +2047,7 @@ def run_smoke(
             prefix="dex-smoke-runner-",
             dir=temporary_parent,
         ) as temporary:
-            runner_root = _materialize_runner(Path(temporary) / "runner")
+            runner_root = _materialize_installed_runner(Path(temporary))
             try:
                 _set_runtime_tree_writable(runner_root, writable=False)
                 results, harness_failed = _run_smoke_journeys(
@@ -2258,9 +2325,78 @@ def _journey_task_lifecycle(vault: Path, _release_root: Path) -> dict[str, str]:
     return {"verdict": "OK", "detail": "create_task and update_task_status preserved Tasks.md integrity"}
 
 
+def _path_has_link(root: Path, relative: Path) -> bool:
+    """Whether any part of ``relative`` under ``root`` is a symlink or a junction."""
+    current = root
+    for part in relative.parts:
+        current /= part
+        try:
+            if _is_link(os.lstat(current)):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _installed_release_commit(repo_root: Path) -> str | None:
+    """The release an installed copy runs, when every record of it agrees.
+
+    The updater writes the commit in three places. One that disagrees means the
+    copy was changed outside an update, so none of them is trusted.
+    """
+    if _path_has_link(repo_root, TOPOLOGY_RELATIVE) or _path_has_link(
+        repo_root, BRAIN_GIT_RELATIVE / BRAIN_MARKER_NAME
+    ):
+        return None
+    topology = _topology_json(repo_root / TOPOLOGY_RELATIVE)
+    marker = _topology_json(repo_root / BRAIN_GIT_RELATIVE / BRAIN_MARKER_NAME)
+    if (
+        topology is None
+        or marker is None
+        or topology.get("brainGitDir") != BRAIN_GIT_RELATIVE.as_posix()
+        or marker.get("role") != "brain"
+    ):
+        return None
+    command = _git_command(
+        repo_root, "rev-parse", "--verify", f"{INSTALLED_RELEASE_REF}^{{commit}}"
+    )
+    if command is None:
+        return None
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            env=_git_environment(repo_root),
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    commit = result.stdout.strip().lower()
+    if result.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", commit):
+        return None
+    recorded = (topology.get("installedRelease"), marker.get("installed"))
+    if any(not isinstance(value, str) or value.lower() != commit for value in recorded):
+        return None
+    return commit
+
+
+def _tracked_treeish(repo_root: Path) -> str | None:
+    """The Git tree naming the Dex files this copy runs."""
+    if _keeps_release_in_brain_history(repo_root):
+        return _installed_release_commit(repo_root)
+    return "HEAD"
+
+
 def _git_release_ref(repo_root: Path, channel: str | None = None) -> str | None:
     resolved_channel = channel or release_channel.read_channel(repo_root)
-    for ref in release_channel.release_ref_candidates(resolved_channel):
+    candidates = release_channel.release_ref_candidates(resolved_channel)
+    if candidates and _keeps_release_in_brain_history(repo_root):
+        # The updater checked this release against the channel before recording
+        # it, and a fresh install fetches no remote release ref to compare with.
+        return _installed_release_commit(repo_root)
+    for ref in candidates:
         verify_command = _git_command(repo_root, "rev-parse", "--verify", f"{ref}^{{commit}}")
         if verify_command is None:
             return None
@@ -2288,18 +2424,30 @@ def _git_release_ref(repo_root: Path, channel: str | None = None) -> str | None:
     return None
 
 
-def _missing_release_ref_reason(channel: str, *, server: bool = False) -> str:
-    if channel == "beta":
-        return "beta channel selected but no beta release found — staying on stable is safe"
+def _missing_release_ref_reason(
+    channel: str,
+    *,
+    server: bool = False,
+    repo_root: Path | None = None,
+) -> str:
     if channel == "missing-dependency":
         return "PyYAML isn't installed — Dex can't read your update channel setting"
     if channel == "invalid":
         return "couldn't verify your update channel"
     suffix = " to verify the server" if server else ""
+    if repo_root is not None and _keeps_release_in_brain_history(repo_root):
+        return (
+            "the installed Dex release could not be confirmed from "
+            f"{BRAIN_GIT_RELATIVE.as_posix()}{suffix}"
+        )
+    if channel == "beta":
+        return "beta channel selected but no beta release found — staying on stable is safe"
     return f"no upstream/release or origin/release ref is available{suffix}"
 
 
-def _git_tree_paths(repo_root: Path, treeish: str) -> set[str] | None:
+def _git_tree_paths(repo_root: Path, treeish: str | None) -> set[str] | None:
+    if treeish is None:
+        return None
     command = _git_command(
         repo_root,
         "ls-tree",
@@ -2337,11 +2485,13 @@ def _release_execution_reason(
     reference: str | None,
 ) -> str | None:
     if reference is None or release_root is None:
-        return _missing_release_ref_reason(release_channel.read_channel(repo_root))
+        return _missing_release_ref_reason(
+            release_channel.read_channel(repo_root), repo_root=repo_root
+        )
     if release_root.is_symlink() or not (release_root / "core").is_dir():
         return "the verified release snapshot is unavailable"
     reference_paths = _git_tree_paths(repo_root, reference)
-    head_paths = _git_tree_paths(repo_root, "HEAD")
+    head_paths = _git_tree_paths(repo_root, _tracked_treeish(repo_root))
     if reference_paths is None or head_paths is None:
         return f"Dex-owned core could not be compared with {reference}"
     reference_paths = frozenset(path for path in reference_paths if _is_runner_runtime_path(path))
@@ -2408,7 +2558,7 @@ def _script_is_unmodified(
     channel = release_channel.read_channel(repo_root)
     reference = reference or _git_release_ref(repo_root, channel)
     if reference is None:
-        return False, _missing_release_ref_reason(channel, server=True)
+        return False, _missing_release_ref_reason(channel, server=True, repo_root=repo_root)
     repo_relative = current.relative_to(repository).as_posix()
     command = _git_command(repo_root, "cat-file", "blob", f"{reference}:{repo_relative}")
     if command is None:

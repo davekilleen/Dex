@@ -23,6 +23,27 @@ session, even to people who don't use Slack.
   failed `slack-mcp` tool and you never set it up, ask Dex to remove it from this
   folder's tool list.
 
+### The deep health check really tries your tasks and connections
+
+The deep scan in `/dex-doctor` is meant to add a task, update it, and start the
+connections Dex comes with, all in a throwaway copy. In a normal Dex folder it
+never did. On every computer it said it could not try them safely, so a real
+fault there went unnoticed.
+
+**What this fixes for you:**
+
+* **Your tasks and Dex's own connections get a real test.** The scan tries each
+  one in the throwaway copy and tells you how it went. Your own files are left
+  alone.
+* **A broken one is named.** If adding a task fails, or a connection will not
+  start, the scan says which.
+* **Changed program files are still never run.** If Dex's own program files no
+  longer match the version you installed, the scan says so and does not start
+  them.
+* **A few connections are still not tried.** Pipedrive, the update checker and
+  most tools you add yourself read as "couldn't check", and so does the line that
+  sums up this part of the scan. That does not mean they are broken.
+
 ### Your connected tools close when Claude Code closes
 
 Some tools you connect to Dex could keep running out of sight after you closed
