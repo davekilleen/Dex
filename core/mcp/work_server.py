@@ -4429,6 +4429,8 @@ def migrate_quarterly_goals() -> Dict[str, Any]:
     existing_goals = parse_quarterly_goals(goals_file)
     goals_updated = 0
     headings_needing_manual_fix = []
+    misplaced_ids = 0
+    foreign_anchors = 0
 
     # Decide on the whole heading line, not just its last token. A heading may
     # already carry a valid goal ID somewhere other than straight after the
@@ -4452,6 +4454,7 @@ def migrate_quarterly_goals() -> Dict[str, Any]:
             # sits, name it rather than adding a second.
             readable = HEADING_GOAL_RE.match(line)
             if not (readable and readable.group(4)):
+                misplaced_ids += 1
                 headings_needing_manual_fix.append({
                     'line_number': i + 1,
                     'title': title,
@@ -4468,6 +4471,7 @@ def migrate_quarterly_goals() -> Dict[str, Any]:
 
         foreign = any_anchor_re.search(trailing)
         if foreign:
+            foreign_anchors += 1
             headings_needing_manual_fix.append({
                 'line_number': i + 1,
                 'title': title,
@@ -4503,9 +4507,14 @@ def migrate_quarterly_goals() -> Dict[str, Any]:
     }
     if headings_needing_manual_fix:
         result['headings_needing_manual_fix'] = headings_needing_manual_fix
+        causes = []
+        if misplaced_ids:
+            causes.append(f"{misplaced_ids} with a goal ID in the wrong place")
+        if foreign_anchors:
+            causes.append(f"{foreign_anchors} with an anchor that is not a goal ID")
         result['message'] += (
-            f"; {len(headings_needing_manual_fix)} heading(s) end with an anchor "
-            "that is not a goal ID and were left untouched"
+            f"; left {len(headings_needing_manual_fix)} heading(s) untouched: "
+            + ", ".join(causes)
         )
     return result
 
