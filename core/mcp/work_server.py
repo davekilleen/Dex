@@ -3716,7 +3716,8 @@ def _first_blank_top3_line(
 
 # A Markdown divider line, together with the blank lines above it.
 _DIVIDER_RE = re.compile(
-    r'(?:^[ \t]*\n)*^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$',
+    r'(?P<blank_lines>(?:^[ \t]*\n)*)'
+    r'^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$',
     re.MULTILINE,
 )
 _NUMBERED_LINE_RE = re.compile(r'^\d+\.', re.MULTILINE)
@@ -3725,23 +3726,31 @@ _NUMBERED_LINE_RE = re.compile(r'^\d+\.', re.MULTILINE)
 def _insert_above_top3_divider(content: str, priority_entry: str) -> Optional[str]:
     """Content with the entry between the Top 3 list and the divider under it.
 
-    None when Top 3 has no numbered list with a divider after it.
+    A Top 3 with no numbered line takes the entry above its first divider.
+    None when Top 3 has no such divider.
     """
     span = _top3_section_span(content)
     if not span:
         return None
     first_item = _NUMBERED_LINE_RE.search(content, *span)
-    if not first_item:
-        return None
-    divider = _DIVIDER_RE.search(content, first_item.end(), span[1])
+    divider = _DIVIDER_RE.search(
+        content, first_item.end() if first_item else span[0], span[1]
+    )
     if not divider:
         return None
-    above, below = content[:divider.start()], content[divider.start():]
-    # Markdown folds a numbered line into a plain paragraph right above it,
-    # unless a blank line separates the two.
-    last_block = re.split(r'\n[ \t]*\n', above)[-1]
-    gap = '' if _NUMBERED_LINE_RE.search(last_block) else '\n'
-    return f"{above}{gap}{priority_entry}\n{below}"
+    insert_at = divider.start()
+    last_block = re.split(r'\n[ \t]*\n', content[span[0]:insert_at])[-1]
+    gap = ''
+    if not _NUMBERED_LINE_RE.search(last_block):
+        # Markdown folds a numbered line into a plain paragraph right above it,
+        # unless a blank line separates the two. Deleting the list leaves two
+        # blank lines above the divider, and the first of them is that blank.
+        blank_lines = divider.group('blank_lines').splitlines(keepends=True)
+        if len(blank_lines) > 1:
+            insert_at += len(blank_lines[0])
+        else:
+            gap = '\n'
+    return f"{content[:insert_at]}{gap}{priority_entry}\n{content[insert_at:]}"
 
 
 def _priorities_on_live_list(
@@ -8338,8 +8347,8 @@ async def _handle_call_tool_inner(
         if quarterly_goal_id and quarterly_goal_id != 'operational':
             priority_entry += f"\n   - Quarterly goal: [{quarterly_goal_id}]"
         
-        # Fill a blank numbered line, else add under the list and above its
-        # divider, else add to the end of the Top 3 section
+        # Fill a blank numbered line, else add above the Top 3 divider (under
+        # the list, when there is one), else add to the end of the Top 3 section
         top3_span = _top3_section_span(content)
         above_divider = _insert_above_top3_divider(content, priority_entry)
         if blank_line:

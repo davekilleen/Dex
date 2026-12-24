@@ -190,6 +190,9 @@ the priority further down, below the dividing line.
 * **A fourth priority joins the other three.** Once the three lines are full,
   Dex adds the next one right under them, above the dividing line, and still
   reminds you that the list is meant to stay at three.
+* **Deleting the blank lines does not move your list.** If you removed the
+  three numbered lines, Dex starts the list again in the same place, above the
+  dividing line.
 
 ### A full disk no longer makes setup start over
 
