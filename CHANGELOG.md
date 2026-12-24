@@ -47,6 +47,7 @@ session and in `/dex-doctor` when nothing was wrong.
   folder has its own Task Manager running. Before, that kept the warning quiet.
 * **The fix for a true warning has not changed.** Dex still cannot start Task
   Manager for you. Start a new session.
+
 ### The deep health check can give you an all-clear
 
 The deep scan in `/dex-doctor` sums up its test of your tasks and connections in
