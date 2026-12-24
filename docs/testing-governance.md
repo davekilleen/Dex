@@ -55,6 +55,11 @@ because the historic-release tests check out old releases by commit and tag.
 A test that commits in a repository it creates sets that repository's author:
 a Linux runner has no author for git to fall back on.
 
+The fuzz tests, the 4,000-file benchmark and the security gate in the same job
+run even when the hook tests or the flaky-test step fail. They are skipped only
+when the job's setup fails or the run is cancelled. Any failed step still turns
+the run red.
+
 Python tests run against one disposable vault. `core/tests/session_vault.py` copies the
 fixture vault into the system temp folder and points `VAULT_PATH` at the copy, and the
 `conftest.py` of both `core/tests` and `core/mcp/tests` loads it. Either folder, or one

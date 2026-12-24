@@ -34,6 +34,7 @@ jobs:
           npm ci
 
       - name: Ensure scripts are executable
+        id: setup
         run: |
           chmod +x scripts/detect-flaky-tests.sh
           chmod +x scripts/security-gate.sh
@@ -45,13 +46,19 @@ jobs:
       - name: Flaky test detection
         run: bash scripts/detect-flaky-tests.sh
 
+      # GitHub skips a step after an earlier failure unless its condition says
+      # otherwise. These three checks need only the setup, so a failing test must
+      # not cost the night their results. That failure still turns the job red.
       - name: Property-based fuzz tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pytest core/tests/test_fuzz_properties.py -m fuzz -q
 
       - name: Large-vault performance benchmark
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python scripts/benchmark_large_vault.py --files 4000 --budget-seconds 8.0
 
       - name: Security gate
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: bash scripts/security-gate.sh
 
       - name: Upload flaky reports
