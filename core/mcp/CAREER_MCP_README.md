@@ -111,7 +111,11 @@ with a score of at least 0.35 count. The ladder itself and keyword fallback
 results do not count. `semantic_evidence` gives the qmd address, matching
 text and score; `semantic_search_used` means a match contributed to the answer.
 
-After the availability check, all skills share one 30-second search budget.
+If local search is installed but its models are not downloaded, Dex does not
+search and does not download them. `semantic_search_notice` then says that
+setup is unfinished and how to finish it.
+
+After these checks, all skills share one 30-second search budget.
 If it runs out, Dex keeps matches already found and still uses the goal and
 task tags for every skill.
 

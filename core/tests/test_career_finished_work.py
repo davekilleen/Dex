@@ -20,6 +20,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from core.mcp import career_server
+from core.tests.support.qmd_doctor import ALL_MODELS
 
 DESKTOP_GOALS = """# Quarter Goals
 
@@ -230,6 +231,9 @@ import json, os, sys
 args = sys.argv[1:]
 if args == ["status"]:
     sys.exit(0)
+if args == ["doctor"]:
+    sys.stdout.buffer.write(%(models)r.encode())
+    sys.exit(0)
 if args == ["collection", "show", "notes"]:
     print("  Path:     " + os.environ["VAULT_PATH"])
     sys.exit(0)
@@ -264,7 +268,7 @@ def test_skills_gap_names_the_note_a_semantic_search_matched(vault):
         encoding="utf-8",
     )
     binary = vault / "qmd"
-    binary.write_text(_QMD, encoding="utf-8")
+    binary.write_text(_QMD % {"models": ALL_MODELS}, encoding="utf-8")
     if os.name == "nt":
         (vault / "qmd.cmd").write_text(f'@"{sys.executable}" "{binary}" %*\n', encoding="utf-8")
     else:
