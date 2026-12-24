@@ -597,3 +597,79 @@ def test_a_bulleted_goals_nested_milestones_decide_whether_it_is_finished(vault,
     )
 
     assert [g["goal_id"] for g in _goal_candidates()] == ids
+
+
+# Intent: under a heading goal a sentence of success text ends at the next list
+# item, so the rating, skills, status and finish date below it are still read.
+DETAILS_RIGHT_UNDER_SUCCESS = (
+    "### 1. Renew Aurora — **Customers** ^Q4-2026-goal-1\n\n"
+    "**What success looks like:**\n"
+    "Aurora signs for another year.\n"
+    "- Agreed with finance in November\n"
+    "- **Impact level:** high\n"
+    "- **Skills developing:** Negotiation, Forecasting\n"
+    "- Status: Done\n"
+    "- History: 2026-12-18 Done by you\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("marker", "newline"),
+    [
+        pytest.param("-", "\n", id="dashes"),
+        pytest.param("*", "\r\n", id="asterisks-and-windows-line-endings"),
+    ],
+)
+def test_details_right_under_a_heading_goals_success_text_are_read(vault, marker, newline):
+    _write_goals(vault, DETAILS_RIGHT_UNDER_SUCCESS.replace("\n- ", f"\n{marker} "), newline)
+
+    found = [
+        (g["status"], g["completed_date"], g["impact_level"], g["skills_developed"])
+        for g in _goal_candidates()
+    ]
+
+    assert found == [("Done", "2026-12-18", "high", ["Negotiation", "Forecasting"])]
+
+
+def test_a_heading_goals_note_and_score_leave_out_the_list_under_its_success_text(vault):
+    (vault / "05-Areas/Career/Career_Ladder.md").write_text(LADDER, encoding="utf-8")
+    _write_goals(vault, DETAILS_RIGHT_UNDER_SUCCESS)
+
+    score = _call("promotion_readiness_score")
+    payload = _call(
+        "generate_evidence_from_work",
+        {"work_id": "Q4-2026-goal-1", "work_type": "quarterly_goal"},
+    )
+
+    note = Path(payload["file_path"])
+    assert score["score_breakdown"]["work_delivery"]["high_impact_goals_completed"] == 1
+    assert note.name == "2026-12-18-Renew_Aurora.md"
+    assert "## What I Did\n\nAurora signs for another year.\n\n---" in note.read_text(
+        encoding="utf-8"
+    )
+
+
+def test_success_text_written_as_a_list_is_kept_up_to_the_goals_own_details(vault):
+    """A list right below the label is the success text, not the next detail."""
+    _write_goals(
+        vault,
+        "### 1. Launch the partner portal — **Growth** ^Q4-2026-goal-2\n"
+        "**Status:** Done\n\n"
+        "**What success looks like:**\n"
+        "- Ten partners sign in during the first month.\n"
+        "- Requests about partner access fall by half.\n"
+        "- **Impact level:** high\n"
+        "- History: 2026-12-11 Done by you\n",
+    )
+
+    rated = [(g["impact_level"], g["completed_date"]) for g in _goal_candidates()]
+    payload = _call(
+        "generate_evidence_from_work",
+        {"work_id": "Q4-2026-goal-2", "work_type": "quarterly_goal"},
+    )
+
+    assert rated == [("high", "2026-12-11")]
+    assert (
+        "## What I Did\n\n- Ten partners sign in during the first month. "
+        "- Requests about partner access fall by half.\n\n---"
+    ) in Path(payload["file_path"]).read_text(encoding="utf-8")
