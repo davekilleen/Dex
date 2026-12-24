@@ -33,6 +33,7 @@ read it as part of the sentence.
   suggests which goal a weekly priority belongs to.
 * **A success sentence stays just that sentence.** The impact rating or notes
   listed under it no longer get mixed in and sway which goal Dex suggests.
+
 ### Dex's checkup tells you when search by meaning isn't fully set up
 
 Search by meaning needs three AI models on your computer. If one was missing,
