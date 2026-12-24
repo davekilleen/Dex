@@ -22,8 +22,9 @@ const {
   replaceMachineRegion,
   rewriteRelativeMeetingLinks,
   meetingLinkTarget,
+  meetingRow,
+  queuedMeetingRow,
   repairMeetingRows,
-  withMeetingLinkTarget,
 } = require('./entity-pages.cjs');
 
 const STORE_VERSION = 1;
@@ -375,7 +376,10 @@ function materializeHookIntent(operation, latest, intent, vaultRoot) {
     operation.path,
     path.resolve(vaultRoot, interaction.path),
   );
-  const interactionLine = withMeetingLinkTarget(interaction.line, linkTarget);
+  const typedTitle = typeof interaction.title === 'string' ? interaction.title.trim() : '';
+  const interactionLine = typedTitle
+    ? meetingRow(typedTitle, linkTarget, interaction.date)
+    : queuedMeetingRow(interaction.line, linkTarget);
   const alreadyListed = latest.includes(`](${linkTarget})`)
     || latest.includes(interaction.path);
   const entity = parseEntityPage(operation.path);
@@ -388,7 +392,7 @@ function materializeHookIntent(operation, latest, intent, vaultRoot) {
       id: typeof interaction.source_id === 'string' && interaction.source_id.trim()
         ? interaction.source_id.trim()
         : path.basename(interaction.path, '.md'),
-      title: titleMatch?.[1]?.trim() || path.basename(interaction.path, '.md'),
+      title: typedTitle || titleMatch?.[1]?.trim() || path.basename(interaction.path, '.md'),
     },
   };
   const { merged, lastTouched, rendered } = mergeTouchRecords(latest, [touch]);

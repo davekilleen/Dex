@@ -88,21 +88,45 @@ function meetingNote(vault, name = 'roadmap.md', granolaId = null, extraFrontmat
   return meeting;
 }
 
-// Follows each meeting row's link as a Markdown reader does: the target ends at
-// the first space, is percent-decoded and is looked for from the page's own
-// folder. Gives each row's link text with the vault path it reaches, or null
-// when it reaches no file. A row with no link is given whole, with null.
+// Finds a row's link as a Markdown reader does. A closing square bracket pairs
+// with the nearest opener still waiting, and the pair is a link only when a
+// target in round brackets follows at once; a backslash makes the character
+// after it plain. Gives the words the link shows and its target, which ends at
+// the first space, or null for a row a reader shows as raw text.
+function rowLink(row) {
+  const openers = [];
+  for (let at = 0; at < row.length; at += 1) {
+    if (row[at] === '\\') at += 1;
+    else if (row[at] === '[') openers.push(at);
+    else if (row[at] === ']' && openers.length > 0) {
+      const opener = openers.pop();
+      const target = /^\(((?:[^\s()]|\([^\s()]*\))+)\)/.exec(row.slice(at + 1));
+      if (target) {
+        return {
+          words: row.slice(opener + 1, at).replace(/\\([\\[\]])/g, '$1'),
+          target: target[1],
+        };
+      }
+    }
+  }
+  return null;
+}
+
+// Follows each meeting row's link as a Markdown reader does: the target is
+// percent-decoded and is looked for from the page's own folder. Gives the
+// words each row's link shows with the vault path it reaches, or null when it
+// reaches no file. A row with no link is given whole, with null.
 function whereMeetingRowsLead(vault, person) {
   return fs.readFileSync(person, 'utf8')
     .split('\n')
     .filter((row) => row.startsWith('- ['))
     .map((row) => {
-      const link = /^- \[([^\]]*)\]\(((?:[^\s()]|\([^\s()]*\))+)\)/.exec(row);
+      const link = rowLink(row);
       if (!link) return [row, null];
-      const note = path.resolve(path.dirname(person), decodeURIComponent(link[2]));
+      const note = path.resolve(path.dirname(person), decodeURIComponent(link.target));
       const fromVault = path.relative(vault, note).split(path.sep).join('/');
       const found = !fromVault.startsWith('..') && fs.existsSync(note) && fs.statSync(note).isFile();
-      return [link[1], found ? fromVault : null];
+      return [link.words, found ? fromVault : null];
     })
     .sort(([left], [right]) => (left < right ? -1 : 1));
 }
@@ -384,6 +408,7 @@ test('a deferred interaction rematerializes after a page edit and then lands', (
     kind: 'hook-interaction',
     interaction: {
       path: '00-Inbox/Meetings/roadmap.md',
+      title: 'Roadmap Review',
       line: ROADMAP_ROW,
       date: '2026-07-10',
       source_id: '00-Inbox/Meetings/roadmap.md',
@@ -595,7 +620,7 @@ function datedNote(vault, relative, title, date, extraFrontmatter = []) {
   fs.mkdirSync(path.dirname(meeting), { recursive: true });
   fs.writeFileSync(meeting, [
     '---',
-    `title: "${title}"`,
+    `title: ${JSON.stringify(title)}`,
     `date: ${date}`,
     ...extraFrontmatter,
     'attendees:',
@@ -692,6 +717,136 @@ test('rows written before the fix open their notes once a note is edited again',
     [lostRow, null],
     ['Acme kickoff', '00-Inbox/Meetings/2026-12-03/acme-kickoff.md'],
     ['Pricing review', '00-Inbox/Meetings/2026-12-12 - Pricing review.md'],
+  ]);
+});
+
+// Source: a fault found on 2026-12-24 by running this hook on a made-up vault.
+// The hook wrote a title into its link as typed. A Markdown reader ends a
+// link's words at a closing square bracket with no opener and reads a
+// backslash before the last bracket as hiding it, so 'Review draft] v2' and
+// 'Move to D:\' showed as raw text; it starts the link late at an opener with
+// no closer, so 'Review [draft v3' linked only 'draft v3'.
+test('a title holding square brackets shows whole as a link that opens its note', (t) => {
+  const vault = createVault(t);
+  const current = path.join(vault, '05-Areas/People/External/Rita_Lee.md');
+  const older = path.join(vault, '05-Areas/People/Internal/Omar_Diaz.md');
+  fs.writeFileSync(current, personPage('Rita Lee'));
+  fs.writeFileSync(older, personPage('Omar Diaz', false));
+  const titles = [
+    ['2026-12-01 - Review draft v2.md', 'Review draft] v2'],
+    ['2026-12-02 - Review draft v3.md', 'Review [draft v3'],
+    ['2026-12-03 - Agenda items.md', 'Agenda ]old[ items'],
+    ['2026-12-04 - Acme sync.md', '[EXT] Acme sync'],
+    ['2026-12-06 - Folder move.md', 'Move to D:\\'],
+  ];
+  const notes = titles.map(([file, title]) => (
+    datedNote(vault, `00-Inbox/Meetings/${file}`, title, file.slice(0, 10))
+  ));
+
+  // The hook fires again on every later edit of a note.
+  for (const round of [1, 2]) {
+    for (const note of notes) {
+      const result = runHook(vault, { tool_input: { file_path: note } });
+      assert.equal(result.status, 0, `round ${round}: ${result.stderr}`);
+    }
+  }
+
+  const opens = titles
+    .map(([file, title]) => [title, `00-Inbox/Meetings/${file}`])
+    .sort(([left], [right]) => (left < right ? -1 : 1));
+  assert.deepEqual(whereMeetingRowsLead(vault, current), opens);
+  assert.deepEqual(whereMeetingRowsLead(vault, older), opens);
+  // The update log names the meeting by its title, not by its note's file name.
+  assert.equal(
+    parseEntityPage(current).touches.find((touch) => touch.ts === '2026-12-01').source.title,
+    'Review draft] v2',
+  );
+});
+
+// Source: the same fault. A page written before the fix holds rows a reader
+// shows as raw text; they are put right when a meeting is next added to the
+// page, a row whose note has gone is left as it was, and a row already put
+// right is not changed again.
+test('rows with a stray bracket show as links once another meeting is added', (t) => {
+  const vault = createVault(t);
+  const person = path.join(vault, '05-Areas/People/External/Rita_Lee.md');
+  const lostRow = '- [Lost] call](../../../00-Inbox/Meetings/2026-10-01%20-%20Lost%20call.md) — 2026-10-01';
+  fs.writeFileSync(person, personPage('Rita Lee').replace(
+    '<!-- dex:auto:recent-interactions -->\n',
+    [
+      '<!-- dex:auto:recent-interactions -->',
+      '- [Review draft] v2](../../../00-Inbox/Meetings/2026-12-01%20-%20Review%20draft%20v2.md) — 2026-12-01',
+      '- [Move to D:\\](00-Inbox/Meetings/2026-12-06 - Folder move.md) — 2026-12-06',
+      lostRow,
+      '',
+    ].join('\n'),
+  ));
+  datedNote(vault, '00-Inbox/Meetings/2026-12-01 - Review draft v2.md', 'Review draft] v2', '2026-12-01');
+  datedNote(vault, '00-Inbox/Meetings/2026-12-06 - Folder move.md', 'Move to D:\\', '2026-12-06');
+  const added = [
+    datedNote(vault, '00-Inbox/Meetings/2026-12-12 - Pricing review.md', 'Pricing review', '2026-12-12'),
+    datedNote(vault, '00-Inbox/Meetings/2026-12-15 - Renewal.md', 'Renewal', '2026-12-15'),
+  ];
+
+  const pages = added.map((note) => {
+    const result = runHook(vault, { tool_input: { file_path: note } });
+    assert.equal(result.status, 0, result.stderr);
+    return fs.readFileSync(person, 'utf8');
+  });
+
+  assert.deepEqual(whereMeetingRowsLead(vault, person), [
+    [lostRow, null],
+    ['Move to D:\\', '00-Inbox/Meetings/2026-12-06 - Folder move.md'],
+    ['Pricing review', '00-Inbox/Meetings/2026-12-12 - Pricing review.md'],
+    ['Renewal', '00-Inbox/Meetings/2026-12-15 - Renewal.md'],
+    ['Review draft] v2', '00-Inbox/Meetings/2026-12-01 - Review draft v2.md'],
+  ]);
+  const rowFor = (page, note) => page.split('\n').find((row) => row.includes(note));
+  for (const note of ['Review%20draft%20v2.md', 'Folder%20move.md']) {
+    assert.equal(rowFor(pages[1], note), rowFor(pages[0], note));
+  }
+});
+
+// Source: the same fault. A row waiting in the retry queue when Dex is updated
+// was written by the older hook: no title beside it, and the title in its link
+// as typed.
+test('a row queued by an older version lands with its whole title as the link', (t) => {
+  const vault = createVault(t);
+  const person = path.join(vault, '05-Areas/People/External/Rita_Lee.md');
+  fs.writeFileSync(person, personPage('Rita Lee'));
+  const note = datedNote(
+    vault,
+    '00-Inbox/Meetings/2026-12-01 - Review draft v2.md',
+    'Review draft] v2',
+    '2026-12-01',
+  );
+  const pendingPath = path.join(vault, 'System', '.dex', 'entity-pending.json');
+  assert.equal(runHook(
+    vault,
+    { tool_input: { file_path: note } },
+    { DEX_PYTHON: '/definitely/missing/dex-python' },
+  ).status, 0);
+  const pending = JSON.parse(fs.readFileSync(pendingPath, 'utf8'));
+  const queued = pending.batches[0].ops[0];
+  delete queued.intent.interaction.title;
+  queued.intent.interaction.line = (
+    '- [Review draft] v2](00-Inbox/Meetings/2026-12-01 - Review draft v2.md) — 2026-12-01'
+  );
+  queued.next_attempt_at = '2026-01-01T00:00:00.000Z';
+  fs.writeFileSync(pendingPath, `${JSON.stringify(pending, null, 2)}\n`);
+
+  // A note whose only attendee has no page adds no row of its own, so the row
+  // that lands is the queued one.
+  const other = path.join(vault, '00-Inbox/Meetings/2026-12-02 - Other call.md');
+  fs.writeFileSync(other, [
+    '---', 'title: Other call', 'date: 2026-12-02', 'attendees:', '  - name: Nadia Pageless', '---', '',
+  ].join('\n'));
+  const result = runHook(vault, { tool_input: { file_path: other } });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(pendingPath), false);
+  assert.deepEqual(whereMeetingRowsLead(vault, person), [
+    ['Review draft] v2', '00-Inbox/Meetings/2026-12-01 - Review draft v2.md'],
   ]);
 });
 

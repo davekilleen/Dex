@@ -10,6 +10,7 @@ const yaml = require('js-yaml');
 const {
   hasOlderMeetingLink,
   meetingLinkTarget,
+  meetingRow,
   parseEntityPage,
   skippedPersonPageWarning,
   unreadablePersonPageWarning,
@@ -226,7 +227,8 @@ try {
         kind: 'hook-interaction',
         interaction: {
           path: relativeMeetingPath,
-          line: `- [${title}](${linkTarget}) — ${date}`,
+          title,
+          line: meetingRow(title, linkTarget, date),
           date,
           source_id: sourceId,
         },
