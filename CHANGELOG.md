@@ -121,6 +121,9 @@ the priority further down, below the dividing line.
   the next on line 2, and so on.
 * **Lines you have filled in yourself stay as you wrote them.** Dex uses the
   next blank one.
+* **A fourth priority joins the other three.** Once the three lines are full,
+  Dex adds the next one right under them, above the dividing line, and still
+  reminds you that the list is meant to stay at three.
 
 ### A full disk no longer makes setup start over
 
