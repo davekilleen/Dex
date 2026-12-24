@@ -20,6 +20,19 @@ goal's ID was "not a goal ID" when the ID was fine and only needed moving.
   their goal ID in the wrong place, and how many have a different kind of
   marker that is not a goal ID. As before, it leaves those headings as you
   wrote them.
+### Dex reads what success looks like when you write it as a list
+
+Under a numbered quarter goal, you could say what success looks like as a short
+list instead of a sentence. Dex's planning tools then read nothing there. A line
+starting with an asterisk right under a sentence had the opposite problem: Dex
+read it as part of the sentence.
+
+**What this fixes for you:**
+
+* **Your list counts.** Dex reads every point on it, and uses those words when it
+  suggests which goal a weekly priority belongs to.
+* **A success sentence stays just that sentence.** The impact rating or notes
+  listed under it no longer get mixed in and sway which goal Dex suggests.
 
 ### A goal keeps its links when its heading shows a status
 
@@ -37,6 +50,7 @@ ID and could not say which weekly priorities or tasks belonged to it.
   link.
 * **Dex no longer asks you to repair a heading that is fine.** It used to say
   the goal had no ID, or ask you to move the ID.
+
 ### A goal's impact rating counts when it sits right under its success line
 
 In your quarter goals, the impact rating, skills and Done status could follow
@@ -54,6 +68,7 @@ unrated and unfinished.
 * **A list of success points is still kept whole.** If you wrote what success
   looks like as a short list, Dex carries that list into the note, and reads
   the rating below it.
+
 ### Updates on Windows now replace Dex's own files
 
 On Windows, an update could mistake Dex's own files for files you had changed.
