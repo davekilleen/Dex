@@ -48,6 +48,11 @@ core/mcp/
 - List of competencies with requirements
 - Competency count
 
+Reads the `## Target Level: <level>` section. Each `###` heading with bullets is a
+competency; if there are none, each top-level item of a plain list (`-`, `*` or
+numbered) is one. If nothing can be read, this tool, `skills_gap_analysis()` and
+`promotion_readiness_score()` say so instead of answering with zero skills.
+
 ### 3. `analyze_coverage()`
 **Purpose:** Map evidence to competencies and calculate coverage
 
@@ -125,6 +130,7 @@ item, and a list ends at the goal's own details, such as `- **Impact level:** hi
 **Purpose:** Score readiness from evidence, high-impact goals, skills and time in role
 
 Needs `Career_Ladder.md` (created by `/career-setup`); without it no score is given.
+If no target-level expectations can be read from it, no score is given either.
 
 ## How `/career-coach` Uses It
 

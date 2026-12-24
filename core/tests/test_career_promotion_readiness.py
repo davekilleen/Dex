@@ -6,6 +6,8 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
+
 from core.mcp import career_server
 
 STRUCTURED_LADDER = """# Career Ladder
@@ -46,6 +48,46 @@ Company ladder used by career-setup.
 - Influence without authority
 - Run an exec review
 """
+
+# The shape career-setup saved in a real run when the person gave their
+# expectations as a plain list, with no categories to use as ### headings.
+PLAIN_LIST_LADDER = """# Career Ladder
+
+**Company:** Acme
+**Current Level:** PM
+**Target Level:** Senior PM
+**Last Updated:** 2026-12-23
+
+---
+
+## Current Level: PM
+
+**Expectations:** Not provided.
+
+---
+
+## Target Level: Senior PM
+
+**Expectations:**
+
+- Own a product area end to end
+- Set a two-quarter roadmap
+  - Agree it with sales
+- Mentor one product manager
+
+---
+
+## Gap Analysis
+
+**What I am already demonstrating:**
+- To be filled during career-coach sessions
+"""
+
+PLAIN_LIST_EXPECTATIONS = [
+    "Own a product area end to end",
+    "Set a two-quarter roadmap",
+    "Mentor one product manager",
+]
 
 COMPETENCY_HEADINGS = [
     "Product Strategy",
@@ -133,20 +175,39 @@ def _required_skill_names(payload: dict) -> list[str]:
     )
 
 
-def test_promotion_score_does_not_invent_skills_points_when_ladder_is_empty(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "ladder",
+    [
+        "# Career Ladder\n",
+        "# Career Ladder\n\n**Target Level:** Senior PM\n\n"
+        "## Target Level: Senior PM\n\nOwns a product area and mentors others.\n",
+    ],
+    ids=["empty", "prose-only"],
+)
+@pytest.mark.parametrize(
+    ("ask", "withheld"),
+    [
+        pytest.param(lambda: _score(), {"score_breakdown", "total_score"}, id="score"),
+        pytest.param(lambda: _parse_ladder(), set(), id="parse-ladder"),
+        pytest.param(
+            lambda: _skills_gap(), {"required_skills_count", "skills_gap"}, id="skills-gap"
+        ),
+    ],
+)
+def test_career_tools_say_they_could_not_read_a_ladder_with_no_expectations(
+    tmp_path, monkeypatch, ladder, ask, withheld
 ):
     vault = _enable_career_room(tmp_path, monkeypatch)
     (vault / "05-Areas" / "Career" / "Career_Ladder.md").write_text(
-        "# Career Ladder\n", encoding="utf-8"
+        ladder, encoding="utf-8"
     )
 
-    payload = _score()
-    skills = payload["score_breakdown"]["skills_coverage"]
+    payload = ask()
 
-    assert skills["score"] != 15
-    assert skills["score"] == 0
-    assert skills["max"] == 25
+    assert payload["success"] is False
+    assert payload["feature_status"] == "broken"
+    assert "could not read" in payload["user_message"]
+    assert not withheld & payload.keys()
 
 
 def test_promotion_score_does_not_invent_growth_velocity_when_evidence_is_empty(
@@ -248,4 +309,81 @@ def test_skills_gap_and_parse_ladder_agree_on_heading_names(
     assert [item["category"] for item in parsed["competencies"]] == COMPETENCY_HEADINGS
     assert _required_skill_names(gap) == [
         item["category"] for item in parsed["competencies"]
+    ]
+
+
+def test_career_tools_read_a_career_setup_ladder_with_a_plain_list(
+    tmp_path, monkeypatch
+):
+    vault = _enable_career_room(tmp_path, monkeypatch)
+    career_dir = vault / "05-Areas" / "Career"
+    (career_dir / "Career_Ladder.md").write_text(PLAIN_LIST_LADDER, encoding="utf-8")
+    _write_mapped_evidence(
+        career_dir / "Evidence" / "2026-11-10 - Roadmap.md",
+        "Roadmap",
+        "Set a two-quarter roadmap",
+    )
+
+    parsed = _parse_ladder()
+    skills = _score()["score_breakdown"]["skills_coverage"]
+
+    assert parsed["competencies"] == [
+        {
+            "category": "Own a product area end to end",
+            "target_level_requirements": ["Own a product area end to end"],
+        },
+        {
+            "category": "Set a two-quarter roadmap",
+            "target_level_requirements": [
+                "Set a two-quarter roadmap",
+                "Agree it with sales",
+            ],
+        },
+        {
+            "category": "Mentor one product manager",
+            "target_level_requirements": ["Mentor one product manager"],
+        },
+    ]
+    assert _required_skill_names(_skills_gap()) == PLAIN_LIST_EXPECTATIONS
+    # One of three expectations has one matching note: 0.3 / 3 * 25 = 2.5, rounded to 2.
+    assert skills["score"] == 2
+    assert skills["coverage"] == {"none": 2, "weak": 1}
+
+
+@pytest.mark.parametrize(
+    "expectations",
+    [
+        "* Own a product area end to end\n* Set a two-quarter roadmap\n* Mentor one product manager\n",
+        "1. Own a product area end to end\n2. Set a two-quarter roadmap\n3) Mentor one product manager\n",
+        "  - Own a product area end to end\n  - Set a two-quarter roadmap\n  - Mentor one product manager\n",
+    ],
+    ids=["stars", "numbers", "indented"],
+)
+def test_parse_ladder_reads_other_plain_list_styles(tmp_path, monkeypatch, expectations):
+    vault = _enable_career_room(tmp_path, monkeypatch)
+    (vault / "05-Areas" / "Career" / "Career_Ladder.md").write_text(
+        "**Target Level:** Senior PM\n\n## Target Level: Senior PM\n\n"
+        f"**Expectations:**\n\n{expectations}\n* * *\n",
+        encoding="utf-8",
+    )
+
+    parsed = _parse_ladder()
+
+    assert [item["category"] for item in parsed["competencies"]] == PLAIN_LIST_EXPECTATIONS
+
+
+def test_parse_ladder_keeps_headings_as_the_skills_when_their_bullets_are_stars(
+    tmp_path, monkeypatch
+):
+    vault = _enable_career_room(tmp_path, monkeypatch)
+    (vault / "05-Areas" / "Career" / "Career_Ladder.md").write_text(
+        STRUCTURED_LADDER.replace("\n- ", "\n* "), encoding="utf-8"
+    )
+
+    parsed = _parse_ladder()
+
+    assert [item["category"] for item in parsed["competencies"]] == COMPETENCY_HEADINGS
+    assert parsed["competencies"][1]["target_level_requirements"] == [
+        "Lead a system design review",
+        "Debug a production incident",
     ]

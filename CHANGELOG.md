@@ -74,6 +74,16 @@ small label it adds to the ones it writes.
 * **Older weeks can be labelled safely.** If you ask Dex to add its labels to
   priorities you typed, it now finishes, and keeps any goal link or done mark on
   the same line.
+### Career tools read a ladder saved as a simple list
+
+If you gave career setup your next level's expectations as a plain list, it
+saved them that way. The career tools then found no skills in the file, and a
+promotion score counted your skills as zero.
+
+**What this fixes for you:** each expectation in that list now counts as a
+skill to show evidence for, whether the list uses dashes, stars or numbers. If
+Dex still cannot read any expectations in your ladder, it says so instead of
+giving a promotion score or an empty skills gap.
 
 ### Finished goals saved as bullets count as career evidence
 
