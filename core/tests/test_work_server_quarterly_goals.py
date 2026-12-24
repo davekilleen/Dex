@@ -254,6 +254,72 @@ def test_heading_goal_keeps_its_id_after_a_status_word(
     assert work_server.QUARTER_GOALS_FILE.read_bytes() == goals_text.encode("utf-8")
 
 
+# Intent: under a heading goal, success text written as a list is read whole, and
+# a success sentence ends at any list item, as the career tools read them.
+@pytest.mark.parametrize(
+    ("below_label", "success_text"),
+    [
+        pytest.param(
+            "- Ten partners sign in.\n- Requests fall by half.\n- **Impact level:** high\n",
+            "- Ten partners sign in. - Requests fall by half.",
+            id="list-up-to-the-rating",
+        ),
+        pytest.param(
+            "1. Ten partners sign in.\n2. Requests fall by half.\n\n**Impact level:** high\n",
+            "1. Ten partners sign in. 2. Requests fall by half.",
+            id="numbered-list-up-to-a-blank-line",
+        ),
+        pytest.param(
+            "Aurora signs for\nanother year.\n* **Impact level:** high\n",
+            "Aurora signs for another year.",
+            id="sentence-over-two-lines-up-to-an-asterisk-item",
+        ),
+        pytest.param(
+            "Aurora signs for another year.\n1. Agreed in November\n- **Impact level:** high\n",
+            "Aurora signs for another year.",
+            id="sentence-up-to-a-numbered-item",
+        ),
+    ],
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["unix", "windows"])
+def test_heading_goal_success_text_is_a_whole_list_or_ends_at_a_list_item(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    below_label: str,
+    success_text: str,
+    newline: str,
+) -> None:
+    goals_text = (
+        "### 1. Renew Aurora — **Customers** ^Q4-2026-goal-1\n\n"
+        "**What success looks like:**\n" + below_label
+    ).replace("\n", newline)
+    _use_goals_file(tmp_path, monkeypatch, "")
+    work_server.QUARTER_GOALS_FILE.write_bytes(goals_text.encode("utf-8"))
+
+    [goal] = _get_quarterly_goals()["goals"]
+
+    assert (goal["success_criteria"], goal["impact_level"]) == (success_text, "high")
+
+
+def test_milestones_listed_right_under_a_success_list_are_not_success_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_goals_file(
+        tmp_path,
+        monkeypatch,
+        "### 1. Launch the portal — **Growth** ^Q4-2026-goal-1\n\n"
+        "**What success looks like:**\n"
+        "- Ten partners sign in.\n"
+        "- **Key milestones:**\n"
+        "  - [x] Open the beta\n",
+    )
+
+    [goal] = _get_quarterly_goals()["goals"]
+
+    assert goal["success_criteria"] == "- Ten partners sign in."
+    assert goal["milestones"] == [{"title": "Open the beta", "completed": True}]
+
+
 def test_milestones_decide_progress_for_a_heading_goal_with_a_status_word(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

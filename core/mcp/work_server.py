@@ -3141,6 +3141,28 @@ _BULLETED_SUCCESS_RE = re.compile(
 _NESTED_MILESTONE_RE = re.compile(r'(\s+)[-*]\s+\[([ xX])\]')
 
 
+# A list item carrying one of a heading goal's own details, in the spellings the
+# Work and career tools read them.
+_GOAL_DETAIL_ITEM_RE = re.compile(
+    r'(?:[-*]|\d+\.)\s+(?:(?:\*\*)?(?i:Status|History|Key milestones):'
+    r'|\*\*(?:Progress|Career goal|Skills developing|Impact level):\*\*)'
+)
+
+
+def ends_heading_success_text(line: str, so_far: str) -> bool:
+    """Whether a list item under a heading goal's success label is the next detail.
+
+    A list right below the label is the success text itself, so a list item ends
+    it only after a sentence, or when it is one of the goal's own details.
+    """
+    item = line.lstrip()
+    is_item = _TOP_LEVEL_ITEM_RE.match
+    if not is_item(item):
+        return False
+    after_sentence = bool(so_far) and not is_item(so_far)
+    return after_sentence or bool(_GOAL_DETAIL_ITEM_RE.match(item))
+
+
 def _spell_nested_milestone(line: str) -> str:
     """Spell a bulleted goal's nested box the way read_milestones reads it.
 
@@ -3221,9 +3243,14 @@ def parse_quarterly_goals(filepath: Path) -> List[Dict[str, Any]]:
                 if success_match and success_match.group(1).strip():
                     success_criteria = success_match.group(1)
                 elif success_match or '**What success looks like:**' in lines[j]:
-                    # Read next non-empty line
                     k = j + 1
-                    while k < end and lines[k].strip() and not lines[k].startswith('**') and not lines[k].strip().startswith('-'):
+                    while k < end and lines[k].strip() and not lines[k].startswith('**'):
+                        next_detail = (
+                            lines[k].strip().startswith('-') if bulleted_match
+                            else ends_heading_success_text(lines[k], success_criteria)
+                        )
+                        if next_detail:
+                            break
                         success_criteria += lines[k].strip() + ' '
                         k += 1
                 elif '**Progress:**' in lines[j]:
