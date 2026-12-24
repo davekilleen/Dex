@@ -271,8 +271,23 @@ def load_session() -> Optional[Dict]:
         logger.error(f"Error loading session: {e}")
         return None
 
-def save_session(session_data: Dict) -> bool:
-    """Save onboarding session"""
+class SessionSaveError(Exception):
+    """The onboarding session could not be written, so an answer is not on disk."""
+
+
+SESSION_SAVE_SUGGESTION = (
+    "Tell the person this was not saved and why. Check that the Dex folder is not "
+    "read-only, out of disk space or locked by a sync tool, then call this tool "
+    "again with the same arguments."
+)
+
+
+def save_session(session_data: Dict) -> None:
+    """Save onboarding session, raising SessionSaveError when it cannot be written.
+
+    A failure raises so that no tool can answer success for an answer that
+    never reached the disk.
+    """
     try:
         # Ensure System directory exists
         SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -281,10 +296,9 @@ def save_session(session_data: Dict) -> bool:
         
         with open(SESSION_FILE, 'w') as f:
             json.dump(session_data, f, indent=2, cls=DateTimeEncoder)
-        return True
     except Exception as e:
         logger.error(f"Error saving session: {e}")
-        return False
+        raise SessionSaveError(f"Could not save the onboarding session: {e}") from e
 
 def create_new_session(*, started_as_reset: bool = False) -> Dict:
     """Create a new onboarding session"""
@@ -2506,7 +2520,19 @@ async def handle_call_tool(name: str, arguments: dict | None) -> list[types.Text
                             if session_awaits_choice:
                                 session["harness_setup"] = harness_setup
                                 session["harness_capabilities"] = inspected["profiles"]
-                                save_session(session)
+                                try:
+                                    save_session(session)
+                                except SessionSaveError as error:
+                                    # The receipt above is already written, so the
+                                    # shared answer's "nothing was saved" would be
+                                    # untrue for this one call.
+                                    result = create_error_response(
+                                        "Where Dex works was recorded, but the setup in "
+                                        "progress does not have the choice confirmed. "
+                                        f"{error}",
+                                        suggestion=SESSION_SAVE_SUGGESTION,
+                                    )
+                                    return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
                             result = create_success_response(
                                 {
                                     "harness_setup": harness_setup,
@@ -3486,6 +3512,12 @@ async def handle_call_tool(name: str, arguments: dict | None) -> list[types.Text
             result = create_error_response(f"Unknown tool: {name}")
             return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
     
+    except SessionSaveError as error:
+        result = create_error_response(
+            f"{error}. Nothing from this call was saved.",
+            suggestion=SESSION_SAVE_SUGGESTION,
+        )
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
     except Exception as e:
         logger.error(f"Error handling {name}: {e}")
         result = create_error_response(f"Internal error: {e}")

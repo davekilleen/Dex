@@ -52,6 +52,21 @@ stop at all.
 
 This is for Mac and Linux. Gmail, Calendar and Docs work as before.
 
+### Setup tells you when it could not save an answer
+
+Sometimes Dex cannot save your setup answers: it is not allowed to change its
+folder, the disk is full, or a sync app has the folder locked. When that
+happened, Dex still told you each answer was saved. Later it asked you the same
+questions again and never said why.
+
+**What this fixes for you:**
+
+* **Dex tells you straight away when an answer was not saved, and why.** Before,
+  it said the answer was saved.
+* **It stops at that question** instead of moving on. Once you have fixed what it
+  names, Dex tries the same answer again.
+* **This covers first-time setup, `/reset` and `/change-job`.**
+
 ### Links on a new company page open the note straight away
 
 When you process meetings, your assistant can write a page for a company Dex

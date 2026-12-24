@@ -36,6 +36,13 @@ assistant, and do not promise that a guided or unavailable behavior is automatic
 
 **After each step (1-8):** Call `validate_and_save_step(step_number=X, step_data={...})` before proceeding. If validation fails, show the error and retry the step.
 
+**If any setup tool answers that it could not save the onboarding session:** the answer
+you just sent is not saved. Stop there. Tell the user it was not saved and give the reason
+from the error in plain words, for example that the Dex folder is read-only, the disk is
+full, or a sync tool has the folder locked. Do not say the answer is saved and do not move
+on to the next question. Once the user has fixed it, call the same tool again with the same
+answer.
+
 ### Question UI detection (do this once, before Step 1)
 
 This choice affects only how questions are displayed. Harness capabilities come from the
@@ -88,7 +95,7 @@ save_calendar_selection(
 )
 ```
 
-If the save returns `success: false`, show the available names from its error response and ask the user to choose again. If it succeeds, say: "✓ Got it — I'll use [calendar name] for your work schedule."
+If the save returns `success: false` because the calendar was not found, show the available names from its error response and ask the user to choose again. If it succeeds, say: "✓ Got it — I'll use [calendar name] for your work schedule."
 
 Keep the returned `calendar_source` object in the current conversation until the
 explicit context-approval step after finalization. It is a proposal, not saved
