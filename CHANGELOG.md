@@ -52,6 +52,20 @@ called it broken.
 
 If you set up Google Workspace before and it never worked, run
 `/google-workspace-setup` again. Dex replaces the broken entry.
+### Planning and reviews no longer start a hidden download
+
+If local search was installed without all its AI models, planning your day,
+reviewing your week or simply asking Dex about your notes could quietly start
+a download of more than 1 GB.
+
+**What this fixes for you:**
+
+* **Dex checks that the models are there before it searches by meaning.** This
+  covers daily, weekly and quarterly planning and reviews, meeting prep and
+  processing, sorting your inbox, and everyday questions.
+* **You are told when setup is unfinished.** Dex carries on without that
+  search, says that semantic search isn't finished setting up, and tells you
+  how to finish.
 
 ### Dex's checkup tells you when search by meaning isn't fully set up
 

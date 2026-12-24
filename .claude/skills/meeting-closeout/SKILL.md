@@ -24,8 +24,9 @@ Work from whichever exists, in this order:
    was not returned, search the vault by meeting title, attendee, and date. This
    includes notes created by ClickUp AI and other recorders. Provider-neutral
    discovery is not only `00-Inbox/Meetings/`. Exclude Dex internals, dependency folders, archives that
-   fall outside the requested date, and binary files. Prefer QMD when available,
-   otherwise use a bounded Markdown filename/content search. Read the matched note
+   fall outside the requested date, and binary files. Prefer QMD when
+   `node .scripts/semantic-search/check-availability.cjs` reports `available: true`
+   (show any `notice` it returns once), otherwise use a bounded Markdown filename/content search. Read the matched note
    before treating it as the meeting.
 
 **Source boundary (hard rule).** Meeting notes come from the vault (and the

@@ -544,8 +544,8 @@ CAPABILITIES: dict[str, dict[str, object]] = {
             _room_skill_source(
                 "quarter_goals",
                 "quarter-review",
-                "83a1192a71097b35b73f372c54285d47fe5e40a1350bb36787a516decb4ac720",
-                19137,
+                "43e9f9d9809c6d74cdc13cf95da386c520762f6567b5ffa2679380ca679325c9",
+                19316,
                 previous_payloads=(
                     (
                         "v1.95.2",

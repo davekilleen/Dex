@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -48,6 +49,8 @@ if command == "doctor":
     if report.startswith("Unknown command"):
         sys.exit(report)
     sys.stdout.buffer.write(report.encode())
+elif command == "status":
+    print("Documents\\n  Total:    1 files indexed\\n  Vectors:  0 embedded")
 elif command == "query":
     print(json.dumps([{{"score": 0.9, "file": "qmd://notes/a.md", "snippet": "a"}}]))
 """
@@ -210,6 +213,60 @@ def test_reply_says_setup_is_unfinished_and_how_to_finish(qmd: Qmd, ask, tool: s
     qmd.reports(ALL_MODELS)
     assert "semantic_search_notice" not in ask(tool)
     assert "query" in qmd.calls()
+
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="the shared check is a Node script")
+
+
+def _shell(qmd: Qmd, command: str) -> subprocess.CompletedProcess:
+    """Run a command the way a skill does: from the vault root, with qmd on PATH."""
+    path = os.pathsep.join([str(qmd.folder), os.path.dirname(shutil.which("node")), os.defpath])
+    return subprocess.run(
+        ["bash", "-c", command],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PATH": path, "DEX_PYTHON": sys.executable},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@needs_node
+@pytest.mark.parametrize("report", [NO_MODELS, ONLY_EMBEDDING, ""], ids=["no-models", "only-embedding", "no-answer"])
+def test_the_check_skills_run_stops_them_and_carries_the_notice(qmd: Qmd, report: str):
+    qmd.reports(report)
+
+    status = json.loads(_shell(qmd, "node .scripts/semantic-search/check-availability.cjs").stdout)
+
+    assert status["available"] is False
+    assert "isn't finished setting up" in status["notice"]
+    assert qmd.calls() == []
+
+
+@needs_node
+def test_the_check_skills_run_lets_them_search_when_all_models_are_present(qmd: Qmd):
+    qmd.reports(ALL_MODELS)
+
+    status = json.loads(_shell(qmd, "node .scripts/semantic-search/check-availability.cjs").stdout)
+
+    assert status["available"] is True
+    assert "notice" not in status
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("report", "expected"),
+    [(NO_MODELS, ["update"]), (ONLY_EMBEDDING, ["update", "embed"]), (ALL_MODELS, ["update", "embed"])],
+    ids=["no-models", "only-embedding", "all-models"],
+)
+def test_daily_plan_embeds_only_with_the_embedding_model(qmd: Qmd, report: str, expected: list[str]):
+    skill = (REPO_ROOT / ".claude/skills/daily-plan/SKILL.md").read_text(encoding="utf-8")
+    refresh = re.search(r"\*\*Search index refresh\*\*: Run `([^`]+)`", skill)
+    qmd.reports(report)
+
+    _shell(qmd, refresh.group(1))
+
+    assert qmd.calls() == expected
 
 
 # `embed --help` prints help and fetches nothing, as the real one does.

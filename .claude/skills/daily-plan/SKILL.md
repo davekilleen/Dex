@@ -157,7 +157,7 @@ Run these silently without user-facing output:
    do not start a second network attempt. Surface only its complete `release-appears-available-unverified` notice,
    verbatim. Keep `no-newer-release-observed-unverified`, `offline`, `UNKNOWN`, and `skipped` silent here.
 2. **Self-learning checks**: Run changelog and learning review scripts if due
-3. **Search index refresh**: Run `qmd update && qmd embed` to refresh vault search index with any overnight changes (meetings processed, files edited, etc.). If `qmd` is not installed, skip silently.
+3. **Search index refresh**: Run `qmd update && node .scripts/semantic-search/check-availability.cjs --can-embed && qmd embed` from the vault root to refresh vault search index with any overnight changes (meetings processed, files edited, etc.). If `qmd` is not installed, or the check stops the last command because its model is not downloaded, skip silently.
 4. **People index refresh**: Call `build_people_index` from Work MCP. This keeps the People Directory current so person lookups throughout the day are fast. Takes <2 seconds.
 5. **Innovation synthesis** (silent): Call `synthesize_changelog()` and `synthesize_learnings()` from Improvements MCP. These run in background and populate the backlog — results are surfaced in Step 1.5 below.
 6. **Granola check** (silent): Granola sync uses the official API via `GRANOLA_API_KEY` (environment or vault-root `.env`). If no key is configured, skip all Granola steps silently — an unconnected optional integration is not an error.
@@ -321,7 +321,7 @@ Match tasks to available time based on effort classification:
 
 **This step runs automatically when QMD is installed via `/enable-semantic-search`.** It adds a semantic search layer on top of the standard context gathering to surface connections that keyword search misses.
 
-Check if QMD MCP tools are available by calling the `status` tool (QMD MCP). **If available:**
+Run `node .scripts/semantic-search/check-availability.cjs` from the vault root, then check that the QMD MCP tools are there by calling the `status` tool (QMD MCP). If `available` is not `true`, do not call `query`; skip this step, and if the check returned a `notice`, show it to the user once. **If both are available:**
 
 1. **For each meeting today**, run:
    ```

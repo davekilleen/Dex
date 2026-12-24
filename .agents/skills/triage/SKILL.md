@@ -83,7 +83,7 @@ Parse `System/pillars.yaml`:
 
 **This step activates automatically when QMD is installed.** It dramatically improves routing accuracy by matching inbox items to goals, projects, and people by **meaning**, not just keywords.
 
-Check if QMD MCP tools are available by calling the `status` tool (QMD MCP). **If available:**
+Run `node .scripts/semantic-search/check-availability.cjs` from the vault root, then check that the QMD MCP tools are there by calling the `status` tool (QMD MCP). If `available` is not `true`, do not call `query`; skip this step, and if the check returned a `notice`, show it to the user once. **If both are available:**
 
 After loading strategic context (Step 0), enhance matching with semantic search:
 

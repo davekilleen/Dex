@@ -9,9 +9,9 @@ alwaysApply: true
 Before ANY vault search operation, check QMD availability:
 
 ```bash
-node .scripts/semantic-search/check-availability.cjs --quiet
-# Exit 0 = QMD available → use qmd query
-# Exit 1 = QMD unavailable → fall back to grep
+node .scripts/semantic-search/check-availability.cjs
+# "available": true  → use qmd query
+# "available": false → do not run qmd query, fall back to grep, and show the user any "notice" once
 ```
 
 ## Collection Mapping
