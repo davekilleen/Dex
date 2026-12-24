@@ -38,6 +38,7 @@ from core.tests.lifecycle_test_helpers import (
 from core.tests.support.qmd_doctor import ALL_MODELS, NO_MODELS, ONLY_EMBEDDING
 from core.transaction.engine import PlanRejected
 from core.utils import automation_ownership, doctor, release_channel
+from core.utils import smoke as smoke_program
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCTOR_PATH = Path(__file__).resolve().parents[1] / "utils" / "doctor.py"
@@ -4621,6 +4622,8 @@ def test_smoke_journeys_roll_up_unknown_and_use_the_same_interpreter(monkeypatch
     ]
     assert observed["kwargs"]["env"]["VAULT_PATH"] == str(context.vault_root)
     assert observed["kwargs"]["cwd"] == context.vault_root
+    # A slow computer must get the program's own report, not a failed checkup.
+    assert observed["kwargs"]["timeout"] > smoke_program.GLOBAL_TIMEOUT_SECONDS
 
 
 def test_smoke_journeys_use_scripts_python_on_windows(monkeypatch, context):
