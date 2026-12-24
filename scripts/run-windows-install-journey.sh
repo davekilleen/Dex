@@ -69,10 +69,16 @@ clone_into() {
 
 # Official releases ship a generated catalog bound to that tree. A PR
 # checkout does not, and planting the official catalog onto PR files fails
-# the binding check. Add the generated paths to this tree's manifest, then
-# generate a catalog that matches it.
+# the binding check. The committed manifest is only refreshed at a release, so
+# it can still name files removed since; rebuild it from this tree, as the
+# release build does, add the generated paths, then generate the catalog.
 ensure_generated_catalog() {
   local dest_win="$1"
+  # Read the list from the workspace: install.sh has already replaced the
+  # clone's own Git history with the vault's.
+  python "$GITHUB_WORKSPACE/core/utils/manifest.py" HEAD \
+    --repo-root "$GITHUB_WORKSPACE" \
+    --output "$dest_win/System/.installed-files.manifest"
   DEST_WIN="$dest_win" python - <<'PY'
 from pathlib import Path
 import os
@@ -82,12 +88,11 @@ required = (
     "System/.release-catalog.json",
     "core/lifecycle/catalog/release-hashes.json",
 )
-lines = manifest.read_bytes().decode("utf-8").splitlines() if manifest.is_file() else []
+lines = manifest.read_bytes().decode("utf-8").splitlines()
 lines = [line for line in lines if line]
 for item in required:
     if item not in lines:
         lines.append(item)
-manifest.parent.mkdir(parents=True, exist_ok=True)
 manifest.write_bytes(("\n".join(sorted(set(lines))) + "\n").encode("utf-8"))
 PY
   PYTHONPATH="$GITHUB_WORKSPACE" \
