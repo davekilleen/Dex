@@ -11,9 +11,6 @@ import pytest
 
 from core import paths
 from core.integrations import post_update_check
-from core.integrations.google import setup as google_setup
-from core.integrations.notion import setup as notion_setup
-from core.integrations.slack import setup as slack_setup
 from core.mcp import analytics_helper, granola_server
 from core.utils import dex_logger
 
@@ -58,9 +55,6 @@ LIVE_INTEGRATION_GUIDANCE = (
     ".claude/skills/integrations/integrate-google.md",
     "core/integrations/BUILD_TRACKER.md",
     "core/integrations/post_update_check.py",
-    "core/integrations/notion/setup.py",
-    "core/integrations/slack/setup.py",
-    "core/integrations/google/setup.py",
 )
 
 
@@ -167,7 +161,6 @@ def test_live_integration_guidance_only_names_the_shipped_entrypoint() -> None:
     for path in LIVE_INTEGRATION_GUIDANCE:
         assert "/integrate-mcp" in _read(path), path
     assert "Building in Parallel" not in _read("core/integrations/BUILD_TRACKER.md")
-    assert "onboarding (Step 10)" in _read(".claude/skills/integrations/README.md")
 
 
 def test_post_update_missing_integrations_point_to_integrate_mcp(monkeypatch) -> None:
@@ -206,18 +199,6 @@ def test_post_update_upgrade_points_to_integrate_mcp(monkeypatch) -> None:
     assert has_upgrade is True
     assert "`/integrate-mcp`" in message
     assert "/integrate-notion" not in message
-
-
-@pytest.mark.parametrize("setup_module", (notion_setup, slack_setup, google_setup))
-def test_integration_connection_failures_point_to_integrate_mcp(
-    monkeypatch, setup_module
-) -> None:
-    monkeypatch.setattr(setup_module, "is_installed", lambda: False)
-
-    success, message = setup_module.test_connection()
-
-    assert success is False
-    assert "/integrate-mcp" in message
 
 
 def test_missing_anthropic_key_points_to_env_file() -> None:

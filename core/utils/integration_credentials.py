@@ -10,7 +10,7 @@ import secrets
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 import yaml
 
@@ -216,17 +216,23 @@ def parse_env_assignments(raw: bytes) -> dict[str, str]:
     return values
 
 
-def updated_env_bytes(original: bytes, updates: dict[str, str]) -> bytes:
-    """Build the canonical lossless dotenv postimage without writing it."""
+def updated_env_bytes(original: bytes, updates: Mapping[str, str | None]) -> bytes:
+    """Build the canonical lossless dotenv postimage without writing it.
+
+    None leaves `NAME=` empty for the user to complete in their own editor. An
+    empty string is still refused: it means a caller lost the value it had.
+    """
     if any(not _NAME.fullmatch(name) for name in updates):
         raise ValueError("invalid .env update")
-    encoded = {name: serialize_env_value(value) for name, value in updates.items()}
+    encoded = {
+        name: b"" if value is None else serialize_env_value(value) for name, value in updates.items()
+    }
     parse_env_assignments(original)
     newline = b"\r\n" if b"\r\n" in original else b"\n"
     remaining = dict(encoded)
     output: list[bytes] = []
     for line in original.splitlines():
-        match = re.match(rb"(?:export )?([A-Z][A-Z0-9_]*)=", line)
+        match = re.match(rb"(?:export )?\s*([A-Z][A-Z0-9_]*)\s*=", line)
         if match and match.group(1).decode("ascii") in remaining:
             name = match.group(1).decode("ascii")
             output.append(name.encode("ascii") + b"=" + remaining.pop(name))
@@ -371,7 +377,7 @@ def resolve_service_credentials(service: str, settings: dict[str, Any], vault_ro
 
 def update_vault_env(
     vault_root: Path,
-    updates: dict[str, str],
+    updates: Mapping[str, str | None],
     *,
     before_publish: Callable[[os.stat_result], None] | None = None,
 ) -> None:
@@ -419,7 +425,8 @@ def update_vault_env(
         os.replace(temporary, ".env", src_dir_fd=root_fd, dst_dir_fd=root_fd)
         os.fsync(root_fd)
         raw, _ = _read_env_at(root_fd)
-        if raw != expected or parse_env_assignments(raw) != {**existing, **updates}:
+        written = {name: value or "" for name, value in updates.items()}
+        if raw != expected or parse_env_assignments(raw) != {**existing, **written}:
             raise OSError("vault .env readback mismatch")
         _verify_vault_current(vault_root, root_metadata)
     finally:

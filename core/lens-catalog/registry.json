@@ -5623,8 +5623,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/granola-setup/SKILL.md",
-        "sha256": "a1529b486199321ae682339a676ffafc9554d6f58564d64231907239cf840542",
-        "byte_size": 12802
+        "sha256": "54d2312436e722910a80114ef41e2fa05be31353040ebfb3a4059ae25b01fe50",
+        "byte_size": 15183
       },
       "value": "Connect Granola via its official API for automatic meeting sync and transcripts.",
       "jobs_served": [
@@ -5936,8 +5936,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/pipedrive-setup/SKILL.md",
-        "sha256": "51c5c6e52b746474604d3079fa0d8052b448330ad7d557c216f01a30b44a96b5",
-        "byte_size": 10135
+        "sha256": "47df6d58e9c233f56b8ce9ae3799168f3202c49451e52d884d2815288112eb2c",
+        "byte_size": 13506
       },
       "value": "Connect Pipedrive CRM for a live pipeline view and confirm-gated deal updates.",
       "jobs_served": [
