@@ -301,3 +301,114 @@ def test_setup_downloads_the_models_or_shows_the_failure(tmp_path: Path, offline
     else:
         assert run.returncode == 0, run.stderr
         assert downloaded == set(MODEL_FILES.values())
+
+
+SETUP_SKILL = REPO_ROOT / ".claude/skills/enable-semantic-search/SKILL.md"
+MODEL_HOSTS = ("HF_ENDPOINT", "MODEL_ENDPOINT")
+OLD_ENTRY = {"command": "qmd", "args": ["mcp"]}
+
+
+def _hosts_the_registered_tool_gets(entry: dict, tmp_path: Path) -> set[str]:
+    """Start an entry as an editor does, on a computer whose own settings name a live host."""
+    binary = tmp_path / "tool" / "qmd"
+    binary.parent.mkdir(exist_ok=True)
+    binary.write_text('#!/bin/sh\n[ "$1" = mcp ] && echo "$HF_ENDPOINT" && echo "$MODEL_ENDPOINT"\n')
+    binary.chmod(0o755)
+    live = dict.fromkeys(MODEL_HOSTS, "https://models.example.test/")
+    run = subprocess.run(
+        [shutil.which(entry["command"], path=str(binary.parent)), *entry["args"]],
+        env={"PATH": os.defpath, **live, **entry.get("env", {})},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return set(run.stdout.split())
+
+
+def _register(vault: Path, home: Path) -> str:
+    """Run the setup skill's registration step from the vault root."""
+    step = SETUP_SKILL.read_text(encoding="utf-8").split("## Step 4.5:", 1)[1]
+    script = re.search(r"```bash\n(.*?)```", step, re.DOTALL).group(1)
+    path = os.pathsep.join([os.path.dirname(sys.executable), os.defpath])
+    run = subprocess.run(
+        ["bash", "-c", script],
+        cwd=vault,
+        env={"PATH": path, "HOME": str(home)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert run.returncode == 0, run.stderr
+    return run.stdout
+
+
+@pytest.fixture
+def places(tmp_path: Path) -> dict[str, Path]:
+    vault, home = tmp_path / "vault", tmp_path / "home"
+    (vault / ".cursor").mkdir(parents=True)
+    home.mkdir()
+    return {"vault": vault / ".mcp.json", "cursor": vault / ".cursor/mcp.json", "claude": home / ".claude.json"}
+
+
+def _qmd_entry(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["qmd"]
+
+
+def test_a_new_registration_cannot_reach_a_model_host(places: dict[str, Path], tmp_path: Path):
+    places["claude"].write_text('{"mcpServers": {"other": {"command": "x"}}}', encoding="utf-8")
+
+    _register(places["vault"].parent, places["claude"].parent)
+
+    assert _hosts_the_registered_tool_gets(_qmd_entry(places["vault"]), tmp_path) == {"http://127.0.0.1:9/"}
+    assert not places["cursor"].exists()
+    assert json.loads(places["claude"].read_text(encoding="utf-8")) == {"mcpServers": {"other": {"command": "x"}}}
+
+
+def test_running_setup_again_fixes_every_older_registration(places: dict[str, Path], tmp_path: Path):
+    for path in places.values():
+        config = {"mcpServers": {"other": {"command": "x"}, "qmd": OLD_ENTRY}, "note": "Zoë’s"}
+        path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    custom = {"command": "/opt/tools/qmd", "args": ["mcp", "--index", "work"], "env": {"QMD_FORCE_CPU": "1"}}
+    places["cursor"].write_text(json.dumps({"mcpServers": {"qmd": custom}}), encoding="utf-8")
+
+    first = _register(places["vault"].parent, places["claude"].parent)
+
+    assert len(first.splitlines()) == 3
+    for name in ("vault", "claude"):
+        config = json.loads(places[name].read_text(encoding="utf-8"))
+        assert _hosts_the_registered_tool_gets(config["mcpServers"]["qmd"], tmp_path) == {"http://127.0.0.1:9/"}
+        assert config["mcpServers"]["other"] == {"command": "x"}
+        assert config["note"] == "Zoë’s"
+    cursor = _qmd_entry(places["cursor"])
+    assert {name: cursor["env"].pop(name) for name in MODEL_HOSTS} == dict.fromkeys(MODEL_HOSTS, "http://127.0.0.1:9/")
+    assert cursor == custom
+
+    assert _register(places["vault"].parent, places["claude"].parent) == "", "nothing left to change"
+
+
+def test_the_entries_setup_shows_cannot_reach_a_model_host(tmp_path: Path):
+    step = SETUP_SKILL.read_text(encoding="utf-8").split("## Step 6:", 1)[1].split("\n## ", 1)[0]
+    shown = [json.loads(block)["mcpServers"]["qmd"] for block in re.findall(r"```json\n(.*?)```", step, re.DOTALL)]
+
+    assert len(shown) == 2
+    for entry in shown:
+        assert _hosts_the_registered_tool_gets(entry, tmp_path) == {"http://127.0.0.1:9/"}
+
+
+@needs_node
+def test_the_installer_registration_cannot_reach_a_model_host(tmp_path: Path):
+    vault = tmp_path / "vault"
+    (vault / ".scripts").mkdir(parents=True)
+    for shipped in ("System/.mcp.json.example", "System/user-profile-template.yaml", "core/paths.py"):
+        (vault / shipped).parent.mkdir(exist_ok=True)
+        shutil.copy(REPO_ROOT / shipped, vault / shipped)
+    run = subprocess.run(
+        ["node", "core/provision.cjs", "--path", str(vault), "--install-config-only", "--enable-qmd", "--json"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert _hosts_the_registered_tool_gets(_qmd_entry(vault / ".mcp.json"), tmp_path) == {"http://127.0.0.1:9/"}

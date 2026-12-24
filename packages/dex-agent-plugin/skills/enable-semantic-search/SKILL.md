@@ -174,18 +174,31 @@ all three models are downloaded, so do not continue or show the success summary.
 
 qmd is intentionally NOT pre-registered in `.mcp.json` — a registered server whose binary
 is missing shows the user a failing MCP server every session. Now that qmd is installed,
-add the registration to the vault's `.mcp.json`:
+add the registration to the vault's `.mcp.json`. From the vault root:
 
 ```bash
 python3 - <<'EOF'
 import json, pathlib
-p = pathlib.Path(".mcp.json")
-cfg = json.loads(p.read_text()) if p.exists() else {"mcpServers": {}}
-cfg.setdefault("mcpServers", {})["qmd"] = {"command": "qmd", "args": ["mcp"]}
-p.write_text(json.dumps(cfg, indent=2) + "\n")
-print("qmd registered in .mcp.json")
+# Nothing answers at this address, so qmd uses the models it has and can fetch no other.
+no_downloads = {"HF_ENDPOINT": "http://127.0.0.1:9/", "MODEL_ENDPOINT": "http://127.0.0.1:9/"}
+vault_config = pathlib.Path(".mcp.json")
+for p in (vault_config, pathlib.Path(".cursor/mcp.json"), pathlib.Path.home() / ".claude.json"):
+    cfg = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    entry = cfg.get("mcpServers", {}).get("qmd")
+    if entry is None and p != vault_config:
+        continue
+    new = {"command": "qmd", "args": ["mcp"], **(entry or {})}
+    new["env"] = {**new.get("env", {}), **no_downloads}
+    if new != entry:
+        cfg.setdefault("mcpServers", {})["qmd"] = new
+        p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        print(f"qmd registered in {p}")
 EOF
 ```
+
+The `env` block stops qmd's own query tool from downloading a model by itself. Searches
+with the models from Step 4 are unchanged. The script also adds the block to a `qmd` entry
+the user already has in Cursor's or Claude Code's own config, and keeps the rest of that entry.
 
 Tell the user to restart their coding harness (Claude Code/Cursor) after setup completes
 so the new MCP server is picked up.
@@ -341,7 +354,11 @@ Add qmd MCP server to the user's Claude/Cursor config.
     "qmd": {
       "type": "stdio",
       "command": "qmd",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "env": {
+        "HF_ENDPOINT": "http://127.0.0.1:9/",
+        "MODEL_ENDPOINT": "http://127.0.0.1:9/"
+      }
     }
   }
 }
@@ -354,7 +371,11 @@ Add qmd MCP server to the user's Claude/Cursor config.
   "mcpServers": {
     "qmd": {
       "command": "qmd",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "env": {
+        "HF_ENDPOINT": "http://127.0.0.1:9/",
+        "MODEL_ENDPOINT": "http://127.0.0.1:9/"
+      }
     }
   }
 }
@@ -414,6 +435,12 @@ From the vault root, using `.venv/Scripts/python.exe` on Windows:
 
 This downloads nothing. If it names any missing model, setup never finished: ask for
 consent (Step 2) and run Step 4, then `qmd update` and `qmd embed`, before the health check.
+
+### Update the Registration
+
+Run the Step 4.5 script. Setup used to register qmd without the `env` block, and a Dex
+update never changes the user's `.mcp.json`, so an older entry can still start a download.
+If the script names a file, tell the user to restart their editor.
 
 ### Run Health Check
 
@@ -533,6 +560,9 @@ If setup fails:
 4. **Index takes too long**: Large vaults (5000+ files) may take 10+ minutes first time
 5. **Collections empty**: Check paths match your vault structure — run the scanner to verify
 6. **MCP not connecting**: Restart your editor after adding the config
+7. **The `query` tool never finishes**: A model is missing, or another one was chosen in
+   qmd's settings. The registered tool cannot download it and keeps retrying for minutes.
+   Run `qmd pull` in a terminal
 
 ---
 

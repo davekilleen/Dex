@@ -43,6 +43,22 @@ Dex's two ways of adding a tool also disagreed about where the tool belonged.
 If you pasted a key into a chat before, you can cancel it where you got it and
 make a new one.
 
+### The search tool itself can no longer start a hidden download
+
+Search by meaning comes with its own search tool, which your assistant can use
+directly. If one of the AI models was missing, a single question through that
+tool could start a download of more than 1 GB that you had not asked for.
+
+**What this fixes for you:**
+
+* **The search tool only uses models you already have.** Downloads happen when
+  you run `/enable-semantic-search`, not in the middle of a question.
+* **Your searches stay the same** if search by meaning is already set up.
+
+If you set up search by meaning before this update, run
+`/enable-semantic-search` once more, then restart your editor. Updating Dex does
+not change the search tool's settings on its own.
+
 ### Dex tells you when a goal's ID is just in the wrong place
 
 When you asked Dex to add missing IDs to your quarter goals, it could say a
