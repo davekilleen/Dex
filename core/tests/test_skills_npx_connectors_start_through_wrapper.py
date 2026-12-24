@@ -1,4 +1,4 @@
-"""Every npx tool Dex ships or tells the user to add must start through the wrapper.
+"""Every npx tool Dex tells the user to add must start through the wrapper.
 
 Reported: npx leaves processes running when Claude Code closes. Only the wrapper
 stops them, so an entry that starts npx itself brings the leftovers back.
@@ -19,7 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from core.lifecycle import service
 from core.utils import doctor
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -100,17 +99,6 @@ def _entry_from_skill(dex: Path, skill: str) -> dict[str, object]:
     return entry
 
 
-def _shipped_slack_entry(dex: Path) -> dict[str, object]:
-    template = json.loads((REPO_ROOT / "System/.mcp.json.example").read_text(encoding="utf-8"))
-    return service._substitute_vault_path(template, str(dex))["mcpServers"]["slack-mcp"]
-
-
-def test_the_shipped_slack_entry_starts_through_the_wrapper(dex: Path) -> None:
-    entry = _shipped_slack_entry(dex)
-
-    assert _npx_as_started_by(dex, [entry["command"], *entry["args"]]) == ["-y", "slack-mcp"]
-
-
 @pytest.mark.parametrize(
     ("skill", "arguments"),
     [
@@ -145,7 +133,7 @@ def test_the_health_check_notices_when_the_wrapped_npx_is_missing(
     dex: Path, monkeypatch: pytest.MonkeyPatch, installed: bool
 ) -> None:
     (dex / ".mcp.json").write_text(
-        json.dumps({"mcpServers": {"slack-mcp": _shipped_slack_entry(dex)}}), encoding="utf-8"
+        json.dumps({"mcpServers": {"things-mcp": _entry_from_skill(dex, "things-setup")}}), encoding="utf-8"
     )
     monkeypatch.setenv("PATH", str(dex / "programs") if installed else os.devnull)
 
@@ -156,4 +144,4 @@ def test_the_health_check_notices_when_the_wrapped_npx_is_missing(
     )
 
     assert (checked.verdict == "OK") is installed, checked.detail
-    assert ("slack-mcp -> command npx" in checked.detail) is not installed
+    assert ("things-mcp -> command npx" in checked.detail) is not installed

@@ -122,19 +122,6 @@
       "env": {
         "VAULT_PATH": "{{VAULT_PATH}}"
       }
-    },
-    "slack-mcp": {
-      "type": "stdio",
-      "command": "{{VAULT_PATH}}/.venv/bin/python",
-      "args": [
-        "{{VAULT_PATH}}/core/utils/mcp_session_lifecycle.py",
-        "serve",
-        "--",
-        "npx",
-        "-y",
-        "slack-mcp"
-      ],
-      "env": {}
     }
   }
 }

@@ -663,7 +663,7 @@ Only show if:
 After completing the main pathway flow (A, B, or C) but before showing the completion message:
 
 1. Read `System/integrations/config.yaml` (if it exists)
-2. Count how many integrations have `enabled: true` (exclude `slack` since it's a default)
+2. Count how many integrations have `enabled: true`
 3. If connected integrations <= 1 AND vault age < 7 days, run the concierge
 
 ### How to Run
