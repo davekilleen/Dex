@@ -9,6 +9,22 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Meeting links on a person's page open the note
+
+When you process a meeting, Dex adds a line to each attendee's page that links
+to the meeting note. If the note had a space in its file name, such as
+"2026-12-12 - Pricing review.md", that line showed as plain text, not a link.
+The other links opened in Obsidian, but in apps such as Cursor or VS Code they
+opened nothing.
+
+**What this fixes for you:**
+
+* **Every meeting Dex adds to a person's page is a link that opens its note**,
+  whatever the note is called.
+* **Older lines are put right too**, the next time Dex adds a meeting to that
+  page. Until then the page stays as it is.
+* **A line whose note has been moved or deleted is left alone.**
+
 ### Tools you build keep their own list of add-ons
 
 Some tools you build with `/create-mcp` need extra add-ons to run. Dex wrote

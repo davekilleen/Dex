@@ -54,23 +54,48 @@ test('location type labels are people, notes stay notes', t => {
   assert.equal(skipped.declared_non_entity, true);
 });
 
-test('rewriteRelativeMeetingLinks strips broken parent prefixes', () => {
-  const {
-    rewriteRelativeMeetingLinks,
-    hasBrokenRelativeMeetingLink,
-  } = require('../entity-pages.cjs');
+// Source: the changelog's "Older meeting links open the right note". A Markdown
+// reader follows a link from the page's own folder, three folders down for a
+// person page, so the right link climbs three.
+test('rewriteRelativeMeetingLinks climbs to the vault from the page folder', () => {
+  const { rewriteRelativeMeetingLinks } = require('../entity-pages.cjs');
   const text = [
     '- [Roadmap](../../00-Inbox/Meetings/roadmap.md) — 2026-07-10',
     '- [Archive](../../../07-Archives/Meetings/old.md) — 2026-06-01',
     '- [Current](00-Inbox/Meetings/today.md) — 2026-07-11',
     '',
   ].join('\n');
-  assert.equal(hasBrokenRelativeMeetingLink(text, '00-Inbox/Meetings/roadmap.md'), true);
-  const rewritten = rewriteRelativeMeetingLinks(text);
-  assert.match(rewritten, /\(00-Inbox\/Meetings\/roadmap\.md\)/);
-  assert.match(rewritten, /\(07-Archives\/Meetings\/old\.md\)/);
-  assert.equal(rewritten.includes('../'), false);
-  assert.equal(hasBrokenRelativeMeetingLink(rewritten, '00-Inbox/Meetings/roadmap.md'), false);
+
+  assert.equal(rewriteRelativeMeetingLinks(text, '05-Areas/People/Internal'), [
+    '- [Roadmap](../../../00-Inbox/Meetings/roadmap.md) — 2026-07-10',
+    '- [Archive](../../../07-Archives/Meetings/old.md) — 2026-06-01',
+    '- [Current](00-Inbox/Meetings/today.md) — 2026-07-11',
+    '',
+  ].join('\n'));
+});
+
+// Source: a fault found on 2026-12-23 by opening made-up person pages in two
+// viewers. A Markdown reader ends an unencoded target at the first space and at
+// an unmatched bracket; Obsidian 1.16.2 lists a link whose ampersand is written
+// %26 as unresolved. Company pages write the same form.
+test('meetingLinkTarget writes a link both a Markdown reader and Obsidian open', () => {
+  const { meetingLinkTarget } = require('../entity-pages.cjs');
+  const vault = path.join(os.tmpdir(), 'made-up-vault');
+
+  assert.equal(
+    meetingLinkTarget(
+      path.join(vault, '05-Areas', 'People', 'External', 'Rita_Lee.md'),
+      path.join(vault, '00-Inbox', 'Meetings', '2026-11-20 - Q4 plan (draft) & budget.md'),
+    ),
+    '../../../00-Inbox/Meetings/2026-11-20%20-%20Q4%20plan%20%28draft%29%20&%20budget.md',
+  );
+  assert.equal(
+    meetingLinkTarget(
+      path.join(vault, '05-Areas', 'People', 'Internal', 'Omar_Diaz.md'),
+      path.join(vault, '00-Inbox', 'Meetings', '2026-12-15 - Café catch-up.md'),
+    ),
+    '../../../00-Inbox/Meetings/2026-12-15%20-%20Caf%C3%A9%20catch-up.md',
+  );
 });
 
 test('skipped person page warning names the page', () => {

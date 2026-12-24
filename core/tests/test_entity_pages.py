@@ -120,7 +120,13 @@ def test_note_type_label_is_still_not_a_person(tmp_path: Path) -> None:
     assert parsed["declared_non_entity"] is True
 
 
-def test_rewrite_relative_meeting_links_uses_vault_paths() -> None:
+def test_rewrite_relative_meeting_links_climbs_to_the_vault_from_the_page() -> None:
+    """A link that walked up the wrong number of folders reaches the vault.
+
+    Source: the changelog's "Older meeting links open the right note". A
+    Markdown reader follows a link from the page's own folder, three folders
+    down for a person page, so the right link climbs three.
+    """
     from core.entity_engine import rewrite_relative_meeting_links
 
     text = (
@@ -128,11 +134,12 @@ def test_rewrite_relative_meeting_links_uses_vault_paths() -> None:
         "- [Archive](../../../07-Archives/Meetings/old.md) — 2026-06-01\n"
         "- [Current](00-Inbox/Meetings/today.md) — 2026-07-11\n"
     )
-    rewritten = rewrite_relative_meeting_links(text)
-    assert "(00-Inbox/Meetings/roadmap.md)" in rewritten
-    assert "(07-Archives/Meetings/old.md)" in rewritten
-    assert "(00-Inbox/Meetings/today.md)" in rewritten
-    assert "../" not in rewritten
+
+    assert rewrite_relative_meeting_links(text, "05-Areas/People/Internal") == (
+        "- [Roadmap](../../../00-Inbox/Meetings/roadmap.md) — 2026-07-10\n"
+        "- [Archive](../../../07-Archives/Meetings/old.md) — 2026-06-01\n"
+        "- [Current](00-Inbox/Meetings/today.md) — 2026-07-11\n"
+    )
 
 
 def test_parse_golden_fixtures() -> None:

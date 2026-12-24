@@ -16,6 +16,10 @@ const {
 } = require('../../../.scripts/meeting-intel/lib/entity-creation.cjs');
 
 const HOOK = path.resolve(__dirname, '../post-meeting-person-update.cjs');
+// The row for meetingNote()'s default note on a person page, which sits three
+// folders down. 'attendees update an existing machine region and
+// last_interaction' owns it; other tests read it to see the meeting landed.
+const ROADMAP_ROW = '- [Roadmap Review](../../../00-Inbox/Meetings/roadmap.md) — 2026-07-10';
 
 function createVault(t) {
   const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-person-update-'));
@@ -82,6 +86,25 @@ function meetingNote(vault, name = 'roadmap.md', granolaId = null, extraFrontmat
     '',
   ].join('\n'));
   return meeting;
+}
+
+// Follows each meeting row's link as a Markdown reader does: the target ends at
+// the first space, is percent-decoded and is looked for from the page's own
+// folder. Gives each row's link text with the vault path it reaches, or null
+// when it reaches no file. A row with no link is given whole, with null.
+function whereMeetingRowsLead(vault, person) {
+  return fs.readFileSync(person, 'utf8')
+    .split('\n')
+    .filter((row) => row.startsWith('- ['))
+    .map((row) => {
+      const link = /^- \[([^\]]*)\]\(((?:[^\s()]|\([^\s()]*\))+)\)/.exec(row);
+      if (!link) return [row, null];
+      const note = path.resolve(path.dirname(person), decodeURIComponent(link[2]));
+      const fromVault = path.relative(vault, note).split(path.sep).join('/');
+      const found = !fromVault.startsWith('..') && fs.existsSync(note) && fs.statSync(note).isFile();
+      return [link[1], found ? fromVault : null];
+    })
+    .sort(([left], [right]) => (left < right ? -1 : 1));
 }
 
 test('a provider-neutral capture id becomes the meeting touch source', (t) => {
@@ -195,7 +218,7 @@ test('a configured vault-relative notes folder is a meeting source', (t) => {
 
   assert.equal(result.status, 0, result.stderr);
   const updated = fs.readFileSync(person, 'utf8');
-  assert.match(updated, /\(00-Inbox\/ClickUp\/roadmap\.md\)/);
+  assert.match(updated, /\(\.\.\/\.\.\/\.\.\/00-Inbox\/ClickUp\/roadmap\.md\)/);
   assert.equal(parseEntityPage(person).touches[0].source.id, 'wispr-meeting-789');
 });
 
@@ -241,7 +264,10 @@ test('attendees update an existing machine region and last_interaction', (t) => 
   assert.equal(result.status, 0, result.stderr);
   const updated = fs.readFileSync(person, 'utf8');
   assert.match(updated, /last_interaction: '2026-07-10'/);
-  assert.match(updated, /\[Roadmap Review\]\(00-Inbox\/Meetings\/roadmap\.md\) — 2026-07-10/);
+  assert.equal(
+    /<!-- dex:auto:recent-interactions -->\n([\s\S]*?)<!-- \/dex:auto -->/.exec(updated)[1],
+    `${ROADMAP_ROW}\n`,
+  );
   assert.deepEqual(parseEntityPage(person).touches, [{
     ts: '2026-07-10',
     type: 'meeting',
@@ -358,7 +384,7 @@ test('a deferred interaction rematerializes after a page edit and then lands', (
     kind: 'hook-interaction',
     interaction: {
       path: '00-Inbox/Meetings/roadmap.md',
-      line: '- [Roadmap Review](00-Inbox/Meetings/roadmap.md) — 2026-07-10',
+      line: ROADMAP_ROW,
       date: '2026-07-10',
       source_id: '00-Inbox/Meetings/roadmap.md',
     },
@@ -375,7 +401,7 @@ test('a deferred interaction rematerializes after a page edit and then lands', (
 
   const updated = fs.readFileSync(person, 'utf8');
   assert.match(updated, /A user-authored note\./);
-  assert.match(updated, /\[Roadmap Review\]\(00-Inbox\/Meetings\/roadmap\.md\) — 2026-07-10/);
+  assert.equal(updated.includes(ROADMAP_ROW), true, updated);
   assert.match(updated, /last_interaction: '2026-07-10'/);
   assert.equal(fs.existsSync(pendingPath), false);
 });
@@ -474,7 +500,7 @@ test('an old-format person page receives the meeting and gains current frontmatt
   assert.match(updated, /type: person/);
   assert.match(updated, /name: Alice Smith/);
   assert.match(updated, /last_touched: '2026-07-10'/);
-  assert.match(updated, /\[Roadmap Review\]\(00-Inbox\/Meetings\/roadmap\.md\) — 2026-07-10/);
+  assert.equal(updated.includes(ROADMAP_ROW), true, updated);
   assert.match(updated, /## Relationship Context/);
   assert.match(updated, /intro call/);
   assert.equal(parseEntityPage(person).type, 'person');
@@ -503,7 +529,7 @@ test('a location-type person page receives the meeting', (t) => {
 
   assert.equal(result.status, 0, result.stderr);
   const updated = fs.readFileSync(person, 'utf8');
-  assert.match(updated, /\[Roadmap Review\]\(00-Inbox\/Meetings\/roadmap\.md\) — 2026-07-10/);
+  assert.equal(updated.includes(ROADMAP_ROW), true, updated);
   assert.equal(parseEntityPage(person).type, 'person');
   assert.doesNotMatch(result.stderr, /skipped|unreadable/);
 });
@@ -533,7 +559,8 @@ test('a note-typed page under People is named and left unchanged', (t) => {
   assert.match(result.stderr, /skipped/);
 });
 
-test('broken relative meeting links are rewritten to vault paths', (t) => {
+// Source: the changelog's "Older meeting links open the right note".
+test('a meeting link that climbed too few folders is rewritten to open its note', (t) => {
   const vault = createVault(t);
   const person = path.join(vault, '05-Areas/People/Internal/Alice_Smith.md');
   fs.writeFileSync(person, [
@@ -557,12 +584,145 @@ test('broken relative meeting links are rewritten to vault paths', (t) => {
 
   assert.equal(result.status, 0, result.stderr);
   const updated = fs.readFileSync(person, 'utf8');
-  assert.match(updated, /\[Roadmap Review\]\(00-Inbox\/Meetings\/roadmap\.md\) — 2026-07-10/);
-  assert.doesNotMatch(updated, /\.\.\/\.\.\/00-Inbox/);
-  assert.equal(
-    (updated.match(/\[Roadmap Review\]\(00-Inbox\/Meetings\/roadmap\.md\)/g) || []).length,
-    1,
+  assert.equal(updated.includes(ROADMAP_ROW), true, updated);
+  assert.deepEqual(whereMeetingRowsLead(vault, person), [
+    ['Roadmap Review', '00-Inbox/Meetings/roadmap.md'],
+  ]);
+});
+
+function datedNote(vault, relative, title, date, extraFrontmatter = []) {
+  const meeting = path.join(vault, relative);
+  fs.mkdirSync(path.dirname(meeting), { recursive: true });
+  fs.writeFileSync(meeting, [
+    '---',
+    `title: "${title}"`,
+    `date: ${date}`,
+    ...extraFrontmatter,
+    'attendees:',
+    '  - name: Rita Lee',
+    '    email: rita@example.com',
+    '  - name: Omar Diaz',
+    '    email: omar@example.org',
+    '---',
+    `# ${title}`,
+    '',
+  ].join('\n'));
+  return meeting;
+}
+
+// Source: a fault found on 2026-12-23 by running this hook on a made-up vault.
+// The hook wrote each link from the vault's top folder, unencoded. A Markdown
+// reader follows a link from the page's own folder and ends a target at the
+// first space, so no row opened its note, and a note named the way the guide
+// names one, such as "2026-12-12 - Pricing review.md", showed as raw text.
+test('every meeting row on a person page is a link that opens its note', (t) => {
+  const vault = createVault(t);
+  const current = path.join(vault, '05-Areas/People/External/Rita_Lee.md');
+  const older = path.join(vault, '05-Areas/People/Internal/Omar_Diaz.md');
+  fs.writeFileSync(current, personPage('Rita Lee'));
+  fs.writeFileSync(older, personPage('Omar Diaz', false));
+  const notes = [
+    // As the background sync names a note: a dated folder, no spaces.
+    datedNote(vault, '00-Inbox/Meetings/2026-12-03/acme-kickoff.md', 'Acme kickoff', '2026-12-03'),
+    datedNote(vault, '00-Inbox/Meetings/2026-12-12 - Pricing review.md', 'Pricing review', '2026-12-12'),
+    datedNote(
+      vault,
+      '00-Inbox/Meetings/2026-11-20 - Q4 plan (draft) & budget.md',
+      'Q4 plan (draft) & budget',
+      '2026-11-20',
+    ),
+    // A capture id keeps the note's path out of the page's update log, so the
+    // link is the only place the page names this note.
+    datedNote(
+      vault,
+      '00-Inbox/Meetings/2026-12-15 - Café catch-up.md',
+      'Café catch-up',
+      '2026-12-15',
+      ['granola_id: granola-cafe-catch-up'],
+    ),
+  ];
+
+  // The hook fires again on every later edit of a note.
+  for (const round of [1, 2]) {
+    for (const note of notes) {
+      const result = runHook(vault, { tool_input: { file_path: note } });
+      assert.equal(result.status, 0, `round ${round}: ${result.stderr}`);
+    }
+  }
+
+  const opens = [
+    ['Acme kickoff', '00-Inbox/Meetings/2026-12-03/acme-kickoff.md'],
+    ['Café catch-up', '00-Inbox/Meetings/2026-12-15 - Café catch-up.md'],
+    ['Pricing review', '00-Inbox/Meetings/2026-12-12 - Pricing review.md'],
+    ['Q4 plan (draft) & budget', '00-Inbox/Meetings/2026-11-20 - Q4 plan (draft) & budget.md'],
+  ];
+  assert.deepEqual(whereMeetingRowsLead(vault, current), opens);
+  assert.deepEqual(whereMeetingRowsLead(vault, older), opens);
+});
+
+// Source: the same fault. Pages written before the fix hold rows that open
+// nothing; the row for a note is rewritten, not doubled, when its note is
+// edited again, and a row is only rewritten when its note is still there.
+test('rows written before the fix open their notes once a note is edited again', (t) => {
+  const vault = createVault(t);
+  const person = path.join(vault, '05-Areas/People/External/Rita_Lee.md');
+  const lostRow = '- [Lost call](00-Inbox/Meetings/2026-10-01 - Lost call.md) — 2026-10-01';
+  fs.writeFileSync(person, personPage('Rita Lee').replace(
+    '<!-- dex:auto:recent-interactions -->\n',
+    [
+      '<!-- dex:auto:recent-interactions -->',
+      '- [Pricing review](00-Inbox/Meetings/2026-12-12 - Pricing review.md) — 2026-12-12',
+      '- [Acme kickoff](00-Inbox/Meetings/2026-12-03/acme-kickoff.md) — 2026-12-03',
+      lostRow,
+      '',
+    ].join('\n'),
+  ));
+  datedNote(vault, '00-Inbox/Meetings/2026-12-03/acme-kickoff.md', 'Acme kickoff', '2026-12-03');
+  const edited = datedNote(
+    vault,
+    '00-Inbox/Meetings/2026-12-12 - Pricing review.md',
+    'Pricing review',
+    '2026-12-12',
   );
+
+  const result = runHook(vault, { tool_input: { file_path: edited } });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(whereMeetingRowsLead(vault, person), [
+    [lostRow, null],
+    ['Acme kickoff', '00-Inbox/Meetings/2026-12-03/acme-kickoff.md'],
+    ['Pricing review', '00-Inbox/Meetings/2026-12-12 - Pricing review.md'],
+  ]);
+});
+
+// Source: the process-meetings skill, which has the assistant add the same row
+// by hand and says "the entry cannot be added twice". An assistant may encode a
+// link another valid way, here with the accent left as it is.
+test('a row an assistant already wrote for the note is not added a second time', (t) => {
+  const vault = createVault(t);
+  const person = path.join(vault, '05-Areas/People/External/Rita_Lee.md');
+  fs.writeFileSync(person, personPage('Rita Lee').replace(
+    '<!-- dex:auto:recent-interactions -->\n',
+    [
+      '<!-- dex:auto:recent-interactions -->',
+      '- [Café catch-up](../../../00-Inbox/Meetings/2026-12-15%20-%20Café%20catch-up.md) — 2026-12-15',
+      '',
+    ].join('\n'),
+  ));
+  const note = datedNote(
+    vault,
+    '00-Inbox/Meetings/2026-12-15 - Café catch-up.md',
+    'Café catch-up',
+    '2026-12-15',
+    ['granola_id: granola-cafe-catch-up'],
+  );
+
+  const result = runHook(vault, { tool_input: { file_path: note } });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(whereMeetingRowsLead(vault, person), [
+    ['Café catch-up', '00-Inbox/Meetings/2026-12-15 - Café catch-up.md'],
+  ]);
 });
 
 test('an unparseable person page warns by name and is left unchanged', (t) => {

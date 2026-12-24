@@ -239,8 +239,14 @@ test('real Python hook-region bytes equal the JS-computed target', (t) => {
   );
   fs.writeFileSync(page, original);
   const relativePath = '00-Inbox/Meetings/roadmap.md';
+  // The row as an older hook queued it. It lands relative to the person page,
+  // three folders down, so a Markdown reader opens the note from there.
   const line = '- [Roadmap Review](00-Inbox/Meetings/roadmap.md) — 2026-07-10';
-  const withInteraction = replaceMachineRegion(original, 'recent-interactions', line);
+  const withInteraction = replaceMachineRegion(
+    original,
+    'recent-interactions',
+    '- [Roadmap Review](../../../00-Inbox/Meetings/roadmap.md) — 2026-07-10',
+  );
   const touch = {
     ts: '2026-07-10',
     type: 'meeting',

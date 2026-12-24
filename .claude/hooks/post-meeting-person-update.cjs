@@ -8,7 +8,8 @@ const fs = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
 const {
-  hasBrokenRelativeMeetingLink,
+  hasOlderMeetingLink,
+  meetingLinkTarget,
   parseEntityPage,
   skippedPersonPageWarning,
   unreadablePersonPageWarning,
@@ -175,7 +176,7 @@ function captureSourceId(frontmatter) {
 // normalized vault-relative Markdown path (POSIX separators, `.md` retained):
 // basenames collide as soon as configured and default folders share a title.
 const sourceId = captureSourceId(metadata) || relativeMeetingPath;
-const interaction = `- [${meetingTitle(metadata)}](${relativeMeetingPath}) — ${date}`;
+const title = meetingTitle(metadata);
 const seen = new Set();
 const ops = [];
 
@@ -193,9 +194,13 @@ try {
     if (!personPath) continue;
 
     const original = fs.readFileSync(personPath, 'utf8');
+    const linkTarget = meetingLinkTarget(personPath, filePath);
+    if (original.includes(`](${linkTarget})`)) continue;
+    // A page that names the note without linking it already records the
+    // meeting; one that links it the older way goes on, to get a link that opens.
     if (
       original.includes(relativeMeetingPath)
-      && !hasBrokenRelativeMeetingLink(original, relativeMeetingPath)
+      && !hasOlderMeetingLink(original, relativeMeetingPath)
     ) continue;
     const entity = parseEntityPage(personPath);
     const relativePersonPath = path.relative(vaultRoot, personPath).split(path.sep).join('/');
@@ -221,7 +226,7 @@ try {
         kind: 'hook-interaction',
         interaction: {
           path: relativeMeetingPath,
-          line: interaction,
+          line: `- [${title}](${linkTarget}) — ${date}`,
           date,
           source_id: sourceId,
         },

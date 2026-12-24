@@ -232,13 +232,20 @@ none, record that as none for that named date. Do not skip this step silently.
 inside the existing `<!-- dex:auto:recent-interactions -->` block using:
 
 ```
-- [{Meeting Title}]({actual vault-relative note path}) — {date}
+- [{Meeting Title}]({link to the note}) — {date}
 ```
 
-If that path is already listed, change nothing. Do not create person pages
-here; list people with no page in the report. Hooks do not fire in this
-subagent, so these updates are this step's responsibility when notes were
-found.
+Write the link so it opens from the person page: the note's actual path from
+the page's own folder, with each space written as `%20` and each round bracket
+as `%28` or `%29`. Leave other punctuation, such as `&`, as it is. A person
+page sits three folders below the top of the vault, so the note
+`00-Inbox/Meetings/2026-12-12 - Pricing review.md` is linked as
+`../../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`.
+
+If that note is already listed, however its link is written, change nothing.
+Do not create person pages here; list people with no page in the report. Hooks
+do not fire in this subagent, so these updates are this step's responsibility
+when notes were found.
 
 The draft plan's Heads Up and this report must include the post-condition:
 previous-working-day notes found for a named date/file, or none for that date.
