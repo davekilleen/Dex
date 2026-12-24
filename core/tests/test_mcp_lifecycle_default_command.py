@@ -24,10 +24,7 @@ MODULE = REPO_ROOT / "core/utils/mcp_session_lifecycle.py"
 STAND_IN = REPO_ROOT / "core/tests/fixtures/google_workspace_mcp_stand_in.py"
 WAIT_SECONDS = 15.0
 
-pytestmark = [
-    pytest.mark.serial_sensitive,
-    pytest.mark.xdist_group("mcp_session_lifecycle"),
-]
+pytestmark = pytest.mark.serial_sensitive
 
 StartThroughNpx = Callable[[str], "subprocess.Popen[bytes]"]
 
