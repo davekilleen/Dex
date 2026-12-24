@@ -223,8 +223,8 @@ new one saved beside it, while Dex said the update was installed.
   update brings them back.
 * **Files you changed are still kept.**
 
-Updating on Windows is still being worked on. If you installed Dex on Windows
-before this version, you may need a fresh install to get this fix.
+Updating on Windows is in preview. If Dex on Windows cannot check for updates,
+it needs a fresh copy to get this fix.
 ### Ready-made tools you add show up and start
 
 When you asked Dex to add a ready-made tool with `/integrate-mcp`, its steps

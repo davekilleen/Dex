@@ -150,7 +150,9 @@ bookkeeping files were sometimes saved with Windows line endings, which made the
 next update and every undo fail. Dex now repairs those files once, keeps a copy
 first, and does not touch your notes. If a file cannot be repaired safely, Dex
 stops and asks you to run `/dex-doctor`. An undo copy taken before that repair
-is not restored on Windows — use your own backup if you need to go back.
+is not restored on Windows — use your own backup if you need to go back. A copy
+installed before version 1.97.23 may not be repairable: install a fresh copy, as
+above.
 
 **Do I need a GitHub account, git, or Terminal?** No.
 

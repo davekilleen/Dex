@@ -12,7 +12,7 @@ Tracking: https://github.com/davekilleen/dex-product-gtm-lab/issues/719
 | --- | --- |
 | Install (Git Bash `install.sh`) | Preview — works on a clean Windows 11 with python.org 3.12/3.13 |
 | First setup and daily use (notes, tasks, MCP tools) | Preview |
-| `/dex-update` and `/dex-rollback` | Not yet — a fix for how Dex read and wrote its own record files on Windows is in progress |
+| `/dex-update` and `/dex-rollback` | Preview — both work on a copy installed with the [README's command](../../README.md#quick-install-claude-code-or-cursor), from version 1.97.23 on. Any other copy: [install a fresh one and keep your notes](../windows-fresh-install.md) |
 | Connected-service keys (`.env`) and trusted local MCPs | Not yet — Windows file-permission checks are in progress |
 | Older vaults (before v1.80) moving to the current update engine | Not on Windows — start from a fresh install |
 | Calendar, background meeting sync, launch-at-login jobs | Mac only |

@@ -28,6 +28,11 @@ fi
 If it says **"This page will not help."**, your copy was downloaded correctly and
 something else is wrong. Use [Dex's help page](https://heydex.ai/help/) instead.
 
+**There is one exception.** Open the file `package.json` in your Dex folder and
+find the `"version"` line. If it is older than 1.97.23, follow this page whatever
+the check says. Those versions could not finish installing on Windows, and an
+update does not repair them.
+
 ## Steps
 
 Allow about ten minutes. First close every app that has your Dex folder open,
