@@ -139,6 +139,14 @@ content-addressed filename, and executed from the verified bytes. If any identit
 release verification fails, the affected journey is `UNKNOWN` instead of falling back to
 live code.
 
+Where the runner finds the installed release depends on the copy. A copy the installer made
+keeps Dex's releases in `.dex/brain.git`, and its own `.git` holds only the person's notes.
+There the release is `refs/dex/installed`, trusted only when `System/.dex/topology.json` and
+the `dex-brain-v2` marker name the same commit. A development checkout or older combined copy
+uses the release branch in its own `.git`. Either way, Dex's code runs only when every file
+matches that release. An installed copy with a missing or linked Dex file keeps its other
+journeys and reports the task and server journeys as `UNKNOWN`.
+
 Windows has no way to open a file without following links, so there the runner checks every
 folder and file on the path for symlinks and junctions, then confirms the opened file is the
 one it checked. Git and Git Bash come only from the install locations `core/utils/local_git.py`
@@ -155,6 +163,10 @@ only to `upstream/release-beta` or `origin/release-beta`; invalid or unreadable 
 configuration maps to no ref at all. Doctor and smoke therefore report `UNKNOWN` and refuse
 trusted execution when the selected channel cannot be verified, rather than comparing or
 materializing code from another channel.
+
+The refs apply to copies whose own `.git` holds Dex's releases. An installed copy needs a
+readable channel too, but smoke then uses the release the updater recorded in
+`.dex/brain.git`, because a fresh install fetches no remote release branch.
 
 This is foundation-only. Beta is not user-selectable yet, no beta release branch is
 published, and update, rollback, and channel-switching workflows remain unchanged.
