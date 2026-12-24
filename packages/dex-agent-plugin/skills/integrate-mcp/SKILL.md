@@ -116,65 +116,73 @@ Ready to integrate this?
 
 ### Step 3: Guide Through Setup
 
+Run every command in this step yourself, from the Dex folder, once the user says yes. Never ask them to run one.
+
+Each server gets a short name, `[server-name]`: lowercase letters, digits and hyphens, and not a name already under `mcpServers` in the Dex folder's `.mcp.json`.
+
 #### For npm packages:
 
 ```
-"This is an npm package. Here's how to install:
+"This is an npm package. There is nothing to install first: Dex starts it with `npx`, which downloads the package the first time the server starts.
 
-1. Navigate to your Dex directory
-2. Install the package:
-   ```
-   npm install -g [package-name]
-   ```
-
-3. I'll add it to your `.mcp.json` config
+I'll register it in the `.mcp.json` file in your Dex folder.
 
 Want me to proceed?"
 ```
 
-Then add to `.mcp.json`:
-```json
-{
-  "[server-name]": {
-    "command": "npx",
-    "args": ["-y", "[package-name]"],
-    "env": {
-      "VAR1": "value1"
-    }
-  }
-}
-```
+Run `npx --version` first. If it fails, Node.js is missing: say so, point to nodejs.org, and stop. Never install the package with `npm install -g`: `npx -y` does not start that copy, and a global install fails on a computer where it needs an administrator.
 
 #### For Python packages:
 
 ```
-"This is a Python MCP. Here's how to install:
+"This is a Python package. I'll give it a Python environment of its own, so its packages cannot replace the ones Dex's own tools run on:
 
-1. Install via pip:
-   ```
-   pip install [package-name]
-   ```
-
-2. I'll add it to your `.mcp.json` config
+1. Create the environment in `~/dex-mcps/[server-name]`
+2. Install [package-name] into it
+3. Register it in the `.mcp.json` file in your Dex folder
 
 Want me to proceed?"
 ```
+
+Then run:
+
+```bash
+./.venv/bin/python -m venv ~/dex-mcps/[server-name]/.venv
+~/dex-mcps/[server-name]/.venv/bin/python -m pip install [package-name]
+```
+
+On Windows, each Python is `.venv\Scripts\python.exe`: Dex's own in the Dex folder, the new one in `dex-mcps\[server-name]` in the user's home folder.
+
+Never use a bare `pip` or `python`: those belong to whichever Python the computer finds first, and a package installed there is missing when the server starts. Never install the package into Dex's own `.venv` either: a server someone else wrote can replace the package versions Dex's own tools were installed with.
+
+If the install fails, show the error. The server cannot start until it succeeds.
 
 #### For GitHub repos (manual):
 
 ```
 "This is from a GitHub repo. Here's the setup:
 
-1. Clone the repository:
-   ```
-   git clone [repo-url] ~/dex-mcps/[server-name]
-   ```
-
-2. Install dependencies (if any)
-
-3. I'll add it to your `.mcp.json` config
+1. Clone the repository into `~/dex-mcps/[server-name]`
+2. Install what it needs, inside that folder
+3. Register it in the `.mcp.json` file in your Dex folder
 
 Want me to proceed?"
+```
+
+Then clone it:
+
+```bash
+git clone [repo-url] ~/dex-mcps/[server-name]
+```
+
+Install what the repository needs, by what it holds:
+
+- **`package.json`:** run `npm install` in `~/dex-mcps/[server-name]`, then the build command if its README names one, such as `npm run build`.
+- **`pyproject.toml` or `requirements.txt`:** give it a Python environment of its own, as for a Python package. Install with `-r ~/dex-mcps/[server-name]/requirements.txt` when it has that file, and with the folder itself otherwise:
+
+```bash
+./.venv/bin/python -m venv ~/dex-mcps/[server-name]/.venv
+~/dex-mcps/[server-name]/.venv/bin/python -m pip install ~/dex-mcps/[server-name]
 ```
 
 ### Step 4: Configure Environment Variables
@@ -191,40 +199,72 @@ Where to get it: [Instructions]
 Where to get it: [Instructions]
 
 You can either:
-1. Set them now (I'll add to `.env` file)
-2. Set them manually later in your shell config
+1. Give them to me now (I'll put them in this server's own entry in `.mcp.json`)
+2. Set them yourself later in your shell config
 
 What's your [ENV_VAR_1]?"
 ```
 
-Collect values and add to `.env` file:
-```bash
-# [Server Name] MCP Configuration
-ENVVAR_1=value1
-ENV_VAR_2=value2
-```
+**Given now:** keep each value for the `env` block of this server's entry in Step 5. That entry is the only place it goes. Never add it to `.env`: the app that starts the server reads this server's `env` block and never reads `.env`, so a value kept there does not reach the server.
 
-After writing, make the file owner-only (`chmod 600 .env`) — create it with that mode if it's new, and tighten it if an existing `.env` was left readable by other users.
+**Set later:** write `"${ENV_VAR_1}"` as the value in Step 5, and tell the user to export `ENV_VAR_1` in their shell config and to start their sessions from that shell. Until they do, the server starts without the value.
 
-### Step 5: Update MCP Config
+### Step 5: Register the Server in `.mcp.json`
 
-Add to `System/.mcp.json`:
+**Tool list file:** `.mcp.json`, in the Dex folder.
+
+It is the file that already lists Dex's own tools under `mcpServers`. Dex and Claude Code both load tools from it, and Dex updates keep the entries a user added. Never write the entry to a `.mcp.json` inside the `System` folder, and never edit the `.mcp.json.example` file there, which ships with Dex.
+
+Add one entry under `mcpServers`, named `[server-name]`, and leave every other entry as it is. Never ask the user to edit this file themselves.
+
+For an npm package:
+
 ```json
-{
-  "[server-name]": {
-    "command": "[command]",
-    "args": ["[args]"],
-    "env": {
-      "ENV_VAR_1": "${ENV_VAR_1}",
-      "VAULT_PATH": "{{VAULT_PATH}}"
-    }
+"[server-name]": {
+  "type": "stdio",
+  "command": "npx",
+  "args": ["-y", "[package-name]"],
+  "env": {
+    "ENV_VAR_1": "[value-of-ENV_VAR_1]"
   }
 }
 ```
 
+For a Python package:
+
+```json
+"[server-name]": {
+  "type": "stdio",
+  "command": "[full-path-to-home]/dex-mcps/[server-name]/.venv/bin/[program-name]",
+  "args": [],
+  "env": {
+    "ENV_VAR_1": "[value-of-ENV_VAR_1]"
+  }
+}
+```
+
+`[program-name]` is the program the package installed into that `bin` folder, the one its README starts the server with; after `uvx [name]` or `pip install [name]` it is usually `[name]`. If the README starts the server with `python -m [module]`, use `python` as the program name and `["-m", "[module]"]` as `args`. On Windows the folder is `.venv\Scripts` and the program's name ends in `.exe`.
+
+For a GitHub repo, use the command its README gives, with every path written in full:
+
+- **Node:** `"command": "node"` and `"args": ["[full-path-to-home]/dex-mcps/[server-name]/[file-the-README-starts]"]`.
+- **Python:** the same shape as a Python package, with the program or the Python from `[full-path-to-home]/dex-mcps/[server-name]/.venv/bin`.
+
+Rules for every entry:
+
+- **Paths:** write each one in full, starting from the drive or `/`. The file takes no `~` and no `{{VAULT_PATH}}`: nothing fills those in, and Dex's health check reports an entry that still holds `{{VAULT_PATH}}` as broken.
+- **Env:** only the variables this server needs, from Step 4. Leave `env` as `{}` when it needs none. Never add `VAULT_PATH` unless the server's own documentation asks for the Dex folder.
+- **Owner-only:** when the entry holds a value from Step 4, run `chmod 600 .mcp.json` (macOS and Linux) so other users of the computer cannot read it.
+
 ### Step 6: Test Connection
 
-Try calling a basic tool from the MCP:
+A session loads its tools when it starts, so the session that registered the server cannot call it yet. Finish Step 7 first, then say:
+
+```
+"[Server Name] is registered. Start a new session in your Dex folder so it loads the new server. If you are asked whether to allow `[server-name]`, say yes. Then ask me to test it."
+```
+
+In the new session, try calling a basic tool from the MCP:
 
 ```
 "Testing connection..."
@@ -240,6 +280,7 @@ See? Real data from [Tool]."
 
 [If failure:]
 "⚠️ Connection failed. Common issues:
+• The session was started before the server was registered, or the server was not allowed when asked
 • Environment variables not set correctly
 • Authentication hasn't been completed
 • MCP server not installed properly
@@ -320,19 +361,19 @@ Want to try a different key?"
 1. Check Node/Python version:
    ```
    node --version  # Should be 18+
-   python --version  # Should be 3.8+
+   ~/dex-mcps/[server-name]/.venv/bin/python --version  # Should be 3.10+
    ```
 
-2. Try installing globally:
+2. Run the server's own command from its `.mcp.json` entry and read the error:
    ```
-   npm install -g [package]
+   npx -y [package]
    # or
-   pip install --user [package]
+   ~/dex-mcps/[server-name]/.venv/bin/[program-name]
    ```
 
-3. Check for conflicts:
+3. For a Python server, install again into its own environment:
    ```
-   npm list -g | grep [package]
+   ~/dex-mcps/[server-name]/.venv/bin/python -m pip install [package]
    ```
 
 Want to try these steps?"
@@ -368,7 +409,7 @@ Then hand off to `/create-mcp` skill.
 
 After integration:
 - User can query their tool via natural language
-- MCP is added to config
+- The server is registered in `.mcp.json` in the Dex folder, and starts in a new session
 - Documentation is updated
 - They know how to add more
 

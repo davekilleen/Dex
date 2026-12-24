@@ -5686,8 +5686,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/integrate-mcp/SKILL.md",
-        "sha256": "b49778a5464e01e7e0e9925441f208298d21b4ef81e5c412047871f55de44306",
-        "byte_size": 9044
+        "sha256": "dec76ff1b2bd10e8465d7aa8cbc169a470efc322ef9e1fa5c94ba738e4e9f9f6",
+        "byte_size": 13913
       },
       "value": "Install and wire up an existing MCP server from Smithery.ai or a GitHub repo.",
       "jobs_served": [
