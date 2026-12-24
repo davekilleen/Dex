@@ -33,6 +33,25 @@ read it as part of the sentence.
   suggests which goal a weekly priority belongs to.
 * **A success sentence stays just that sentence.** The impact rating or notes
   listed under it no longer get mixed in and sway which goal Dex suggests.
+### Google Workspace starts after you set it up
+
+When you connected Gmail, Google Calendar and Docs with
+`/google-workspace-setup`, the steps could leave a blank where your Dex folder's
+location belonged. The connection then never started, and Dex's health check
+called it broken.
+
+**What this fixes for you:**
+
+* **The connection starts.** Dex now fills in your folder's location, and uses
+  the copy of Python it installed for itself instead of hoping your computer has
+  one.
+* **Dex's health check accepts it.** `/dex-doctor` no longer reports a
+  connection you have just set up as broken.
+* **You know when to expect it.** Dex tells you to open a new session once you
+  have signed in to Google, because that is when the connection appears.
+
+If you set up Google Workspace before and it never worked, run
+`/google-workspace-setup` again. Dex replaces the broken entry.
 
 ### A goal keeps its links when its heading shows a status
 

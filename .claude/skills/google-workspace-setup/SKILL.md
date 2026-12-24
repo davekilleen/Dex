@@ -124,7 +124,11 @@ secret values into the conversation.
 
 If Step 1 already found a healthy **Gmail** session connector, skip this step's add — do not register a second Gmail/Workspace server. A healthy Calendar or Drive connector alone is not a reason to skip. Still rewrite an existing raw `npx` `serve` entry to the session wrapper below — that rewrite is not a second server.
 
-Check the user's MCP configuration. If `google-workspace-mcp` is not listed, or if it is listed with `"command": "npx"` and `serve`:
+Check `.mcp.json` in the Dex folder. Follow the steps below if `google-workspace-mcp` is not listed under `mcpServers`, or if its entry has any of these:
+
+- `"command": "npx"` and `serve`
+- `"command": "python3"`
+- an unfilled `{{VAULT_PATH}}`
 
 1. Explain what we're adding (or rewriting):
 
@@ -137,14 +141,15 @@ Dex starts it through a session wrapper so closing a tab shuts the connector dow
 instead of leaving copies running.
 ```
 
-2. Add to the user's `.mcp.json` (use the `/dex-add-mcp` skill or manual edit). If the key already exists with raw `npx` + `serve`, replace that entry — do not add a second server:
+2. Add this entry under `mcpServers` in that `.mcp.json` yourself, and leave every other entry as it is. If the key already exists, replace that entry — do not add a second server:
 
 ```json
 {
   "google-workspace-mcp": {
-    "command": "python3",
+    "type": "stdio",
+    "command": "[full-path-to-dex]/.venv/bin/python",
     "args": [
-      "{{VAULT_PATH}}/core/utils/mcp_session_lifecycle.py",
+      "[full-path-to-dex]/core/utils/mcp_session_lifecycle.py",
       "serve"
     ],
     "env": {}
@@ -152,9 +157,11 @@ instead of leaving copies running.
 }
 ```
 
+Replace `[full-path-to-dex]` with the Dex folder's full path, written the way Dex's own entries in that file write it. Nothing fills in a `{{VAULT_PATH}}` or a `~` later, and the connector cannot start from an entry that still holds one. The command is Dex's own Python; on Windows it is `[full-path-to-dex]/.venv/Scripts/python.exe`. Never use a bare `python` or `python3`: some computers have none. Do not register the connector with `/dex-add-mcp`: it adds servers outside this file, where Dex's health check does not look.
+
 The config key, the connector package, and the name in the explanation must all be `google-workspace-mcp`. The wrapper starts the same connector: `npx -y google-workspace-mcp serve`. Do not substitute a different repository or package name. One-shot CLI commands (`setup`, `accounts`, `status`) still use `npx -y google-workspace-mcp ...` and are not the long-running server.
 
-3. Tell the user the MCP server needs to restart for changes to take effect.
+3. Tell the user that a session loads its tools when it starts, so the connector appears in a new session, not this one. Finish Step 5 here first. Then ask them to start a new session in the Dex folder, say yes if asked to allow `google-workspace-mcp`, and ask to finish the Google Workspace setup. Continue there from Step 6.
 
 ### Step 5: Authenticate via OAuth
 
