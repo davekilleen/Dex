@@ -475,6 +475,125 @@ def test_programs_that_only_name_a_server_file_raise_no_task_manager_alarm(
     assert "mcp_startup [OK]: work-mcp: OK; career-mcp: OK" in result.detail
 
 
+def _link_directory(target: Path, link: Path) -> None:
+    """Create a directory link without needing Windows Developer Mode or elevation."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def _rewrite_install_paths(root: Path, configured_root: Path) -> None:
+    """Rewrite .mcp.json and topology.json as install.sh writes them from ``configured_root``."""
+    python = "python.exe" if os.name == "nt" else "python"
+    prefix = configured_root.as_posix()
+    (root / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "work-mcp": {
+                        "type": "stdio",
+                        "command": f"{prefix}/.venv/bin/{python}",
+                        "args": [f"{prefix}/core/mcp/work_server.py"],
+                        "env": {"VAULT_PATH": str(configured_root)},
+                    },
+                    "career-mcp": {
+                        "type": "stdio",
+                        "command": f"{prefix}/.venv/bin/{python}",
+                        "args": [f"{prefix}/core/mcp/career_server.py"],
+                        "env": {"VAULT_PATH": str(configured_root)},
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    topology_path = root / "System/.dex/topology.json"
+    topology = json.loads(topology_path.read_text(encoding="utf-8"))
+    topology["environment"] = {"DEX_VAULT": str(configured_root)}
+    topology_path.write_text(json.dumps(topology), encoding="utf-8")
+
+
+def test_an_installed_copy_in_a_linked_folder_has_its_servers_checked(installed_copy, tmp_path):
+    root = installed_copy.vault_root
+    linked_parent = tmp_path / "linked-home"
+    _link_directory(root.parent, linked_parent)
+    linked_root = linked_parent / root.name
+    _rewrite_install_paths(root, linked_root)
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    assert result.detail.split(" | ") == [
+        "topology [OK]: split topology markers and vault environment wiring agree",
+        "configs [OK]: parsed and validated 2 configuration files",
+        "task_lifecycle [OK]: create_task and update_task_status preserved Tasks.md integrity",
+        "mcp_startup [OK]: work-mcp: OK; career-mcp: OK",
+        "skills [OK]: validated 1 skills (0 user, 1 shipped)",
+        "hooks [OK]: structurally validated 2 hook commands",
+    ]
+    assert result.verdict == "OK"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Dex reads no list of running programs on Windows")
+def test_a_linked_folders_running_server_without_task_manager_is_named(
+    installed_copy, start, tmp_path
+):
+    root = installed_copy.vault_root
+    linked_root = tmp_path / "Dex link"
+    _link_directory(root, linked_root)
+    _rewrite_install_paths(root, linked_root)
+    career = start(
+        sys.executable, str(linked_root / "core/mcp/career_server.py"), vault=linked_root
+    )
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    assert career.poll() is None
+    assert (
+        f"mcp_startup [BROKEN]: work-mcp: BROKEN \u2014 {preflight.NEVER_SPAWNED_HUMAN_ERROR}; "
+        "career-mcp: OK"
+    ) in result.detail
+
+
+def test_a_link_below_the_dex_folder_is_refused_and_names_the_link(installed_copy, tmp_path):
+    root = installed_copy.vault_root
+    marker = root.parent / "career-server-ran"
+    career_server = root / "core/mcp/career_server.py"
+    career_server.write_bytes(
+        f"open({str(marker)!r}, 'w').close()\n".encode() + career_server.read_bytes()
+    )
+    _record_installed_release(root, _commit_release(root))
+    outside = tmp_path / "partial-dex"
+    (outside / "core").mkdir(parents=True)
+    _link_directory(root / "core/mcp", outside / "core/mcp")
+    python = "python.exe" if os.name == "nt" else "python"
+    (root / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "career-mcp": {
+                        "type": "stdio",
+                        "command": f"{root.as_posix()}/.venv/bin/{python}",
+                        "args": [f"{outside.as_posix()}/core/mcp/career_server.py"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    assert result.verdict == "UNKNOWN"
+    assert (
+        "mcp_startup [UNKNOWN]: career-mcp: UNKNOWN \u2014 not executed for safety "
+        "(its path goes through a link inside the Dex folder)"
+    ) in result.detail
+    assert not marker.exists()
+
+
 def test_a_broken_hook_and_a_broken_setting_are_named(copy):
     (copy.vault_root / ".claude/hooks/session-start.sh").write_bytes(b"#!/bin/bash\nif true; then\n")
     (copy.vault_root / "System/pillars.yaml").write_text("pillars: none\n", encoding="utf-8")

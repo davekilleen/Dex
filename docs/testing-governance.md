@@ -145,17 +145,22 @@ started Task Manager only when a Python process is running one of that copy's ow
 servers by its full path and no command line names that copy's `work_server.py`. A program
 that only names a server file, such as an editor or a search, does not count, and neither
 does another copy's server. The journey runs from its snapshot, so the preparation step
-records where the checked copy lives in the journey's plan. On Windows Dex reads no list of
-running programs, so the question is not asked there.
+records where the checked copy lives and each verified server's configured path in the
+journey's plan, matching processes started through a linked Dex folder as well as its
+resolved path. On Windows Dex reads no list of running programs, so the question is not
+asked there.
 
 Where the runner finds the installed release depends on the copy. A copy the installer made
 keeps Dex's releases in `.dex/brain.git`, and its own `.git` holds only the person's notes.
 There the release is `refs/dex/installed`, trusted only when `System/.dex/topology.json` and
 the `dex-brain-v2` marker name the same commit. A development checkout or older combined copy
 uses the release branch in its own `.git`. Either way, Dex's code runs only when every file
-matches that release. An installed copy with a missing or linked Dex file, or with files newer
-than its recorded release, keeps its other journeys and reports the task and server journeys
-as `UNKNOWN`.
+matches that release. A link at or above the Dex folder itself (such as a home folder on
+another drive) is accepted when `.mcp.json` names Dex's servers through it, provided every
+folder and file inside the Dex folder is real and matches the recorded release. An installed
+copy with a missing or linked file inside the Dex folder, or with files newer than its
+recorded release, keeps its other journeys and reports the task and server journeys as
+`UNKNOWN`.
 
 The servers Dex owns are the files matching `core/mcp/*_server.py`, plus
 `core/mcp/update_checker.py` and `core/integrations/pipedrive/pipedrive_server.py`. A server
