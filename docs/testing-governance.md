@@ -144,8 +144,9 @@ keeps Dex's releases in `.dex/brain.git`, and its own `.git` holds only the pers
 There the release is `refs/dex/installed`, trusted only when `System/.dex/topology.json` and
 the `dex-brain-v2` marker name the same commit. A development checkout or older combined copy
 uses the release branch in its own `.git`. Either way, Dex's code runs only when every file
-matches that release. An installed copy with a missing or linked Dex file keeps its other
-journeys and reports the task and server journeys as `UNKNOWN`.
+matches that release. An installed copy with a missing or linked Dex file, or with files newer
+than its recorded release, keeps its other journeys and reports the task and server journeys
+as `UNKNOWN`.
 
 Windows has no way to open a file without following links, so there the runner checks every
 folder and file on the path for symlinks and junctions, then confirms the opened file is the

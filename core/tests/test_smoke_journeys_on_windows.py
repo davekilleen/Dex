@@ -286,6 +286,26 @@ def test_an_installed_copy_missing_a_dex_file_still_reports_its_other_checks(ins
     ]
 
 
+def test_an_installed_copy_newer_than_its_release_still_reports_its_other_checks(installed_copy):
+    root = installed_copy.vault_root
+    _brain_git(root, "rm", "--cached", "--quiet", "--", "core/utils/installed_version.py")
+    _brain_git(root, "commit", "--quiet", "-m", "older release")
+    release = _brain_git(root, "rev-parse", "HEAD").strip()
+    _record_installed_release(root, release)
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    refusal = f"not executed for safety (Dex-owned core differs from {release})"
+    assert result.detail.split(" | ") == [
+        "topology [OK]: split topology markers and vault environment wiring agree",
+        "configs [OK]: parsed and validated 2 configuration files",
+        f"task_lifecycle [UNKNOWN]: task lifecycle {refusal}",
+        f"mcp_startup [UNKNOWN]: work-mcp: UNKNOWN \u2014 {refusal}",
+        "skills [OK]: validated 1 skills (0 user, 1 shipped)",
+        "hooks [OK]: structurally validated 2 hook commands",
+    ]
+
+
 def test_a_broken_hook_and_a_broken_setting_are_named(copy):
     (copy.vault_root / ".claude/hooks/session-start.sh").write_bytes(b"#!/bin/bash\nif true; then\n")
     (copy.vault_root / "System/pillars.yaml").write_text("pillars: none\n", encoding="utf-8")

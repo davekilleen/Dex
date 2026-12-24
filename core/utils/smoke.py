@@ -992,6 +992,10 @@ def _tracked_runner_relatives(source_root: Path) -> tuple[Path, ...]:
         for relative in sorted(tracked)
         if _is_runner_runtime_path(relative)
     )
+    if _keeps_release_in_brain_history(source_root) and not set(relatives) <= set(runtime_paths):
+        # The program running now needs a file its recorded release lacks, as
+        # after an interrupted update. A snapshot without it could load nothing.
+        return relatives
     return runtime_paths or relatives
 
 
