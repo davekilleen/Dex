@@ -504,11 +504,19 @@ def test_priorities_after_the_third_stay_above_the_starter_page_divider(
             "1. Call Acme\n2. Hire\n\nMoved from last week.\n\n{new}\n\n***\n",
         ),
         (
+            "1. Call Acme\n2. Hire\n\nMoved from last week.\n\n\n***\n",
+            "1. Call Acme\n2. Hire\n\nMoved from last week.\n\n{new}\n\n***\n",
+        ),
+        (
             "Pick three.\n\n---\n\n1. Call Acme\n2. Hire\n\n---\n",
             "Pick three.\n\n---\n\n1. Call Acme\n2. Hire\n{new}\n\n---\n",
         ),
     ],
-    ids=["note-under-the-list", "divider-above-the-list-too"],
+    ids=[
+        "note-under-the-list",
+        "note-then-two-blank-lines",
+        "divider-above-the-list-too",
+    ],
 )
 def test_new_priority_goes_above_the_divider_that_ends_the_list(
     priority_file: Path,
@@ -521,6 +529,65 @@ def test_new_priority_goes_above_the_divider_that_ends_the_list(
     _call_create_priority(title="Agree the launch date")
 
     new = "3. Agree the launch date — **Customer Growth** ^week-2026-W29-p1"
+    assert priority_file.read_text(encoding="utf-8") == page.format(
+        expected.format(new=new)
+    )
+
+
+# Intent for the tests below: with the numbered lines under Top 3 deleted, the
+# first new priority used to land below the divider that ends the section.
+def test_first_priority_stays_above_the_divider_once_the_blank_lines_are_deleted(
+    priority_file: Path,
+):
+    starter = STARTER_PAGE.read_text(encoding="utf-8")
+    before, after = starter.split(BLANK_LINES)
+    priority_file.write_text(f"{before}{after}", encoding="utf-8")
+
+    _call_create_priority(
+        title="Ship the pricing page", success_criteria="Live by Friday"
+    )
+    first = (
+        "1. Ship the pricing page — **Customer Growth** ^week-2026-W29-p1\n"
+        "   - Success criteria: Live by Friday\n"
+    )
+    assert priority_file.read_text(encoding="utf-8") == f"{before}{first}{after}"
+
+    _call_create_priority(title="Agree the launch date")
+    assert priority_file.read_text(encoding="utf-8") == (
+        f"{before}{first}"
+        "2. Agree the launch date — **Customer Growth** ^week-2026-W29-p2\n"
+        f"{after}"
+    )
+    listed = _call_get_priorities()["priorities"]
+    assert [(item["priority_num"], item["title"]) for item in listed] == [
+        (1, "Ship the pricing page"),
+        (2, "Agree the launch date"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("top3", "expected"),
+    [
+        ("Pick three.\n\n---\n", "Pick three.\n\n{new}\n\n---\n"),
+        ("---\n", "{new}\n\n---\n"),
+        (
+            "Pick three.\n\n\n\n***\n\nKeep it short.\n\n---\n",
+            "Pick three.\n\n{new}\n\n\n***\n\nKeep it short.\n\n---\n",
+        ),
+    ],
+    ids=["one-blank-line", "only-the-divider", "first-of-two-dividers"],
+)
+def test_first_priority_goes_above_the_first_divider_when_top3_has_no_list(
+    priority_file: Path,
+    top3: str,
+    expected: str,
+):
+    page = f"# Week Priorities\n\n---\n\n{TOP_3}\n\n{{}}\n## 📝 Notes\n\n---\n"
+    priority_file.write_text(page.format(top3), encoding="utf-8")
+
+    _call_create_priority(title="Agree the launch date")
+
+    new = "1. Agree the launch date — **Customer Growth** ^week-2026-W29-p1"
     assert priority_file.read_text(encoding="utf-8") == page.format(
         expected.format(new=new)
     )
