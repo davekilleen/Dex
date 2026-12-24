@@ -2298,6 +2298,122 @@ def test_symlinked_owned_mcp_server_is_never_executed(tmp_path: Path) -> None:
     assert not sentinel.exists()
 
 
+def test_owned_server_accepts_links_at_or_above_dex_folder_and_refuses_links_below(
+    tmp_path: Path,
+) -> None:
+    repo = _release_repo(tmp_path)
+    release_root = tmp_path / "release-snapshot"
+    release_ref, _ = smoke._materialize_release_core(repo, release_root, timeout_seconds=3.0)
+    assert release_ref is not None
+
+    linked_repo = tmp_path / "dex-link"
+    linked_repo.symlink_to(repo, target_is_directory=True)
+
+    linked_parent = tmp_path / "linked-home"
+    linked_parent.symlink_to(repo.parent, target_is_directory=True)
+    ancestor_linked_repo = linked_parent / repo.name
+
+    for root in (linked_repo, ancestor_linked_repo):
+        target = root / "core" / "mcp" / "work_server.py"
+        assert smoke._script_is_unmodified(target, repo, release_root, release_ref) == (True, "")
+        entry = {"command": sys.executable, "args": [str(target)]}
+        assert smoke._safe_owned_server(entry, repo, release_root, release_ref) == (
+            repo.resolve() / "core" / "mcp" / "work_server.py",
+            "",
+        )
+
+    partial_dex = tmp_path / "partial-dex"
+    (partial_dex / "core").mkdir(parents=True)
+    (partial_dex / "core" / "mcp").symlink_to(repo / "core" / "mcp", target_is_directory=True)
+    assert smoke._script_is_unmodified(
+        partial_dex / "core" / "mcp" / "work_server.py", repo, release_root, release_ref
+    ) == (False, "server target is symlinked")
+
+    file_shortcut = tmp_path / "work_server.py"
+    file_shortcut.symlink_to(repo / "core" / "mcp" / "work_server.py")
+    assert smoke._script_is_unmodified(file_shortcut, repo, release_root, release_ref) == (
+        False,
+        "server target is symlinked",
+    )
+
+    other_repo = tmp_path / "other-dex"
+    (other_repo / "core" / "mcp").mkdir(parents=True)
+    shutil.copy2(
+        repo / "core" / "mcp" / "work_server.py",
+        other_repo / "core" / "mcp" / "work_server.py",
+    )
+    assert smoke._script_is_unmodified(
+        other_repo / "core" / "mcp" / "work_server.py", repo, release_root, release_ref
+    ) == (False, "server target is not a local core/mcp file")
+
+
+def test_mcp_startup_matches_live_processes_launched_through_a_linked_dex_folder(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from core.utils import mcp_handshake, preflight
+
+    repo = _release_repo(tmp_path)
+    vault = _write_valid_vault(tmp_path)
+    linked_repo = tmp_path / "dex-link"
+    linked_repo.symlink_to(repo, target_is_directory=True)
+    linked_work = linked_repo / "core" / "mcp" / "work_server.py"
+    linked_calendar = linked_repo / "core" / "mcp" / "calendar_server.py"
+    (vault / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "work-mcp": {"command": sys.executable, "args": [str(linked_work)]},
+                    "calendar-mcp": {"command": sys.executable, "args": [str(linked_calendar)]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    release_root = tmp_path / "release-snapshot"
+    release_ref, _ = smoke._materialize_release_core(repo, release_root, timeout_seconds=3.0)
+    assert release_ref is not None
+    prepared_vault = tmp_path / "prepared-vault"
+    prepared_vault.mkdir()
+    smoke._prepare_mcp_vault(vault, repo.resolve(), prepared_vault, release_root, release_ref)
+
+    bootstrap = smoke._install_network_guard(tmp_path) / "server_bootstrap.py"
+    monkeypatch.setenv("DEX_SMOKE_SERVER_BOOTSTRAP", str(bootstrap))
+    monkeypatch.setattr(
+        mcp_handshake,
+        "mcp_stdio_handshake",
+        lambda *_args, **_kwargs: mcp_handshake.MCPHandshakeResult(
+            ok=True,
+            response={"jsonrpc": "2.0", "id": 1, "result": {}},
+            error=None,
+            stderr="",
+            returncode=0,
+        ),
+    )
+
+    monkeypatch.setattr(
+        preflight,
+        "list_process_cmdlines",
+        lambda: [f"python {linked_calendar}"],
+    )
+    missing_work = smoke._journey_mcp_startup(prepared_vault, release_root)
+    assert missing_work == {
+        "verdict": "BROKEN",
+        "detail": f"work-mcp: BROKEN — {preflight.NEVER_SPAWNED_HUMAN_ERROR}; calendar-mcp: OK",
+    }
+
+    monkeypatch.setattr(
+        preflight,
+        "list_process_cmdlines",
+        lambda: [
+            f"python {repo.resolve() / 'core' / 'mcp' / 'calendar_server.py'}",
+            f"python {linked_work}",
+        ],
+    )
+    both_running = smoke._journey_mcp_startup(prepared_vault, release_root)
+    assert both_running == {"verdict": "OK", "detail": "work-mcp: OK; calendar-mcp: OK"}
+
+
 def test_broken_custom_skill_names_exact_user_file(tmp_path: Path) -> None:
     vault = _write_valid_vault(tmp_path)
     repo = _release_repo(tmp_path)

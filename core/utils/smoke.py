@@ -677,11 +677,15 @@ def _prepare_mcp_vault(
                         }
                     )
                     continue
+                configured_target = Path(entry["args"][0]).expanduser()
+                if not configured_target.is_absolute():
+                    configured_target = repo_root / configured_target
                 entries.append(
                     {
                         "name": name,
                         "verdict": "EXECUTE",
                         "script": script.relative_to(repo_root.resolve()).as_posix(),
+                        "live_script": os.path.abspath(configured_target),
                     }
                 )
             # The journey runs from a throwaway snapshot. This is where the chat
@@ -2648,6 +2652,61 @@ def _script_is_unmodified(
     return True, ""
 
 
+def _resolve_linked_dex_target(
+    target: Path,
+    repo_root: Path,
+) -> tuple[Path | None, str]:
+    """Map a server path reaching this Dex folder through an ancestor link onto ``repo_root``.
+
+    A link at or above the Dex folder leaves every path inside the folder real
+    and resolves its root to ``repository``; a link on ``core``, ``core/mcp``,
+    ``core/integrations`` or the server file itself crosses the program boundary
+    and is refused with a plain link reason.
+    """
+    repository = repo_root.resolve()
+    raw = target.expanduser()
+    if not raw.is_absolute():
+        raw = repo_root / raw
+    if ".." not in raw.parts:
+        try:
+            Path(os.path.abspath(raw)).relative_to(repository)
+        except ValueError:
+            pass
+        else:
+            return raw, ""
+
+    for depth in range(len(raw.parts) - 1, 0, -1):
+        ancestor = raw.parents[depth - 1]
+        try:
+            same_repository = ancestor.resolve(strict=True) == repository
+        except OSError:
+            continue
+        if not same_repository:
+            continue
+        tail = Path(*raw.parts[-depth:])
+        if ".." in tail.parts:
+            break
+        for root in (ancestor, repository):
+            current = root
+            for part in tail.parts:
+                current /= part
+                try:
+                    if _is_link(os.lstat(current)):
+                        return None, "server target is symlinked"
+                except FileNotFoundError:
+                    return None, "server target is missing or symlinked"
+                except OSError as exc:
+                    return None, f"server could not be read: {_one_line(exc)}"
+        return repository / tail, ""
+
+    try:
+        resolved = raw.resolve(strict=True)
+        resolved.relative_to(repository)
+    except (OSError, ValueError):
+        return raw, ""
+    return None, "server target is symlinked"
+
+
 def _safe_owned_server(
     entry: Mapping[str, object],
     repo_root: Path,
@@ -2660,9 +2719,9 @@ def _safe_owned_server(
         return None, "entry is not a Python stdio server"
     if not isinstance(args, list) or len(args) != 1 or not isinstance(args[0], str):
         return None, "entry is not a single-script Python stdio server"
-    target = Path(args[0]).expanduser()
-    if not target.is_absolute():
-        target = repo_root / target
+    target, link_reason = _resolve_linked_dex_target(Path(args[0]), repo_root)
+    if target is None:
+        return None, link_reason
     safe, reason = _script_is_unmodified(target, repo_root, release_root, reference)
     if not safe or release_root is None:
         return None, reason or "verified release snapshot is unavailable"
@@ -2871,7 +2930,13 @@ def _plan_entries_for_never_spawned(
         parts = Path(relative_script).parts
         if parts[:2] != ("core", "mcp") or len(parts) != 3:
             continue
-        overlay_entries[name] = {"args": [str(live_root / relative_script)]}
+        live_script = entry.get("live_script")
+        configured = (
+            live_script
+            if isinstance(live_script, str) and Path(live_script).is_absolute()
+            else str(live_root / relative_script)
+        )
+        overlay_entries[name] = {"args": [configured]}
     return overlay_entries
 
 

@@ -9,6 +9,26 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### The deep health check works when your Dex folder is reached through a folder shortcut
+
+If your Dex folder — or your home folder above it, such as one kept on a second
+drive — is reached through a shortcut-style linked folder, the deep scan in
+`/dex-doctor` refused to test any of Dex's built-in tools and said their files
+were not in your Dex folder.
+
+**What this fixes for you:**
+
+* **Your built-in tools get a real startup test.** When your Dex folder is
+  reached through a linked folder, `/dex-doctor` now starts each built-in tool in
+  its throwaway test copy and tells you whether it works, just as it does in any
+  other folder.
+* **The Task Manager startup warning stays accurate there too.** Dex recognises
+  tools your chat app started through the linked folder, so it warns you when
+  Task Manager was left out and stays quiet when Task Manager is running.
+* **Shortcut-style linked files inside Dex are still refused.** Replacing one of
+  Dex's own program files or folders inside your Dex folder with a link is still
+  skipped for safety, and the scan says a link is why.
+
 ### Dex no longer says Task Manager never started when it did
 
 Dex warns you when your chat app starts some of Dex's tools but leaves out Task
