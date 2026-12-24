@@ -75,7 +75,7 @@ def _refresh_manifest(release: Path) -> None:
         for candidate in release.rglob("*")
         if _is_release_tree_path(release, candidate)
     )
-    manifest.write_text("".join(f"{relative}\n" for relative in paths), encoding="utf-8")
+    manifest.write_bytes("".join(f"{relative}\n" for relative in paths).encode("utf-8"))
 
 
 def _commit_release(release: Path, version: str) -> tuple[str, str, str, str]:
@@ -87,7 +87,7 @@ def _commit_release(release: Path, version: str) -> tuple[str, str, str, str]:
     tracked.add(manifest_relative)
     manifest = release / manifest_relative
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text("".join(f"{path}\n" for path in sorted(tracked)), encoding="utf-8")
+    manifest.write_bytes("".join(f"{path}\n" for path in sorted(tracked)).encode("utf-8"))
     _git(release, "add", "-A")
     _git(release, "commit", "--quiet", "-m", f"release {version}")
     commit = _git(release, "rev-parse", "HEAD")
