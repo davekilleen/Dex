@@ -589,7 +589,7 @@ def test_a_link_below_the_dex_folder_is_refused_and_names_the_link(installed_cop
     assert result.verdict == "UNKNOWN"
     assert (
         "mcp_startup [UNKNOWN]: career-mcp: UNKNOWN \u2014 not executed for safety "
-        "(server target is symlinked)"
+        "(its path goes through a link inside the Dex folder)"
     ) in result.detail
     assert not marker.exists()
 

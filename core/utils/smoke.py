@@ -2652,6 +2652,9 @@ def _script_is_unmodified(
     return True, ""
 
 
+_LINK_INSIDE_DEX_FOLDER = "its path goes through a link inside the Dex folder"
+
+
 def _resolve_linked_dex_target(
     target: Path,
     repo_root: Path,
@@ -2692,7 +2695,7 @@ def _resolve_linked_dex_target(
                 current /= part
                 try:
                     if _is_link(os.lstat(current)):
-                        return None, "server target is symlinked"
+                        return None, _LINK_INSIDE_DEX_FOLDER
                 except FileNotFoundError:
                     return None, "server target is missing or symlinked"
                 except OSError as exc:
@@ -2704,7 +2707,7 @@ def _resolve_linked_dex_target(
         resolved.relative_to(repository)
     except (OSError, ValueError):
         return raw, ""
-    return None, "server target is symlinked"
+    return None, _LINK_INSIDE_DEX_FOLDER
 
 
 def _safe_owned_server(

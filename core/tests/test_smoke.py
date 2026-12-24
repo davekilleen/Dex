@@ -2329,7 +2329,7 @@ def test_owned_server_accepts_links_at_or_above_dex_folder_and_refuses_links_bel
         repo,
         release_root,
         release_ref,
-    ) == (None, "server target is symlinked")
+    ) == (None, "its path goes through a link inside the Dex folder")
 
     file_shortcut = tmp_path / "work_server.py"
     file_shortcut.symlink_to(repo / "core" / "mcp" / "work_server.py")
@@ -2338,7 +2338,7 @@ def test_owned_server_accepts_links_at_or_above_dex_folder_and_refuses_links_bel
         repo,
         release_root,
         release_ref,
-    ) == (None, "server target is symlinked")
+    ) == (None, "its path goes through a link inside the Dex folder")
 
     other_repo = tmp_path / "other-dex"
     (other_repo / "core" / "mcp").mkdir(parents=True)
