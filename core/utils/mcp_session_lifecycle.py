@@ -12,6 +12,8 @@ This module is the lifecycle owner:
 - A small guard process does the stopping, so it still happens when the wrapper
   itself is killed. A session lease under a machine temp directory (never the
   vault) covers the case where the guard was killed too.
+- Windows has no process groups. There the tool runs in a job that Windows ends
+  with the wrapper, so neither guard nor sweep is needed for a wrapped tool.
 - SessionEnd reaps this session's leases and any leftover orphans.
 - SessionStart sweeps orphans from sessions that never got a clean close,
   including tools the vault's ``.mcp.json`` starts with ``npx`` directly.
@@ -39,6 +41,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence, TextIO
+
+try:
+    from .windows_job import WindowsJob
+except ImportError:  # run as a file, which is how Claude Code starts the wrapper
+    from windows_job import WindowsJob
 
 SERVER_TOKEN = "google-workspace-mcp"
 # Path fragment of the wrapper — not the test module name, which also
@@ -334,6 +341,7 @@ def serve(
     stop = threading.Event()
     child: subprocess.Popen[bytes] | None = None
     guard: subprocess.Popen[bytes] | None = None
+    job: WindowsJob | None = None
     lease_path: Path | None = None
 
     def shutdown(_signum: int | None = None, _frame: object | None = None) -> None:
@@ -351,17 +359,7 @@ def serve(
         # Started first, so there is no moment when the tool runs unguarded for
         # as long as a program takes to start.
         guard = _start_guard()
-        child = subprocess.Popen(
-            # Windows starts npx.cmd only when given its full name.
-            [shutil.which(command[0]) or command[0], *command[1:]],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=None,
-            start_new_session=True,
-            env={**os.environ, LEASE_MARKER_VARIABLE: marker},
-            # Lock-free pipes, for the reason given on _unbuffered.
-            bufsize=0,
-        )
+        child, job = _start_tool(command, marker)
         if guard is not None and guard.stdin is not None:
             guard.stdin.write(f"{child.pid}\n".encode())
         if child.stdin is None or child.stdout is None:
@@ -407,7 +405,7 @@ def serve(
         print(f"Dex could not start {command[0]}: {error.strerror}", file=sys.stderr)
         return 1
     finally:
-        _stop_tool(child, guard)
+        _stop_tool(child, guard, job)
         if lease_path is not None:
             try:
                 lease_path.unlink()
@@ -800,7 +798,38 @@ def _start_guard() -> subprocess.Popen[bytes] | None:
     )
 
 
-def _stop_tool(tool: subprocess.Popen[bytes] | None, guard: subprocess.Popen[bytes] | None) -> None:
+def _start_tool(command: Sequence[str], marker: str) -> tuple[subprocess.Popen[bytes], WindowsJob | None]:
+    """Start the tool so that everything it starts can be stopped with it."""
+
+    # Windows starts npx.cmd only when given its full name.
+    arguments = [shutil.which(command[0]) or command[0], *command[1:]]
+    options = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": None,
+        "env": {**os.environ, LEASE_MARKER_VARIABLE: marker},
+        # Lock-free pipes, for the reason given on _unbuffered.
+        "bufsize": 0,
+    }
+    if os.name == "nt":
+        job: WindowsJob | None = None
+        try:
+            job = WindowsJob(ends_with_owner=True)
+            return job.popen(arguments, **options), job
+        except OSError:
+            # A tool that cannot be put in a job is started without one: it
+            # works, and is stopped only as far as ending its first process
+            # goes. A program that is missing fails again below and is reported.
+            if job is not None:
+                job.close()
+    return subprocess.Popen(arguments, start_new_session=True, **options), None
+
+
+def _stop_tool(
+    tool: subprocess.Popen[bytes] | None,
+    guard: subprocess.Popen[bytes] | None,
+    job: WindowsJob | None,
+) -> None:
     for process in (tool, guard):
         if process is not None and process.stdin is not None:
             try:
@@ -817,6 +846,15 @@ def _stop_tool(tool: subprocess.Popen[bytes] | None, guard: subprocess.Popen[byt
     if os.name == "posix":
         # Finds nothing left unless the guard itself was killed.
         _signal_group(tool.pid, signal.SIGKILL)
+    elif job is not None:
+        # Its input closing is the only polite stop Windows offers a tool, so
+        # one that heeds it gets the time a polite stop gets elsewhere.
+        try:
+            tool.wait(timeout=TERM_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        # Ends whatever the tool started that is still running.
+        job.close()
     elif tool.poll() is None:
         tool.terminate()
     _wait_briefly(tool)

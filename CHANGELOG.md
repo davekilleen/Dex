@@ -97,6 +97,11 @@ slowed down.
   open window is using keep running.
 * **Starting a new conversation leaves your tools alone.** Typing `/clear` could
   stop your Google connection and start it again. Now it keeps running.
+* **On Windows, tools you add from now on close with Claude Code too.** There, a
+  tool that did not stop when asked could keep running after you closed Claude
+  Code. Now it closes, along with everything it started, even when Claude Code
+  is forced to quit. Clearing what tools already in your Dex folder left behind
+  still works on Mac and Linux only.
 
 ### Big vaults get ready to update faster again
 
