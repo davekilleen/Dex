@@ -334,3 +334,71 @@ def test_trailing_goal_tag_on_priority_line_is_a_goal_link(priority_file: Path):
     assert listed["priorities"][0]["linked_goal_id"] == goal_id
     assert listed["alignment_summary"]["priorities_linked_to_goals"] == 1
     assert listed["alignment_summary"]["priorities_unlinked"] == 0
+
+
+# Intent for the tests below: a priority typed by hand carries no week ID, and
+# adding or migrating priorities beside it used to crash.
+
+
+@pytest.mark.parametrize(
+    "existing",
+    [
+        "1. Call Acme about renewal — **Customer Growth**\n",
+        "1. Ship the pricing page — **Customer Growth** ^week-2026-W29-p1\n"
+        "2. Call Acme about renewal\n",
+    ],
+    ids=["only-unmarked", "marked-then-unmarked"],
+)
+def test_create_weekly_priority_numbers_after_priorities_without_a_week_id(
+    priority_file: Path,
+    existing: str,
+):
+    before = f"# Week Priorities\n\n{TOP_3}\n\n{existing}"
+    priority_file.write_text(before, encoding="utf-8")
+
+    _call_create_priority(title="Publish renewal playbook")
+    _call_create_priority(title="Agree the launch date")
+
+    content = priority_file.read_text(encoding="utf-8")
+    assert content.startswith(before)
+    listed = _call_get_priorities()["priorities"]
+    numbers = [item["priority_num"] for item in listed]
+    assert numbers == list(range(1, existing.count("\n") + 3))
+    ids = [item["priority_id"] for item in listed if item["priority_id"]]
+    assert len(ids) == len(set(ids)) == existing.count("^") + 2
+
+
+def test_numbered_notes_do_not_count_as_weekly_priorities(priority_file: Path):
+    notes = "## 📝 Notes\n\n1. Ask about parking\n2. Book the room\n3. Order lunch\n"
+    priority_file.write_text(
+        f"# Week Priorities\n\n{TOP_3}\n\n{notes}", encoding="utf-8"
+    )
+
+    result = _call_create_priority()
+
+    assert "note" not in result
+    assert priority_file.read_text(encoding="utf-8") == (
+        f"# Week Priorities\n\n{TOP_3}\n\n"
+        "1. Publish customer renewal playbook — **Customer Growth** "
+        "^week-2026-W29-p1\n\n\n"
+        f"{notes}"
+    )
+
+
+def test_migrate_weekly_priorities_keeps_the_rest_of_each_line(priority_file: Path):
+    done = (
+        "1. Ship the pricing page — **Customer Growth** "
+        "✅ 2026-07-14 ^week-2026-W29-p1\n"
+    )
+    head = f"# Week Priorities\n\n**Week of:** {WEEK_DATE}\n\n{TOP_3}\n\n{done}"
+    priority_file.write_text(
+        f"{head}2. Call Acme — **Customer Growth** [Q3-2026-goal-2]\n",
+        encoding="utf-8",
+    )
+
+    asyncio.run(work_server.handle_call_tool("migrate_weekly_priorities", {}))
+
+    assert priority_file.read_text(encoding="utf-8") == (
+        f"{head}2. Call Acme — **Customer Growth** "
+        "^week-2026-W29-p2 [Q3-2026-goal-2]\n"
+    )
