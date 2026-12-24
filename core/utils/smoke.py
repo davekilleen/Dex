@@ -2659,55 +2659,44 @@ def _resolve_linked_dex_target(
     target: Path,
     repo_root: Path,
 ) -> tuple[Path | None, str]:
-    """Map a server path reaching this Dex folder through an ancestor link onto ``repo_root``.
+    """Map a server path that reaches this Dex folder through a link onto the real folder.
 
-    A link at or above the Dex folder leaves every path inside the folder real
-    and resolves its root to ``repository``; a link on ``core``, ``core/mcp``,
-    ``core/integrations`` or the server file itself crosses the program boundary
-    and is refused with a plain link reason.
+    A link at or above the Dex folder leaves everything inside the folder real,
+    so only the folder's own part of the path is replaced. A link further in
+    could bring in a file from outside the folder and is refused.
     """
     repository = repo_root.resolve()
     raw = target.expanduser()
     if not raw.is_absolute():
         raw = repo_root / raw
-    if ".." not in raw.parts:
-        try:
-            Path(os.path.abspath(raw)).relative_to(repository)
-        except ValueError:
-            pass
-        else:
-            return raw, ""
+    if Path(os.path.abspath(raw)).is_relative_to(repository):
+        return raw, ""
 
-    for depth in range(len(raw.parts) - 1, 0, -1):
-        ancestor = raw.parents[depth - 1]
+    for ancestor in reversed(raw.parents):
         try:
-            same_repository = ancestor.resolve(strict=True) == repository
+            if ancestor.resolve(strict=True) != repository:
+                continue
         except OSError:
             continue
-        if not same_repository:
-            continue
-        tail = Path(*raw.parts[-depth:])
+        tail = raw.relative_to(ancestor)
         if ".." in tail.parts:
             break
-        for root in (ancestor, repository):
-            current = root
-            for part in tail.parts:
-                current /= part
-                try:
-                    if _is_link(os.lstat(current)):
-                        return None, _LINK_INSIDE_DEX_FOLDER
-                except FileNotFoundError:
-                    return None, "server target is missing or symlinked"
-                except OSError as exc:
-                    return None, f"server could not be read: {_one_line(exc)}"
+        current = repository
+        for part in tail.parts:
+            current /= part
+            try:
+                if _is_link(os.lstat(current)):
+                    return None, _LINK_INSIDE_DEX_FOLDER
+            except OSError:
+                # _script_is_unmodified names a missing or unreadable file.
+                break
         return repository / tail, ""
 
     try:
-        resolved = raw.resolve(strict=True)
-        resolved.relative_to(repository)
-    except (OSError, ValueError):
-        return raw, ""
-    return None, _LINK_INSIDE_DEX_FOLDER
+        reaches_dex_folder = raw.resolve(strict=True).is_relative_to(repository)
+    except OSError:
+        reaches_dex_folder = False
+    return (None, _LINK_INSIDE_DEX_FOLDER) if reaches_dex_folder else (raw, "")
 
 
 def _safe_owned_server(

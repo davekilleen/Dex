@@ -2313,11 +2313,15 @@ def test_owned_server_accepts_links_at_or_above_dex_folder_and_refuses_links_bel
     linked_parent.symlink_to(repo.parent, target_is_directory=True)
     ancestor_linked_repo = linked_parent / repo.name
 
-    for root in (linked_repo, ancestor_linked_repo):
-        target = root / "core" / "mcp" / "work_server.py"
+    real_repo = repo.resolve()
+    for target in (
+        linked_repo / "core" / "mcp" / "work_server.py",
+        ancestor_linked_repo / "core" / "mcp" / "work_server.py",
+        real_repo / "core" / ".." / "core" / "mcp" / "work_server.py",
+    ):
         entry = {"command": sys.executable, "args": [str(target)]}
         assert smoke._safe_owned_server(entry, repo, release_root, release_ref) == (
-            repo.resolve() / "core" / "mcp" / "work_server.py",
+            real_repo / "core" / "mcp" / "work_server.py",
             "",
         )
 
@@ -2353,10 +2357,7 @@ def test_owned_server_accepts_links_at_or_above_dex_folder_and_refuses_links_bel
         release_ref,
     )
     assert other_script is None
-    assert other_reason in {
-        "server target is not a local core/mcp file",
-        "server target is not a file in this Dex folder",
-    }
+    assert other_reason == "server target is not a file in this Dex folder"
 
 
 def test_mcp_startup_matches_live_processes_launched_through_a_linked_dex_folder(
