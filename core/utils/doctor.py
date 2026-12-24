@@ -38,13 +38,14 @@ from core.lifecycle.inventory import build_inventory
 from core.lifecycle.model import ITEM_ID, SEMVER, AdoptionState
 from core.lifecycle.plan import PlannedAction, ReasonCode, build_adoption_plan
 from core.transaction.engine import TX_ROOT_RELATIVE, PlanEntry, PlanRejected
-from core.transaction.fsync import fchmod
+from core.transaction.fsync import fchmod, posix_permission_bits_apply
 from core.transaction.journal import Journal, JournalCorruptError
 from core.utils import (
     apple_mail_health,
     automation_ownership,
     dex_logger,
     launch_agents,
+    local_git,
     mcp_session_lifecycle,
     platform_support,
     preflight,
@@ -55,6 +56,12 @@ from core.utils.installed_version import installed_dex_version
 
 VERDICTS = frozenset({"OK", "OFF", "BROKEN", "UNKNOWN"})
 DOCTOR_GIT_CANDIDATES = (Path("/usr/bin/git"), Path("/bin/git"))
+GIT_UNAVAILABLE_EXIT = 127
+GIT_UNAVAILABLE_DETAIL = (
+    "Dex could not find Git in a standard install location, so this was not "
+    "checked — your files are untouched; install Git with its standard settings, "
+    "then re-run /dex-doctor"
+)
 QMD_STATUS_TIMEOUT_SECONDS = 10
 # Longer than the smoke program's own 60-second budget, so a slow computer may
 # use all of it: a shorter limit here stops a run that was still going to pass.
@@ -4387,13 +4394,14 @@ def _probe_customization_mcp(context: DoctorContext) -> ProbeResult:
     )
 
 
-def _git_result(
-    context: DoctorContext,
-    *arguments: str,
-    git_directory: Path | None = None,
-    input_text: str | None = None,
-) -> subprocess.CompletedProcess[str]:
-    executable = next(
+def _trusted_git() -> str | None:
+    """Return the Git program Doctor may run, or None when there is none."""
+    if os.name == "nt":
+        try:
+            return str(local_git.trusted_git_binary())
+        except RuntimeError:
+            return None
+    return next(
         (
             str(candidate)
             for candidate in DOCTOR_GIT_CANDIDATES
@@ -4401,8 +4409,38 @@ def _git_result(
         ),
         None,
     )
+
+
+def _git_unavailable(result: subprocess.CompletedProcess[str]) -> bool:
+    """Whether a result means Git never ran, as opposed to Git reporting a fault."""
+    return result.returncode == GIT_UNAVAILABLE_EXIT and not result.args
+
+
+def _git_result(
+    context: DoctorContext,
+    *arguments: str,
+    git_directory: Path | None = None,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    executable = _trusted_git()
     if executable is None:
-        return subprocess.CompletedProcess([], 127, "", "trusted system git is unavailable")
+        return subprocess.CompletedProcess(
+            [], GIT_UNAVAILABLE_EXIT, "", "trusted system git is unavailable"
+        )
+    command = [
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "core.excludesFile=/dev/null",
+        "-c",
+        "submodule.recurse=false",
+        "-C",
+        str(context.repo_root),
+        *([f"--git-dir={git_directory}"] if git_directory is not None else []),
+        *arguments,
+    ]
+    if os.name == "nt":
+        return _windows_git_result(context, command, input_text)
     safe_path, _tools = release_channel.sanitized_path_with_tools(
         context.vault_root,
         ("node", "python3"),
@@ -4414,16 +4452,7 @@ def _git_result(
             "core.fsmonitor=false",
             "-c",
             "core.hooksPath=/dev/null",
-            "-c",
-            "core.attributesFile=/dev/null",
-            "-c",
-            "core.excludesFile=/dev/null",
-            "-c",
-            "submodule.recurse=false",
-            "-C",
-            str(context.repo_root),
-            *([f"--git-dir={git_directory}"] if git_directory is not None else []),
-            *arguments,
+            *command,
         ],
         capture_output=True,
         input=input_text,
@@ -4442,6 +4471,39 @@ def _git_result(
         errors="replace",
         timeout=10,
         check=False,
+    )
+
+
+def _windows_git_result(
+    context: DoctorContext,
+    command: Sequence[str],
+    input_text: str | None,
+) -> subprocess.CompletedProcess[str]:
+    """Run Git for Windows under the shared local Git policy.
+
+    The POSIX environment above cannot start Git for Windows: it has no
+    /usr/bin, and it needs its own folder and System32 on PATH and a Windows
+    spelling of the null device for the hooks folder. The shared policy
+    supplies all three.
+    """
+    completed = local_git.git_result(
+        context.repo_root,
+        *command,
+        profile="read-only",
+        input_data=None if input_text is None else input_text.encode("utf-8"),
+        timeout=10,
+    )
+
+    def text(raw: bytes) -> str:
+        # Matches the newline translation text mode applies on POSIX above.
+        decoded = raw.decode("utf-8", errors="replace")
+        return decoded.replace("\r\n", "\n").replace("\r", "\n")
+
+    return subprocess.CompletedProcess(
+        completed.args,
+        completed.returncode,
+        text(completed.stdout),
+        text(completed.stderr),
     )
 
 
@@ -4479,6 +4541,8 @@ def _probe_vault_git(context: DoctorContext) -> ProbeResult:
     healthy = _git_result(
         context, "rev-parse", "--git-dir", git_directory=git_directory
     )
+    if _git_unavailable(healthy):
+        return ProbeResult("UNKNOWN", GIT_UNAVAILABLE_DETAIL)
     if healthy.returncode != 0:
         return ProbeResult(
             "BROKEN",
@@ -4534,6 +4598,8 @@ def _probe_brain_git(context: DoctorContext) -> ProbeResult:
         "refs/dex/installed^{commit}",
         git_directory=brain,
     )
+    if _git_unavailable(installed):
+        return ProbeResult("UNKNOWN", GIT_UNAVAILABLE_DETAIL)
     if installed.returncode != 0:
         return ProbeResult(
             "BROKEN",
@@ -5009,7 +5075,11 @@ def _worktree_blob_mode_matches(
         elif mode in {"100644", "100755"}:
             if path.is_symlink() or not path.is_file():
                 return False
-            if bool(path.stat().st_mode & 0o111) != (mode == "100755"):
+            # Windows stores no executable bit, so every shipped script would
+            # read as changed there.
+            if posix_permission_bits_apply() and bool(
+                path.stat().st_mode & 0o111
+            ) != (mode == "100755"):
                 return False
         else:
             return False
@@ -5043,24 +5113,45 @@ def _worktree_blob_ids(
     return worktree_ids
 
 
-def _symlink_matches_release_blob(path: Path, object_id: str) -> bool:
+def _blob_object_id(data: bytes, like: str) -> str | None:
+    """Git's blob id for data, in the hash that produced the object id ``like``."""
     algorithm = (
         "sha1"
-        if len(object_id) == 40
+        if len(like) == 40
         else "sha256"
-        if len(object_id) == 64
+        if len(like) == 64
         else None
     )
     if algorithm is None:
-        return False
+        return None
+    digest = hashlib.new(algorithm)
+    digest.update(f"blob {len(data)}\0".encode("ascii"))
+    digest.update(data)
+    return digest.hexdigest()
+
+
+def _symlink_matches_release_blob(path: Path, object_id: str) -> bool:
     try:
         data = os.fsencode(os.readlink(path))
     except OSError:
         return False
-    digest = hashlib.new(algorithm)
-    digest.update(f"blob {len(data)}\0".encode("ascii"))
-    digest.update(data)
-    return digest.hexdigest() == object_id
+    return _blob_object_id(data, object_id) == object_id
+
+
+def _is_release_blob_with_windows_line_endings(path: Path, object_id: str) -> bool:
+    """Whether a file is the release blob as Git for Windows checks it out.
+
+    Git for Windows rewrites text files to CRLF by default. The LF form must
+    still be byte-identical to the release, so this cannot pass an edit; it is
+    the one normalization ``core.lifecycle.catalog.crlf_normalized_sha256``
+    applies everywhere else release bytes are compared.
+    """
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return False
+    normalized = raw.replace(b"\r\n", b"\n")
+    return normalized != raw and _blob_object_id(normalized, object_id) == object_id
 
 
 def _mismatched_release_blobs(
@@ -5086,7 +5177,14 @@ def _mismatched_release_blobs(
                     object_id,
                 )
             )
-            or (mode != "120000" and worktree_ids.get(relative) != object_id)
+            or (
+                mode != "120000"
+                and worktree_ids.get(relative) != object_id
+                and not _is_release_blob_with_windows_line_endings(
+                    context.repo_root / relative,
+                    object_id,
+                )
+            )
         )
     }
 
@@ -5254,6 +5352,8 @@ def _probe_core_drift(context: DoctorContext) -> ProbeResult:
             f"{baseline}^{{commit}}",
             git_directory=brain,
         )
+        if _git_unavailable(installed):
+            return ProbeResult("UNKNOWN", GIT_UNAVAILABLE_DETAIL)
         if installed.returncode != 0:
             return ProbeResult(
                 "UNKNOWN",
