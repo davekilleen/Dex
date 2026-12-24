@@ -35,12 +35,18 @@ run_pytest_pass() {
     return 1
   fi
 
+  # pytest writes a comma after every summary count but the last ("87 failed,
+  # 6964 passed, 2 deselected, 1 warning in 628.93s"), and the last is often a
+  # "deselected" or "warning" that is not a test outcome. Without the comma
+  # stripped, a full run totals zero and fails as "collected no tests".
   local outcome_count
   outcome_count="$(
     awk '
       {
         for (i = 1; i < NF; i++) {
-          if ($i ~ /^[0-9]+$/ && $(i + 1) ~ /^(passed|failed|skipped|xfailed|xpassed|error|errors)$/) {
+          outcome = $(i + 1)
+          sub(/,$/, "", outcome)
+          if ($i ~ /^[0-9]+$/ && outcome ~ /^(passed|failed|skipped|xfailed|xpassed|error|errors)$/) {
             total += $i
           }
         }

@@ -403,6 +403,26 @@ def test_custom_skill_wildcard_matches_one_segment_only() -> None:
     )
 
 
+@pytest.mark.parametrize("path", ["core-backup/utils/doctor.py", "04-Projects-old/plan.md"])
+def test_directory_rule_does_not_claim_a_folder_that_only_starts_with_its_name(path: str) -> None:
+    """Intent: a literal rule's plain prefix test keeps the folder boundary.
+
+    A user's ``core-backup`` read as Dex's ``core`` would be brain, which an
+    update may replace.
+    """
+    with pytest.raises(portable_contract.ContractViolation):
+        portable_contract.resolve(path)
+
+
+@pytest.mark.parametrize(
+    ("path", "rule_id"),
+    [("04-Projects", "vault-projects"), ("System/.dex", "runtime-dex-dir")],
+)
+def test_directory_rule_claims_the_folder_itself(path: str, rule_id: str) -> None:
+    """Intent: a literal rule's plain prefix test still covers the folder, not only its contents."""
+    assert portable_contract.resolve(path).rule_id == rule_id
+
+
 def test_dir_rule_matcher_stays_runnable_on_macos_system_python() -> None:
     """The quality job runs this module with /usr/bin/python3 on macOS (3.9)."""
     source = inspect.getsource(portable_contract._matches_dir_rule)
@@ -1072,6 +1092,10 @@ def _gate_fixture(tmp_path: Path) -> Path:
     root = tmp_path / "repository"
     root.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    # Git on a Linux runner cannot guess an author from the host name, so the
+    # commit below needs an identity of its own.
+    subprocess.run(["git", "config", "user.name", "Dex Tests"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "tests@example.com"], cwd=root, check=True)
     for relative in (
         "scripts/check-portable-contract.py",
         "scripts/check-portable-contract.sh",
