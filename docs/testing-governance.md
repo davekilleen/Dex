@@ -118,7 +118,7 @@ with a temporary vault and home directory. Its release journeys are:
 - `skills` -> validate shipped skill frontmatter, legacy `-custom` skills, and skills under `.claude/skills-custom/`
 - `hooks` -> check presence, executable bits, and syntax without running hooks
 
-The runner has a 30-second global budget, writes only to temporary copies, and executes no
+The runner has a 60-second global budget, writes only to temporary copies, and executes no
 user-supplied command unless the user explicitly records the exact custom local Python name,
 vault-relative file, and SHA-256 in `System/trusted-mcps.yaml`. Python-level network access
 is blocked; blessed/custom code you approve runs with your user permissions and could start
@@ -131,6 +131,13 @@ launch, that private file is opened without following links, re-hashed against i
 content-addressed filename, and executed from the verified bytes. If any identity check or
 release verification fails, the affected journey is `UNKNOWN` instead of falling back to
 live code.
+
+Windows has no way to open a file without following links, so there the runner checks every
+folder and file on the path for symlinks and junctions, then confirms the opened file is the
+one it checked. Git and Git Bash come only from the install locations `core/utils/local_git.py`
+trusts. Custom servers a person has blessed stay `UNKNOWN` on Windows. The Windows install
+workflow runs `core/tests/test_smoke_journeys_on_windows.py`, which starts the runner through
+Doctor on a real Windows machine.
 
 ### Release-channel trust foundation
 

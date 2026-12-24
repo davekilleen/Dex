@@ -19,6 +19,7 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
+import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -32,8 +33,8 @@ if str(RUNNER_ROOT) in sys.path:
 sys.path.insert(0, str(RUNNER_ROOT))
 
 from core.transaction.fsync import fchmod
-from core.utils import dex_logger, release_channel
-from core.utils.os_flags import binary_write_flags
+from core.utils import dex_logger, local_git, release_channel
+from core.utils.os_flags import binary_read_flags, binary_write_flags
 
 SCHEMA_VERSION = 1
 HISTORY_LIMIT = 120
@@ -65,7 +66,7 @@ MISSING_PACKAGES_DETAIL = (
     "Python packages not installed in this vault's .venv — run /dex-update "
     "(or reinstall requirements.txt into that .venv), then re-run /dex-doctor"
 )
-PYTHON_COMMAND = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
+PYTHON_COMMAND = re.compile(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$")
 SCRIPT_SUFFIXES = {".js", ".cjs", ".mjs", ".sh", ".py"}
 TASK_PLAN = ".dex-smoke-task-plan.json"
 MCP_PLAN = ".dex-smoke-mcp-plan.json"
@@ -185,6 +186,11 @@ PARA_PATH_NAMES = (
 
 
 def _trusted_git() -> str | None:
+    if os.name == "nt":
+        try:
+            return str(local_git.trusted_git_binary())
+        except RuntimeError:
+            return None
     for candidate in TRUSTED_GIT_CANDIDATES:
         if not candidate.is_symlink() and candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
@@ -200,7 +206,7 @@ def _git_command(repo_root: Path, *arguments: str) -> list[str] | None:
         "-c",
         "core.fsmonitor=false",
         "-c",
-        "core.hooksPath=/dev/null",
+        local_git._hooks_path_config(),
         "-c",
         "core.attributesFile=/dev/null",
         "-c",
@@ -214,6 +220,10 @@ def _git_command(repo_root: Path, *arguments: str) -> list[str] | None:
 
 
 def _git_environment(vault_root: Path) -> dict[str, str]:
+    if os.name == "nt":
+        # Git for Windows starts only with its own folder, System32 and
+        # SYSTEMROOT in reach, none of which the POSIX environment below names.
+        return local_git.git_env()
     safe_path, _tools = release_channel.sanitized_path_with_tools(
         vault_root,
         ("node", "python3"),
@@ -799,10 +809,13 @@ def _install_network_guard(parent: Path) -> Path:
     guard = parent / "python-guard"
     guard.mkdir()
     (guard / "sitecustomize.py").write_text(
+        "import os\n"
         "import socket\n"
+        "import threading\n"
         "_dex_original_connect = socket.socket.connect\n"
+        "_dex_pairing = threading.local()\n"
         "def _dex_no_network(self, address):\n"
-        "    if self.family in (socket.AF_INET, socket.AF_INET6):\n"
+        "    if self.family in (socket.AF_INET, socket.AF_INET6) and not getattr(_dex_pairing, 'active', False):\n"
         "        raise OSError('network disabled during Dex smoke tests')\n"
         "    return _dex_original_connect(self, address)\n"
         "socket.socket.connect = _dex_no_network\n"
@@ -821,7 +834,18 @@ def _install_network_guard(parent: Path) -> Path:
         "socket.getaddrinfo = _dex_no_dns\n"
         "socket.gethostbyname = _dex_no_dns\n"
         "socket.gethostbyname_ex = _dex_no_dns\n"
-        "socket.gethostbyaddr = _dex_no_dns\n",
+        "socket.gethostbyaddr = _dex_no_dns\n"
+        # Windows has no socketpair of its own: Python connects two loopback
+        # sockets instead, and every asyncio event loop opens one.
+        "if os.name == 'nt':\n"
+        "    _dex_original_socketpair = socket.socketpair\n"
+        "    def _dex_socketpair(*args, **kwargs):\n"
+        "        _dex_pairing.active = True\n"
+        "        try:\n"
+        "            return _dex_original_socketpair(*args, **kwargs)\n"
+        "        finally:\n"
+        "            _dex_pairing.active = False\n"
+        "    socket.socketpair = _dex_socketpair\n",
         encoding="utf-8",
     )
     (guard / "server_bootstrap.py").write_text(
@@ -899,9 +923,13 @@ def _block_python_network() -> None:
 
     original_connect = socket.socket.connect
     original_sendto = socket.socket.sendto
+    original_socketpair = socket.socketpair
+    pairing = threading.local()
 
     def no_network(sock: socket.socket, address: object) -> object:
-        if sock.family in (socket.AF_INET, socket.AF_INET6):
+        if sock.family in (socket.AF_INET, socket.AF_INET6) and not getattr(
+            pairing, "active", False
+        ):
             raise OSError("network disabled during Dex smoke tests")
         return original_connect(sock, address)  # type: ignore[arg-type]
 
@@ -913,6 +941,13 @@ def _block_python_network() -> None:
     def no_dns(*_args: object, **_kwargs: object) -> object:
         raise OSError("DNS disabled during Dex smoke tests")
 
+    def loopback_socketpair(*args: Any, **kwargs: Any) -> object:
+        pairing.active = True
+        try:
+            return original_socketpair(*args, **kwargs)
+        finally:
+            pairing.active = False
+
     socket.socket.connect = no_network  # type: ignore[method-assign]
     socket.socket.connect_ex = no_network  # type: ignore[method-assign]
     socket.socket.sendto = no_sendto  # type: ignore[method-assign]
@@ -921,6 +956,10 @@ def _block_python_network() -> None:
     socket.gethostbyname = no_dns  # type: ignore[assignment]
     socket.gethostbyname_ex = no_dns  # type: ignore[assignment]
     socket.gethostbyaddr = no_dns  # type: ignore[assignment]
+    if os.name == "nt":
+        # Windows builds a socketpair from two loopback sockets, and every
+        # asyncio event loop opens one.
+        socket.socketpair = loopback_socketpair  # type: ignore[assignment]
 
 
 def _tracked_runner_relatives(source_root: Path) -> tuple[Path, ...]:
@@ -936,7 +975,49 @@ def _tracked_runner_relatives(source_root: Path) -> tuple[Path, ...]:
     return runtime_paths or relatives
 
 
+def _is_link(path_stat: os.stat_result) -> bool:
+    """Whether an lstat result is a symlink or a Windows junction.
+
+    Other Windows reparse points stay readable: OneDrive marks ordinary files
+    it syncs that way.
+    """
+    return stat.S_ISLNK(path_stat.st_mode) or (
+        getattr(path_stat, "st_reparse_tag", 0)
+        == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+    )
+
+
+def _open_windows_runner_source(
+    source_root: Path, relative: Path
+) -> tuple[int, os.stat_result]:
+    """Open one runner file where O_NOFOLLOW and dir_fd do not exist.
+
+    Every component is checked for links, then the opened file must be the one
+    that was checked, so a file swapped in between is refused.
+    """
+    current = source_root
+    try:
+        path_stat = os.lstat(current)
+        for part in relative.parts:
+            if _is_link(path_stat):
+                raise JourneySafetySkip(f"tracked runner path is linked: {relative}")
+            current /= part
+            path_stat = os.lstat(current)
+        if _is_link(path_stat) or not stat.S_ISREG(path_stat.st_mode):
+            raise JourneySafetySkip(f"tracked runner path is not a regular file: {relative}")
+        source_fd = os.open(current, binary_read_flags(os.O_RDONLY))
+    except OSError as exc:
+        raise JourneySafetySkip(f"tracked runner file could not be opened: {relative}") from exc
+    opened_stat = os.fstat(source_fd)
+    if opened_stat.st_ino != path_stat.st_ino:
+        os.close(source_fd)
+        raise JourneySafetySkip(f"tracked runner path changed while opening: {relative}")
+    return source_fd, opened_stat
+
+
 def _open_runner_source(source_root: Path, relative: Path) -> tuple[int, os.stat_result]:
+    if os.name == "nt":
+        return _open_windows_runner_source(source_root, relative)
     no_follow = getattr(os, "O_NOFOLLOW", None)
     directory_flag = getattr(os, "O_DIRECTORY", None)
     if no_follow is None or directory_flag is None:
@@ -976,7 +1057,9 @@ def _copy_runner_file(
     destination: Path,
 ) -> None:
     """Copy a regular file through no-follow descriptors."""
-    no_follow = getattr(os, "O_NOFOLLOW", None)
+    # O_EXCL already refuses an existing destination, link or not, so Windows
+    # loses nothing by having no O_NOFOLLOW here.
+    no_follow = getattr(os, "O_NOFOLLOW", 0 if os.name == "nt" else None)
     if no_follow is None:
         raise JourneySafetySkip("safe no-follow runner copy is unavailable")
     close_on_exec = getattr(os, "O_CLOEXEC", 0)
@@ -1126,7 +1209,24 @@ def _materialize_release_core(
     return reference, "verified installed release snapshot"
 
 
+def _set_windows_runtime_path_writable(path: Path, *, writable: bool) -> None:
+    try:
+        path_stat = path.lstat()
+    except FileNotFoundError:
+        return
+    if _is_link(path_stat):
+        raise JourneySafetySkip(f"runtime tree contains a link: {path}")
+    if stat.S_ISREG(path_stat.st_mode):
+        os.chmod(path, stat.S_IREAD | (stat.S_IWRITE if writable else 0))
+    elif not stat.S_ISDIR(path_stat.st_mode):
+        # Directories keep their mode: Windows ignores read-only on a folder.
+        raise JourneySafetySkip(f"runtime tree contains a non-regular path: {path}")
+
+
 def _set_runtime_path_writable(path: Path, *, writable: bool) -> None:
+    if os.name == "nt":
+        _set_windows_runtime_path_writable(path, writable=writable)
+        return
     no_follow = getattr(os, "O_NOFOLLOW", None)
     directory_flag = getattr(os, "O_DIRECTORY", None)
     if no_follow is None or directory_flag is None:
@@ -1241,6 +1341,46 @@ def _vault_site_package_dirs(source_root: Path | None) -> tuple[Path, ...]:
     )
 
 
+def _bash() -> str | None:
+    """The bash that runs hooks: Git's own on Windows, never System32's WSL one."""
+    if os.name != "nt":
+        return "/bin/bash"
+    git = _trusted_git()
+    if git is None:
+        return None
+    # The trusted Git is always <install>/cmd/git.exe or <install>/bin/git.exe.
+    bash = Path(git).parent.parent / "bin" / "bash.exe"
+    return str(bash) if bash.is_file() else None
+
+
+def _windows_safe_path(tools: Mapping[str, str]) -> str:
+    """PATH of the trusted Git Bash, System32 and the validated tools.
+
+    The POSIX base folders would resolve to ``\\usr\\bin`` on the current drive,
+    where anyone may put a program. Git Bash comes before System32, whose
+    ``bash.exe`` starts WSL.
+    """
+    bash = _bash()
+    directories = [str(Path(bash).parent)] if bash is not None else []
+    if _trusted_git() is not None:
+        directories.extend(local_git.git_env()["PATH"].split(os.pathsep))
+    directories.extend(str(Path(tool).parent) for tool in tools.values())
+    return os.pathsep.join(dict.fromkeys(directories))
+
+
+def _pywin32_dirs(site_packages: Sequence[str]) -> list[str]:
+    """Folders pywin32 adds through a .pth file, which ``python -S`` skips.
+
+    The MCP library cannot be imported on Windows without them.
+    """
+    return [
+        str(folder)
+        for root in site_packages
+        for folder in (Path(root) / "win32", Path(root) / "win32" / "lib")
+        if (Path(root) / "pywin32.pth").is_file() and folder.is_dir()
+    ]
+
+
 def _clean_environment(
     vault: Path,
     home: Path,
@@ -1264,7 +1404,18 @@ def _clean_environment(
         source_root or vault,
         ("node", "python3"),
     )
+    windows_environment: dict[str, str] = {}
+    if os.name == "nt":
+        safe_path = _windows_safe_path(tools)
+        python_paths.extend(_pywin32_dirs(python_paths))
+        windows_environment = {
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+            "USERPROFILE": str(home),
+            "TEMP": str(temporary_root),
+            "TMP": str(temporary_root),
+        }
     return {
+        **windows_environment,
         "HOME": str(home),
         "PATH": safe_path,
         "PYTHONPATH": os.pathsep.join(python_paths),
@@ -2569,7 +2720,9 @@ def _walk_hook_commands(value: object) -> Iterator[str]:
 
 
 def _expanded_hook_command(command: str, vault: Path) -> str:
-    return command.replace("${CLAUDE_PROJECT_DIR}", str(vault)).replace("$CLAUDE_PROJECT_DIR", str(vault))
+    # Forward slashes, because a shell reads a Windows path's backslashes as escapes.
+    root = vault.as_posix()
+    return command.replace("${CLAUDE_PROJECT_DIR}", root).replace("$CLAUDE_PROJECT_DIR", root)
 
 
 def _shell_tokens(command: str) -> list[str]:
@@ -2639,7 +2792,10 @@ def _node_from_clean_environment(env: Mapping[str, str]) -> str | None:
 
 def _syntax_check(target: Path, env: Mapping[str, str], vault: Path) -> tuple[str, str]:
     if target.suffix == ".sh":
-        command = ["/bin/bash", "-n", str(target)]
+        bash = _bash()
+        if bash is None:
+            return "UNKNOWN", f"{target.relative_to(vault)}: bash is unavailable for the syntax check"
+        command = [bash, "-n", str(target)]
     elif target.suffix in {".js", ".cjs", ".mjs"}:
         node = _node_from_clean_environment(env)
         if node is None:
@@ -2686,10 +2842,16 @@ def _journey_hooks(vault: Path, _repo_root: Path) -> dict[str, str]:
     checked_targets: set[Path] = set()
     shell_builtins = {"cd", "echo", "export", "false", "printf", "source", "test", "true"}
     env = dict(os.environ)
+    bash = _bash()
+    if bash is None:
+        return {
+            "verdict": "UNKNOWN",
+            "detail": "Git Bash was not found in a standard install location, so hooks were not checked",
+        }
     for raw_command in commands:
         command = _expanded_hook_command(raw_command, vault)
         syntax = subprocess.run(
-            ["/bin/bash", "-n", "-c", command],
+            [bash, "-n", "-c", command],
             cwd=vault,
             env=env,
             capture_output=True,
