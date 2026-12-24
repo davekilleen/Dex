@@ -9,6 +9,23 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Ending a session closes your Google connection cleanly
+
+Dex runs a small program in the background to connect to your Gmail, Calendar
+and Docs, and stops it when your session ends. That program often crashed as it
+stopped, and a Mac saved a crash report each time. In rare cases it did not
+stop at all.
+
+**What this fixes for you:**
+
+* **No more crash reports from ending a session.** The program now stops
+  normally.
+* **It no longer gets stuck.** If your AI app or the Google connection had
+  stopped responding, the program could stay open in the background and use
+  memory. Now it closes, and closes the Google connection with it.
+
+This is for Mac and Linux. Gmail, Calendar and Docs work as before.
+
 ### Links on a new company page open the note straight away
 
 When you process meetings, your assistant can write a page for a company Dex
@@ -265,20 +282,6 @@ up and use memory.
 
 **What this fixes for you:** starting a session on Linux now clears them, as it
 already did on a Mac.
-
-### Closing a session no longer crashes the Google connector's helper
-
-Dex starts the Google Workspace connector through a small helper that shuts it
-down when your session ends. If the app still held its connection open when
-the helper was told to stop, the helper shut the connector down and then
-crashed on its way out. A Mac recorded each one as a Python crash, and the
-helper took a second longer to go. In two rarer cases the helper did not stop
-at all: when the app had stopped reading the connector's replies, and when the
-connector had stopped reading what the app sent. In the second case the
-connector kept running too.
-
-**What this fixes for you:** the helper now exits normally every time and takes
-the connector with it. Gmail, Calendar and Docs work as before.
 
 ### Updates on Linux now clear out files Dex has retired
 
