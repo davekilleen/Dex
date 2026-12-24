@@ -22,6 +22,7 @@ session, even to people who don't use Slack.
 * **Folders you already have are left as they are.** If yours still shows a
   failed `slack-mcp` tool and you never set it up, ask Dex to remove it from this
   folder's tool list.
+
 ### The deep health check really tries your tasks and connections
 
 The deep scan in `/dex-doctor` is meant to add a task, update it, and start the
