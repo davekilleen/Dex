@@ -100,6 +100,7 @@ if _repo_root not in sys.path:
     sys.path.append(_repo_root)
 from core import capabilities as capability_rooms
 from core.context.goal_progress import (
+    HEADING_GOAL_RE,
     bulleted_goal_matcher,
     line_ends_goal_body,
     milestone_progress,
@@ -735,34 +736,48 @@ def _in_vault(path: Path) -> Path:
 
 
 def _read_quarter_goals() -> list[dict]:
-    """Read quarter goals, including the Status word Dex Desktop writes."""
+    """Read quarter goals, including the Status word Dex Desktop writes.
+
+    A goal is a numbered heading or one of the bulleted lines the Work tools read.
+    """
     quarter_goals_file = _in_vault(QUARTER_GOALS_FILE)
     if not quarter_goals_file.exists():
         return []
 
+    lines = work_server.read_vault_text(quarter_goals_file).split('\n')
+    statuses = [re.search(_INLINE_GOAL_STATUS, line, re.IGNORECASE) for line in lines]
+    # HEADING_GOAL_RE stops at a status word, which would hide the goal ID after it.
+    headings = [
+        line[:inline.start()] + line[inline.end():] if inline else line
+        for line, inline in zip(lines, statuses)
+    ]
+    match_bulleted_goal = bulleted_goal_matcher(headings)
+
     goals = []
     bodies: list[list[str]] = []
     current_goal = None
-    lines = work_server.read_vault_text(quarter_goals_file).split('\n')
-    starts_bulleted_goal = bulleted_goal_matcher(lines)
-    for line in lines:
-        if line_ends_goal_body(line) or starts_bulleted_goal(line):
-            current_goal = None
+    bulleted = False
+    for line, inline, heading in zip(lines, statuses, headings):
+        heading_match = HEADING_GOAL_RE.match(heading)
+        bullet_match = None if heading_match else match_bulleted_goal(line)
 
-        inline = re.search(_INLINE_GOAL_STATUS, line, re.IGNORECASE)
-        heading = line[:inline.start()] + line[inline.end():] if inline else line
-        goal_match = re.match(
-            r'###\s+(\d+)\.\s+(.+?)\s+—\s+\*\*(.+?)\*\*'
-            r'(?:\s+\^(' + work_server.GOAL_ID_PATTERN + r'))?',
-            heading,
-        )
-        if goal_match:
+        if heading_match or bullet_match:
+            if heading_match:
+                goal_num = int(heading_match.group(1))
+                title = heading_match.group(2).strip()
+                pillar = heading_match.group(3).strip()
+                goal_id = heading_match.group(4)
+            else:
+                goal_num = len(goals) + 1
+                title = re.sub(r'\*\*(.+?)\*\*', r'\1', bullet_match.group('title')).strip()
+                pillar = (bullet_match.group('pillar') or '').strip()
+                goal_id = bullet_match.group('goal_id')
             current_goal = {
                 'type': 'quarterly_goal',
-                'goal_num': int(goal_match.group(1)),
-                'title': goal_match.group(2).strip(),
-                'pillar': goal_match.group(3).strip(),
-                'goal_id': goal_match.group(4),
+                'goal_num': goal_num,
+                'title': title,
+                'pillar': pillar,
+                'goal_id': goal_id,
                 'status': inline.group(1) if inline else None,
                 'completed_date': None,
                 'progress': 0,
@@ -773,21 +788,35 @@ def _read_quarter_goals() -> list[dict]:
             }
             goals.append(current_goal)
             bodies.append([])
+            bulleted = bullet_match is not None
             collecting_success = False
             continue
+        # A bulleted goal's details are nested under it, so the next top-level
+        # item starts something else.
+        if line_ends_goal_body(line) or (
+            bulleted and work_server._TOP_LEVEL_ITEM_RE.match(line)
+        ):
+            current_goal = None
         if not current_goal:
             continue
-        bodies[-1].append(line)
+        bodies[-1].append(
+            work_server._spell_nested_milestone(line) if bulleted else line
+        )
 
         if collecting_success:
-            if line.strip() and not line.startswith('**'):
+            # Under a bulleted goal the next detail follows with no blank line.
+            next_detail = bulleted and line.lstrip()[:1] in ('-', '*')
+            if line.strip() and not line.startswith('**') and not next_detail:
                 current_goal['success_criteria'] = (
                     f"{current_goal['success_criteria']} {line.strip()}".strip()
                 )
                 continue
             collecting_success = False
 
-        if '**What success looks like:**' in line:
+        nested_success = bulleted and work_server._BULLETED_SUCCESS_RE.match(line)
+        if nested_success and nested_success.group(1).strip():
+            current_goal['success_criteria'] = nested_success.group(1).strip()
+        elif nested_success or '**What success looks like:**' in line:
             collecting_success = True
         elif status := re.match(
             r'\s*(?:[-*]\s+)?(?:\*\*)?Status:(?:\*\*)?\s*' + _GOAL_STATUS_WORDS,
@@ -1170,10 +1199,12 @@ async def handle_generate_evidence_from_work(arguments: dict) -> list[types.Text
             evidence_date = goal['completed_date']
             work_data = {
                 'title': goal['title'],
-                'pillar': goal['pillar'],
                 'success_criteria': goal['success_criteria'],
                 'career_goal': goal['career_goal_id'],
             }
+            # A bulleted goal can be saved without a pillar.
+            if goal['pillar']:
+                work_data['pillar'] = goal['pillar']
             if goal['skills_developed']:
                 work_data['skills'] = goal['skills_developed']
     elif work_type == 'task':

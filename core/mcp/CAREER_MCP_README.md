@@ -87,6 +87,9 @@ core/mcp/
 
 **Returns:**
 - Quarter goals marked `**Status:** Done` or at 80% progress or more (and goals carrying a career goal or skills)
+- A goal is a numbered heading, or a bulleted line that ends in its goal ID, such as
+  `- Open the Lisbon office · Done ^Q4-2026-goal-4`. A bulleted goal is Done when its line says
+  `· Done` or a `Status: Done` line is nested under it
 - Finished tasks from the task list, this week's page and `07-Archives/Tasks/Completed_*.md`
 - Long lists come 100 at a time; `limit` and `offset` fetch the rest
 

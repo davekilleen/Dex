@@ -9,6 +9,18 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Finished goals saved as bullets count as career evidence
+
+Dex's career tools skipped quarter goals saved as a bulleted list. A goal you
+had marked Done never came up as possible evidence, could not be turned into
+an achievement note, and did not count toward your promotion readiness score.
+
+**What this fixes for you:** bulleted goals that carry a goal ID are read
+beside your other goals, with their own status, finish date and success line.
+A finished one is offered as evidence and can become a note, and one you rated
+high impact counts toward your score. Dex reads them without changing your
+page.
+
 ### News of a Dex update no longer arrives a day late
 
 Once a day, when you start a session, Dex looks for a newer version of itself.

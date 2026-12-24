@@ -85,6 +85,16 @@ def _notes(vault: Path) -> list[Path]:
     return sorted((vault / "05-Areas/Career/Evidence").rglob("*.md"))
 
 
+def _goal_candidates() -> list[dict]:
+    found = _call("scan_work_for_evidence")["evidence_candidates"]
+    return [c for c in found if c["type"] == "quarterly_goal"]
+
+
+def _write_goals(vault: Path, text: str, newline: str = "\n") -> None:
+    page = vault / "01-Quarter_Goals/Quarter_Goals.md"
+    page.write_bytes(text.replace("\n", newline).encode("utf-8"))
+
+
 def test_scan_finds_the_done_goal_and_finished_tasks(vault):
     payload = _call("scan_work_for_evidence")
 
@@ -302,12 +312,7 @@ def test_a_status_line_outside_the_goal_does_not_finish_it(vault):
         encoding="utf-8",
     )
 
-    goals = [
-        c for c in _call("scan_work_for_evidence")["evidence_candidates"]
-        if c["type"] == "quarterly_goal"
-    ]
-
-    assert [(g["title"], g["status"]) for g in goals] == [
+    assert [(g["title"], g["status"]) for g in _goal_candidates()] == [
         ("Visit · Donegal", None),
         ("Hire a lead", None),
     ]
@@ -460,3 +465,135 @@ def test_every_date_filter_refuses_what_it_cannot_read_in_full(vault, value):
     ]
 
     assert all(value in reply["error"] for reply in replies)
+
+
+# Intent: the career tools read bulleted quarter goals that carry a goal ID, as
+# the Work tools do. The goal, Success, Status and History lines below are
+# spelled the way Dex Desktop writes them under a bulleted goal.
+BULLETED_GOALS = (
+    "- Open the Lisbon office · Done ^Q4-2026-goal-4\n"
+    "\t- Success: Lisbon staff work from the new office.\n"
+    "\t- Key milestones:\n"
+    "\t\t- [x] Sign the lease\n"
+    "\t- History: 2026-12-11 Done by you\n"
+    "- Ship the pricing pilot · Moving ^Q4-2026-goal-8\n"
+    "\t- Success: Twenty accounts use the pilot.\n"
+)
+# A goal line with no status word gets its status as a nested line.
+BULLETED_GOALS_STATUS_BELOW = (
+    "- Open the Lisbon office ^Q4-2026-goal-4\n"
+    "\t- Success: Lisbon staff work from the new office.\n"
+    "\t- Status: Done\n"
+    "\t- History: 2026-12-11 Done by you\n"
+    "- Ship the pricing pilot ^Q4-2026-goal-8\n"
+    "\t- Success: Twenty accounts use the pilot.\n"
+    "\t- Status: Moving\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("bulleted", "newline"),
+    [
+        pytest.param(BULLETED_GOALS, "\n", id="status-on-the-goal-line"),
+        pytest.param(
+            BULLETED_GOALS_STATUS_BELOW, "\r\n", id="status-below-and-windows-line-endings"
+        ),
+    ],
+)
+def test_scan_offers_a_done_bulleted_goal_beside_the_heading_goal(vault, bulleted, newline):
+    _write_goals(vault, DESKTOP_GOALS + "\n" + bulleted, newline)
+
+    found = sorted(
+        (g["goal_id"], g["title"], g["status"], g["completed_date"]) for g in _goal_candidates()
+    )
+
+    assert found == [
+        ("Q4-2026-goal-1", "Renew Aurora", "Done", "2026-12-18"),
+        ("Q4-2026-goal-4", "Open the Lisbon office", "Done", "2026-12-11"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "success_lines",
+    [
+        pytest.param(
+            "\t- Success: Lisbon staff work from the new office.\n", id="desktop-success-line"
+        ),
+        pytest.param(
+            "\t- **What success looks like:**\n\t  Lisbon staff work from the new office.\n",
+            id="success-below-its-label",
+        ),
+    ],
+)
+def test_a_done_bulleted_goal_becomes_an_evidence_note(vault, success_lines):
+    desktop_line = "\t- Success: Lisbon staff work from the new office.\n"
+    _write_goals(vault, DESKTOP_GOALS + "\n" + BULLETED_GOALS.replace(desktop_line, success_lines))
+
+    payload = _call(
+        "generate_evidence_from_work",
+        {"work_id": "Q4-2026-goal-4", "work_type": "quarterly_goal"},
+    )
+
+    note = Path(payload["file_path"])
+    text = note.read_text(encoding="utf-8")
+    assert note.name == "2026-12-11-Open_the_Lisbon_office.md"
+    assert "## What I Did\n\nLisbon staff work from the new office.\n\n---" in text
+    # A bulleted goal has no pillar to name as the project.
+    assert "**Project:** \n" not in text
+
+
+def test_a_high_impact_done_bulleted_goal_counts_toward_delivery(vault):
+    (vault / "05-Areas/Career/Career_Ladder.md").write_text(LADDER, encoding="utf-8")
+    rated = BULLETED_GOALS.replace(
+        "\t- History: 2026-12-11", "\t- **Impact level:** high\n\t- History: 2026-12-11"
+    )
+    _write_goals(vault, DESKTOP_GOALS + "\n" + rated)
+
+    payload = _call("promotion_readiness_score")
+
+    assert payload["score_breakdown"]["work_delivery"]["high_impact_goals_completed"] == 2
+
+
+def test_a_bullet_repeating_a_heading_goals_id_is_not_a_goal(vault):
+    """Such a bullet points at that goal, so the lines below it stay where they are."""
+    _write_goals(
+        vault,
+        "### 1. Renew Aurora — **Customers** ^Q4-2026-goal-1\n"
+        "**Status:** Done\n\n"
+        "- Depends on ^Q4-2026-goal-2\n"
+        "- History: 2026-12-18 Done by you\n\n"
+        "### 2. Hire a lead — **Team** · Moving ^Q4-2026-goal-2\n",
+    )
+
+    assert [(g["goal_id"], g["completed_date"]) for g in _goal_candidates()] == [
+        ("Q4-2026-goal-1", "2026-12-18"),
+    ]
+
+
+def test_a_finish_date_under_a_plain_bullet_is_not_the_bulleted_goals_above(vault):
+    """Only a goal's own lines say when it was finished."""
+    _write_goals(
+        vault,
+        "- Open the Lisbon office · Done ^Q4-2026-goal-4\n"
+        "\t- History: 2026-12-11 Done by you\n"
+        "- Tidy the shared drive\n"
+        "\t- Status: Done\n"
+        "\t- History: 2026-12-18 Done by you\n",
+    )
+
+    assert [(g["goal_id"], g["completed_date"]) for g in _goal_candidates()] == [
+        ("Q4-2026-goal-4", "2026-12-11"),
+    ]
+
+
+@pytest.mark.parametrize(("last_mark", "ids"), [(" ", []), ("X", ["Q4-2026-goal-8"])])
+def test_a_bulleted_goals_nested_milestones_decide_whether_it_is_finished(vault, last_mark, ids):
+    _write_goals(
+        vault,
+        "- Ship the pricing pilot · Moving ^Q4-2026-goal-8\n"
+        "\t- Key milestones:\n"
+        "\t\t* [x] Invite the first cohort\n"
+        f"\t\t* [{last_mark}] Agree the price\n",
+    )
+
+    assert [g["goal_id"] for g in _goal_candidates()] == ids
