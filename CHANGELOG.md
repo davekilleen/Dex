@@ -39,9 +39,9 @@ fault there went unnoticed.
 * **Changed program files are still never run.** If Dex's own program files no
   longer match the version you installed, the scan says so and does not start
   them.
-* **A few connections are still not tried.** Slack, Pipedrive, search by meaning
-  and the update checker read as "couldn't check", and so does the line that sums
-  up this part of the scan. That does not mean they are broken.
+* **A few connections are still not tried.** Pipedrive, the update checker and
+  most tools you add yourself read as "couldn't check", and so does the line that
+  sums up this part of the scan. That does not mean they are broken.
 
 ### Your connected tools close when Claude Code closes
 
