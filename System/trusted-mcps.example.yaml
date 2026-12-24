@@ -1,5 +1,7 @@
-# Copy this file to System/trusted-mcps.yaml only for MCP servers you wrote and trust.
-# This runs the named file with your user permissions (nightly and in deep scans),
+# Dex creates System/trusted-mcps.yaml itself when you say yes to trusting a tool in
+# /create-mcp. Do not copy this file there by hand: a copy can be left writable by other
+# users, and Dex then refuses it. Trust only MCP servers you wrote.
+# Trusting one runs the named file with your user permissions (nightly and in deep scans),
 # and trusts whatever it imports. Each entry is bound to its exact path and content hash.
 trusted_mcps: {}
 

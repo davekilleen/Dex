@@ -83,6 +83,29 @@ questions again and never said why.
   names, Dex tries the same answer again.
 * **This covers first-time setup, `/reset` and `/change-job`.**
 
+### Tools you build start the first time
+
+When you built a tool with `/create-mcp`, Dex's closing steps could leave it
+unable to start. They put the tool's add-ons where Dex does not look for them,
+and they connected the tool in a way that Dex's own "prove it starts" check
+turns down.
+
+**What this fixes for you:**
+
+* **Dex now connects the tool for you**, before it offers to prove the tool
+  starts. You no longer copy settings into a file by hand.
+* **The tool's add-ons go where Dex looks for them**, so the tool does not stop
+  on a missing add-on the first time you use it.
+* **Saying yes to "Want me to prove it starts?" now works on a Mac.** Dex refused
+  to run the check because of how a Mac names its folder for temporary files, and
+  did not say so.
+* **Saying yes to "Trust this exact file" now works on Linux.** Dex made its
+  list of trusted tools less locked down than it requires, then refused to use
+  that list.
+
+If a tool you built earlier never started, ask Dex to connect it again the way
+`/create-mcp` now does.
+
 ### Links on a new company page open the note straight away
 
 When you process meetings, your assistant can write a page for a company Dex

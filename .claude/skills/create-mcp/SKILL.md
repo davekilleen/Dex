@@ -399,19 +399,19 @@ Add any new packages to `core/mcp-custom/requirements.txt`, one per line. Create
 
 Never edit `core/mcp/requirements.txt`: it ships with Dex, and once it has lines of the user's own, every later update keeps their old copy instead of delivering the new one.
 
-**Step 3.3: Create launcher script (if needed)**
+**Step 3.3: Install the packages into Dex's own Python**
 
-Create `core/mcp/run_[service_name].sh`:
+Skip this step if Step 3.2 listed no package. Otherwise tell the user which packages it installs, then run this from the Dex folder:
 
 ```bash
-#!/bin/bash
-# Launch [Service] MCP server
-cd "$(dirname "$0")"
-source venv/bin/activate 2>/dev/null || true
-python [service_name]_server.py
+./.venv/bin/python -m pip install -r core/mcp/requirements.txt -r core/mcp-custom/requirements.txt
 ```
 
-Make executable: `chmod +x run_[service_name].sh`
+On Windows, Dex's own Python is `.venv\Scripts\python.exe`.
+
+Dex starts every tool with the Python in its `.venv` folder, so the packages have to be installed there. Never use a bare `pip` or `python`: those belong to whichever Python the computer finds first, and a package installed there is missing when Dex starts the tool. Installing Dex's list and the user's list in one command keeps their versions in agreement.
+
+If the install fails, show the error. The tool cannot start until it succeeds.
 
 ### Tell user what was created:
 
@@ -428,7 +428,7 @@ Files generated:
 
 Examples:
 - For API key: "Add [SERVICE]_API_KEY to your environment or .env file"
-- For OAuth: "Run the OAuth setup script: `python core/mcp/setup_[service]_auth.py`"
+- For OAuth: "Run the OAuth setup script: `./.venv/bin/python core/mcp/setup_[service]_auth.py`"
 - For local: "No additional setup needed"
 
 Let me know when you're ready to integrate.
@@ -488,14 +488,39 @@ Check whether that file has an `<mcp_instructions>` section. If not, add it belo
 
 The section from Step 4.1 is the new tool's full documentation. If the tool needs more explanation, write it there. Never edit the Dex System Guide: it ships with Dex, and once it has lines of the user's own, every later update keeps their old copy instead of delivering the new one.
 
+**Step 4.4: Register the server in `.mcp.json`**
+
+Check `.mcp.json` in the Dex folder for a `custom-[server-name]` entry under `mcpServers`. If it is missing, add this one and leave every other entry as it is:
+
+```json
+"custom-[server-name]": {
+  "type": "stdio",
+  "command": "[full-path-to-dex]/.venv/bin/python",
+  "args": ["[full-path-to-dex]/core/mcp/[service_name]_server.py"],
+  "env": {
+    "VAULT_PATH": "[full-path-to-dex]"
+  }
+}
+```
+
+Write the Dex folder path and the Python path the way Dex's own entries in that file write them. On Windows that Python is `.venv/Scripts/python.exe`.
+
+- **Name:** it starts with `custom-`. Updates keep the entries a user added, and the startup checks in Phase 5 accept only `custom-*` names.
+- **Command:** Dex's own Python, the one Step 3.3 installed the packages into. Never `python`, `python3` or a launcher script: those can start a different Python that lacks the tool's packages, and the startup checks refuse them.
+- **Args:** the server file and nothing else.
+- **Env:** never a credential. Step 5.3 tells the user where those go.
+
+Never ask the user to edit this file themselves.
+
 ---
 
 ## Phase 5: Verification
 
 ### Goal: Ensure everything is properly connected
 
-Only a `custom-*` entry whose command is the current `sys.executable` and whose args
-contain exactly one local `.py` file can use either startup check below.
+Both startup checks below read the `custom-[server-name]` entry from Step 4.4. They accept
+only a `custom-*` entry whose command is Dex's own Python, the `./.venv/bin/python` that
+runs the check, and whose args contain exactly one local `.py` file.
 remote, HTTP, npm, npx, and binary entries cannot be blessed; explain that they remain
 structural-only.
 
@@ -547,18 +572,17 @@ Show the returned MCP name, vault-relative path, and sha256. Then ask:
 
 On no or an ambiguous answer, do not create or modify `System/trusted-mcps.yaml`.
 
-On an explicit yes, create the user-owned registry from its shipped template if absent,
-then bind the consent to the sha256 that was shown:
+On an explicit yes, bind the consent to the sha256 that was shown. The command creates the
+user-owned registry `System/trusted-mcps.yaml` itself when it is absent. Never copy
+`System/trusted-mcps.example.yaml` into place by hand: a copy can be left writable by
+other users, and the command then refuses it.
 
 ```bash
-if [ ! -e System/trusted-mcps.yaml ]; then
-  cp -- System/trusted-mcps.example.yaml System/trusted-mcps.yaml
-fi
 ./.venv/bin/python -m core.utils.trust_registry \
   --bless-mcp custom-[server-name] --expected-sha256 <sha256>
 ```
 
-If either command refuses, report its reason and leave the entry unblessed. Never hand-add
+If the command refuses, report its reason and leave the entry unblessed. Never hand-add
 a remote, HTTP, npm, npx, binary, flagged Python (`-c` or `-m`), absolute, or `..` path.
 
 ### Step 5.3: Finish the verification checklist
@@ -571,43 +595,27 @@ a remote, HTTP, npm, npx, binary, flagged Python (`-c` or `-m`), absolute, or `.
 Let me verify everything is in place:
 
 ✅ Server created: `core/mcp/[service_name]_server.py`
-✅ Packages listed in `core/mcp-custom/requirements.txt` (if new ones added)
+✅ Packages listed in `core/mcp-custom/requirements.txt` and installed into Dex's own Python (if new ones added)
+✅ Registered in `.mcp.json` as `custom-[server-name]`, started by Dex's own Python
 ✅ Integration docs added to CLAUDE-custom.md
 
 **To start using it:**
 
-1. Install dependencies (if new ones added), from your Dex folder. This installs Dex's packages and yours together, so their versions agree:
-   ```
-   pip install -r core/mcp/requirements.txt -r core/mcp-custom/requirements.txt
-   ```
-
-2. Add your credentials:
+1. Add your credentials:
    ```
    export [ENV_VAR]="your-value-here"
    ```
    Or add to your shell config / the vault-root `.env` file (keep `.env` owner-only: `chmod 600 .env`).
 
-3. Configure Claude Desktop to use the server:
-   Edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
-   ```json
-   {
-     "mcpServers": {
-       "[server-name]": {
-         "command": "python",
-         "args": ["[full-path]/core/mcp/[service_name]_server.py"],
-         "env": {
-           "VAULT_PATH": "[full-path-to-dex]"
-         }
-       }
-     }
-   }
-   ```
+2. Start a new session in your Dex folder, so it loads the new tool. If you are asked whether to allow `custom-[server-name]`, say yes.
 
-4. Test it! Try asking:
+3. Test it! Try asking:
    - "[example natural language query]"
 
 The one-off and recurring checks above are always optional.
 ```
+
+If the user also wants the tool in Claude Desktop, add the same `command`, `args` and `env` to its config file yourself (`~/Library/Application Support/Claude/claude_desktop_config.json` on a Mac). Keep Dex's own Python as the command there too.
 
 ---
 
@@ -689,6 +697,8 @@ After completion, verify:
 
 - [ ] Server file created in `core/mcp/`
 - [ ] New packages listed in `core/mcp-custom/requirements.txt`, never in `core/mcp/requirements.txt`
+- [ ] New packages installed with Dex's own Python (`.venv`), never a bare `pip`
+- [ ] `.mcp.json` has a `custom-[server-name]` entry whose command is Dex's own Python
 - [ ] CLAUDE-custom.md has integration documentation
 - [ ] Setup instructions are clear and complete
 - [ ] Example queries provided for testing
@@ -700,7 +710,7 @@ After completion, verify:
 - [ ] Privacy verified: only tracks that feature was used, not content
 
 See `.claude/reference/skill-analytics-checklist.md` for detailed guidance.
-- [ ] User knows how to configure Claude to use the server
+- [ ] User knows to start a new session to load the tool
 
 ---
 
