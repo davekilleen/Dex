@@ -106,6 +106,15 @@ def _contents(root: Path) -> dict[str, bytes]:
     }
 
 
+def _read(path: Path) -> bytes | None:
+    """The file a program finds under this name, or None.
+
+    A Mac's tar stores accented letters in another Unicode form, and a Mac finds
+    the file under either form, so a listing's spelling must not be compared.
+    """
+    return path.read_bytes() if path.is_file() else None
+
+
 @pytest.fixture
 def git_for_windows_home(tmp_path: Path) -> Path:
     """A home folder with Git for Windows' default, and a stand-in for GitHub."""
@@ -157,8 +166,7 @@ def test_every_personal_file_reaches_the_fresh_copy(folders: tuple[Path, Path]) 
 
     output = _paste(_printed_commands(PAGE, COPY_STEP), old.parent)
 
-    after = _contents(new)
-    missing = [name for name in _personal_files() if after.get(name) != before[name]]
+    missing = [name for name in _personal_files() if _read(new / name) != before[name]]
     assert missing == []
     assert output == "Copied. Your old folder is untouched.\n"
     assert _contents(old) == before
