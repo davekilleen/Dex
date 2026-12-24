@@ -95,6 +95,13 @@ def test_smoke_trust_and_credentials_fail_closed_on_known_bad_mcp(
     smoke._prepare_mcp_vault(source, source, isolated, None, None)
     result = smoke._journey_mcp_startup(isolated, tmp_path)
 
-    assert result["verdict"] in {"BROKEN", "UNKNOWN"}
-    assert secret not in result["detail"]
+    # docs/testing-governance.md: an unblessed custom server is named SKIPPED,
+    # never started, and left out of the journey's result.
+    assert result == {
+        "verdict": "OK",
+        "detail": (
+            "custom-untrusted: SKIPPED — your own server, not started until you ask "
+            "Dex to check it with /create-mcp"
+        ),
+    }
     assert secret.encode() not in (isolated / smoke.MCP_PLAN).read_bytes()

@@ -964,7 +964,7 @@ def test_blessed_local_python_executes_snapshot_with_configured_env_scrubbed(
     assert marker.read_text() == "SCRUBBED"
 
 
-def test_s6_unregistered_custom_entry_keeps_existing_detail_and_never_executes(
+def test_s6_unregistered_custom_entry_is_named_skipped_and_never_executes(
     tmp_path: Path,
 ) -> None:
     vault = _valid_vault(tmp_path)
@@ -975,8 +975,13 @@ def test_s6_unregistered_custom_entry_keeps_existing_detail_and_never_executes(
 
     result = _smoke(vault)
 
-    assert result["verdict"] == "UNKNOWN"
-    assert result["detail"] == "custom-sentinel: UNKNOWN — not executed for safety"
+    # docs/testing-governance.md: an unblessed custom server is named SKIPPED,
+    # never started, and left out of the journey's result.
+    assert result["verdict"] == "OK"
+    assert result["detail"] == (
+        "custom-sentinel: SKIPPED — your own server, not started until you ask "
+        "Dex to check it with /create-mcp"
+    )
     assert not marker.exists()
 
 
