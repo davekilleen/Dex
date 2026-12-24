@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from core.utils import doctor, smoke
+from core.utils import doctor, preflight, smoke
 
 pytestmark = pytest.mark.windows_supported
 
@@ -304,6 +304,74 @@ def test_an_installed_copy_newer_than_its_release_still_reports_its_other_checks
         "skills [OK]: validated 1 skills (0 user, 1 shipped)",
         "hooks [OK]: structurally validated 2 hook commands",
     ]
+
+
+def _list_career_server(root: Path) -> Path:
+    """List the Career server beside Task Manager, written as setup writes every server."""
+    config_path = root / ".mcp.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["mcpServers"]["career-mcp"] = {
+        **config["mcpServers"]["work-mcp"],
+        "args": [f"{root.as_posix()}/core/mcp/career_server.py"],
+    }
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    return root / "core/mcp/career_server.py"
+
+
+@pytest.fixture
+def start():
+    """Start a program that waits on its input, as a server does, and end it after the test."""
+    started: list[subprocess.Popen[bytes]] = []
+
+    def _start(*command: str, vault: Path) -> subprocess.Popen[bytes]:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            # Compiled files written into the copy would make it differ from its release.
+            env={**os.environ, "VAULT_PATH": str(vault), "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        started.append(process)
+        return process
+
+    yield _start
+    for process in started:
+        process.kill()
+        process.wait()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Dex reads no list of running programs on Windows")
+def test_a_session_that_started_a_server_but_not_task_manager_is_named(installed_copy, start):
+    root = installed_copy.vault_root
+    career = start(sys.executable, str(_list_career_server(root)), vault=root)
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    assert career.poll() is None
+    assert (
+        f"mcp_startup [BROKEN]: work-mcp: BROKEN \u2014 {preflight.NEVER_SPAWNED_HUMAN_ERROR}; "
+        "career-mcp: OK"
+    ) in result.detail
+
+
+def test_programs_that_only_name_a_server_file_raise_no_task_manager_alarm(
+    installed_copy, start, tmp_path
+):
+    root = installed_copy.vault_root
+    career = _list_career_server(root)
+    other = tmp_path / "Other Dex"
+    shutil.copytree(root / "core", other / "core")
+    another_copys_server = start(
+        sys.executable, str(other / "core/mcp/career_server.py"), vault=other
+    )
+    reader = start(sys.executable, "-c", "import sys; sys.stdin.read()", str(career), vault=root)
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    assert another_copys_server.poll() is None
+    assert reader.poll() is None
+    assert "mcp_startup [OK]: work-mcp: OK; career-mcp: OK" in result.detail
 
 
 def test_a_broken_hook_and_a_broken_setting_are_named(copy):

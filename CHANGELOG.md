@@ -9,6 +9,25 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Dex no longer says Task Manager never started when it did
+
+Dex warns you when your chat app starts some of Dex's tools but leaves out Task
+Manager, and tells you to start a new session. The warning was too easy to set
+off. Another program with one of Dex's files open was enough, and so was a second
+Dex folder in use on the same computer. It could appear at the start of a
+session and in `/dex-doctor` when nothing was wrong.
+
+**What this fixes for you:**
+
+* **The warning appears only when it is true.** Dex now looks for this folder's
+  own tools actually running. A program that only has one of Dex's files open no
+  longer counts, and neither do the tools of another Dex folder.
+* **A second Dex folder no longer hides a real problem.** If the chat app did
+  leave out Task Manager in this folder, Dex says so even while another Dex
+  folder has its own Task Manager running. Before, that kept the warning quiet.
+* **The fix for a true warning has not changed.** Dex still cannot start Task
+  Manager for you. Start a new session.
+
 ### New Dex folders no longer list a broken Slack tool
 
 Every new Dex folder came with a Slack tool already on its list. It needed
