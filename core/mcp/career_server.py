@@ -735,6 +735,28 @@ def _in_vault(path: Path) -> Path:
     return BASE_DIR / path.parent.name / path.name
 
 
+# A list item carrying one of a heading goal's own details, in the spellings
+# _read_quarter_goals reads them.
+_GOAL_DETAIL_ITEM_RE = re.compile(
+    r'(?:[-*]|\d+\.)\s+(?:(?:\*\*)?(?i:Status|History):'
+    r'|\*\*(?:Progress|Career goal|Skills developing|Impact level):\*\*)'
+)
+
+
+def _ends_heading_success_text(line: str, so_far: str) -> bool:
+    """Whether a list item under a heading goal's success label is the next detail.
+
+    A list right below the label is the success text itself, so a list item ends
+    it only after a sentence, or when it is one of the goal's own details.
+    """
+    item = line.lstrip()
+    is_item = work_server._TOP_LEVEL_ITEM_RE.match
+    if not is_item(item):
+        return False
+    after_sentence = bool(so_far) and not is_item(so_far)
+    return after_sentence or bool(_GOAL_DETAIL_ITEM_RE.match(item))
+
+
 def _read_quarter_goals() -> list[dict]:
     """Read quarter goals, including the Status word Dex Desktop writes.
 
@@ -800,7 +822,10 @@ def _read_quarter_goals() -> list[dict]:
 
         if collecting_success:
             # Under a bulleted goal the next detail follows with no blank line.
-            next_detail = bulleted and line.lstrip()[:1] in ('-', '*')
+            next_detail = (
+                line.lstrip()[:1] in ('-', '*') if bulleted
+                else _ends_heading_success_text(line, current_goal['success_criteria'])
+            )
             if line.strip() and not line.startswith('**') and not next_detail:
                 current_goal['success_criteria'] = (
                     f"{current_goal['success_criteria']} {line.strip()}".strip()

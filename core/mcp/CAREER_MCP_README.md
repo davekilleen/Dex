@@ -117,6 +117,10 @@ Nothing is written when the work cannot be read and no `title` is given, and an
 existing note is never overwritten. A note carries the finish date the work
 records, or says it is unknown.
 
+A goal's note opens with its success text: the sentence, or the list, right below
+`**What success looks like:**`. Under a heading goal a sentence ends at the next list
+item, and a list ends at the goal's own details, such as `- **Impact level:** high`.
+
 ### 8. `promotion_readiness_score()`
 **Purpose:** Score readiness from evidence, high-impact goals, skills and time in role
 

@@ -25,6 +25,23 @@ ID and could not say which weekly priorities or tasks belonged to it.
   link.
 * **Dex no longer asks you to repair a heading that is fine.** It used to say
   the goal had no ID, or ask you to move the ID.
+### A goal's impact rating counts when it sits right under its success line
+
+In your quarter goals, the impact rating, skills and Done status could follow
+the sentence saying what success looks like with no empty line between. Dex's
+career tools then read them as more of that sentence, so the goal looked
+unrated and unfinished.
+
+**What this fixes for you:**
+
+* **Your rating, skills and finish date are read.** A finished goal you rated
+  high impact counts toward your promotion readiness score, and comes up as
+  possible evidence with the day you finished it.
+* **Achievement notes carry your success line alone.** Before, the rating and
+  status lines were pasted in after it, and the note had no date or skills.
+* **A list of success points is still kept whole.** If you wrote what success
+  looks like as a short list, Dex carries that list into the note, and reads
+  the rating below it.
 
 ### A full disk no longer makes setup start over
 
