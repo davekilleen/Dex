@@ -2,30 +2,69 @@
 # "release rules" markers as a release's whole .gitattributes. Everything
 # after the closing marker serves Dex's own development and never ships.
 # >>> release rules
-# Line endings (issue #256): Dex verifies the exact bytes of release-owned
-# files against release hashes — the installed-files manifest is bound to
-# the release catalog, catalog items declare per-file payload hashes
-# (.claude/skills/**), and the update journey binds source bytes under
-# core/ and scripts/. Git's own recommended core.autocrlf=true on Windows
-# converts text files to CRLF on checkout, which broke every such check on
-# every Windows install. Force LF for Dex-shipped scopes only — NEVER a
-# blanket rule: this same folder holds the user's own vault content
-# (autocommitted notes, seed files like CLAUDE.md), whose bytes must round-
-# trip exactly as the user wrote them through any restore or rewind.
+# Line endings (issue #256): Dex verifies the exact bytes of its own files
+# against the release. The installed-files manifest is bound to the release
+# catalog, catalog items declare per-file payload hashes (.claude/skills/**),
+# the update journey binds source bytes under core/ and scripts/, and the
+# update check reads the release evidence under System/ in one exact form.
+# Git's own recommended core.autocrlf=true on Windows converts text files to
+# CRLF on checkout, which broke every such check on every Windows install.
+# Force LF for the files Dex owns only, NEVER a blanket rule: this same
+# folder holds the user's own vault content (autocommitted notes, seed files
+# like CLAUDE.md), whose bytes must round-trip exactly as the user wrote them
+# through any restore or rewind.
+#
+# Folders that hold only Dex's files:
 core/**     text=auto eol=lf
 scripts/**  text=auto eol=lf
 .scripts/** text=auto eol=lf
 docs/**     text=auto eol=lf
 packages/** text=auto eol=lf
 .claude/**  text=auto eol=lf
-System/.installed-files.manifest text eol=lf
+.agents/**  text=auto eol=lf
+System/Beta_Communications/** text=auto eol=lf
+
+# Dex's own files in folders the user or another app also writes to. Each is
+# named exactly, with a leading slash, so a file of the user's beside it or
+# with the same name elsewhere is left alone.
+/.cursor/rules/search-routing.mdc text=auto eol=lf
+/.obsidian/app.json               text=auto eol=lf
+/06-Resources/Dex_System/Background_Processing_Guide.md text=auto eol=lf
+/06-Resources/Dex_System/Calendar_Setup.md              text=auto eol=lf
+/06-Resources/Dex_System/Dex_Jobs_to_Be_Done.md         text=auto eol=lf
+/06-Resources/Dex_System/Dex_System_Guide.md            text=auto eol=lf
+/06-Resources/Dex_System/Dex_Technical_Guide.md         text=auto eol=lf
+/06-Resources/Dex_System/Distribution_Checklist.md      text=auto eol=lf
+/06-Resources/Dex_System/Distribution_Strategy.md       text=auto eol=lf
+/06-Resources/Dex_System/Folder_Structure.md            text=auto eol=lf
+/06-Resources/Dex_System/Memory_Ownership.md            text=auto eol=lf
+/06-Resources/Dex_System/Named_Sessions_Guide.md        text=auto eol=lf
+/06-Resources/Dex_System/Obsidian_Guide.md              text=auto eol=lf
+/06-Resources/Dex_System/README.md                      text=auto eol=lf
+/06-Resources/Dex_System/Updating_Dex.md                text=auto eol=lf
+/System/.installed-files.manifest                text eol=lf
+/System/.local-only-preservation-transition.json text=auto eol=lf
+/System/.release-catalog.json                    text=auto eol=lf
+/System/.release-evidence-profile.json           text=auto eol=lf
+/System/README.md                                text=auto eol=lf
+/AGENTS.md         text=auto eol=lf
+/CHANGELOG.md      text=auto eol=lf
+/LICENSE           text=auto eol=lf
+/README.md         text=auto eol=lf
+/install.sh        text=auto eol=lf
+/package-lock.json text=auto eol=lf
+/package.json      text=auto eol=lf
+/requirements.txt  text=auto eol=lf
+/uv.lock           text=auto eol=lf
+/.gitignore        text=auto eol=lf
 # Git reads these rules from the downloaded file, so a converted copy of this
 # file would no longer be the released one.
-/.gitattributes text eol=lf
+/.gitattributes    text eol=lf
 
-# User-owned areas inside covered scopes keep the user's exact bytes.
+# User-owned areas inside covered folders keep the user's exact bytes.
 .claude/skills-custom/** -text
 .claude/skills/*-custom/** -text
+.agents/skills/*-custom/** -text
 core/mcp-custom/** -text
 core/mcp-premium/** -text
 # <<< release rules

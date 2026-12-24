@@ -27,6 +27,8 @@ from types import ModuleType
 import pytest
 import yaml
 
+from core import portable_contract
+
 # These tests build release trees from the shared repository checkout; two of them
 # running at once corrupt each other's git state. The hosted suite runs this
 # module before parallel workers start. Other xdist runs keep it on one worker.
@@ -107,6 +109,7 @@ RELEASE_BUILD_INPUTS = (
     "scripts/check-integration-template-state.py",
     "scripts/check-release-catalog-tag-identity.py",
     "scripts/check-tau-removal.py",
+    "scripts/compose-release-gitattributes.py",
     "scripts/compose-vault-gitignore.py",
     "scripts/dex_update_bridge.py",
     "scripts/generate-manifest.sh",
@@ -543,6 +546,69 @@ def _assert_tau_absent_from_files(files: list[tuple[str, bytes]]) -> None:
         assert not checker._contains_tau_identity(text)
 
 
+def _release_line_ending_rules() -> bytes:
+    """The .gitattributes a release must carry, composed from the source file."""
+    spec = importlib.util.spec_from_file_location(
+        "compose_release_gitattributes", REPO_ROOT / "scripts/compose-release-gitattributes.py"
+    )
+    assert spec is not None and spec.loader is not None
+    composer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(composer)
+    source = (REPO_ROOT / ".gitattributes").read_bytes().decode("utf-8")
+    return composer.release_rules(source).encode("utf-8")
+
+
+# Composed in each vault from the person's own words, so no release holds its bytes.
+_COMPOSED_PER_VAULT = frozenset({"CLAUDE.md"})
+
+
+def _assert_plain_windows_download_keeps_dex_files(
+    clone: Path, branch: str, tmp_path: Path
+) -> None:
+    """Download the built release the way Git for Windows does by default.
+
+    Its installer turns core.autocrlf on, which rewrites text files to CRLF as
+    they are downloaded. Dex compares its own files with the release byte for
+    byte, so each of them has to come out of that download as released.
+    """
+    home = tmp_path / f"{branch}-windows-default-home"
+    home.mkdir()
+    # In the person's own settings file, where the Windows default sits, so the
+    # downloaded tree's rules can outrank it.
+    (home / ".gitconfig").write_bytes(b"[core]\n\tautocrlf = true\n")
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("GIT_") and key != "XDG_CONFIG_HOME"
+    }
+    environment.update(HOME=str(home), USERPROFILE=str(home), GIT_CONFIG_NOSYSTEM="1")
+    downloaded = tmp_path / f"{branch}-windows-default-download"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--branch", branch, "--single-branch", clone.as_uri(), str(downloaded)],
+        check=True,
+        capture_output=True,
+        env=environment,
+    )
+    released = dict(_git_tree_files(clone, branch))
+
+    converted = sorted(
+        path
+        for path, content in released.items()
+        if portable_contract.resolve(path).ownership in {"brain", "generated"}
+        and path not in _COMPOSED_PER_VAULT
+        and (downloaded / path).read_bytes() != content
+    )
+    assert converted == [], (
+        "A download with Git for Windows' default settings rewrites these Dex-owned "
+        "files, and Dex then refuses them. Add each to the release rules at the top "
+        f"of .gitattributes: {converted}"
+    )
+    # The conversion was really in force: a starter note, which is the person's
+    # from the moment it lands, follows their own Git setting.
+    assert b"\r\n" not in released["00-Inbox/README.md"]
+    assert b"\r\n" in (downloaded / "00-Inbox/README.md").read_bytes()
+
+
 def _assert_tau_absent(paths: set[str] | list[str]) -> None:
     normalized = [path.lower().removeprefix("./") for path in paths]
     assert not any("tau-mirror" in path or "tau_mirror" in path for path in normalized)
@@ -563,7 +629,7 @@ def _assert_tau_absent_from_release_artifacts(
     _assert_tau_absent(tree_members)
     tree_files = _git_tree_files(clone, treeish)
     _assert_tau_absent_from_files(tree_files)
-    assert ".gitattributes" not in {path for path, _ in tree_files}
+    assert dict(tree_files)[".gitattributes"] == _release_line_ending_rules()
     tree_check = _run_tau_check(
         clone, "--repo-root", str(clone), "--git-tree", treeish
     )
@@ -646,6 +712,7 @@ def test_release_branch_strips_dev_files_and_untracks_v1_local_only_files(tmp_pa
     _assert_tau_absent_from_release_artifacts(
         clone, "release", tmp_path / "stable-release.tar"
     )
+    _assert_plain_windows_download_keeps_dex_files(clone, "release", tmp_path)
 
     manifest = _release_manifest(clone, "release")
     assert manifest == sorted(manifest)
@@ -1938,7 +2005,9 @@ def test_vault_bundle_tree_manifest_and_archive_contain_no_tau(tmp_path: Path) -
     archive_files = _tar_files(archive_path)
     _assert_tau_absent_from_files(archive_files)
     archive_paths = {path.removeprefix("./") for path, _ in archive_files}
-    assert ".gitattributes" not in archive_paths
+    assert {path.removeprefix("./"): content for path, content in archive_files}[
+        ".gitattributes"
+    ] == _release_line_ending_rules()
     assert bridge_release == json.loads(
         (REPO_ROOT / "core/lifecycle/catalog/bridge-release.json").read_text(
             encoding="utf-8"
