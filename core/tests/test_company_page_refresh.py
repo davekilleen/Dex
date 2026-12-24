@@ -309,3 +309,44 @@ def test_company_refresh_links_reach_each_note_after_the_vault_moves(
         "2026-06-08": "00-Inbox/Meetings/2026-06-08/acme-kickoff.md",
         "2026-05-20": "07-Archives/Meetings/2026-05-20 - Q2 plan (draft).md",
     }
+
+
+@pytest.mark.parametrize("instructions", ["SKILL.md", "AGENT_INSTRUCTIONS.md"])
+def test_company_page_written_by_hand_links_as_a_refresh_does(
+    vault: Path, instructions: str
+) -> None:
+    """A page the assistant fills in from the template opens its notes.
+
+    Source: a fault found on 2026-12-24 while fixing person page links. The
+    template linked a meeting from the top of the vault, so the link opened
+    nothing until the page was refreshed.
+    """
+    _add_person(vault, "Rita Lee", company="Acme, Inc.")
+    note = vault / "00-Inbox" / "Meetings" / "2026-06-08" / "acme-kickoff.md"
+    note.parent.mkdir()
+    note.write_text("# Acme kickoff\n\nMet rita@acme.com.\n", encoding="utf-8")
+    skill = Path(__file__).parents[2] / ".claude" / "skills" / "process-meetings"
+    step = (skill / instructions).read_text(encoding="utf-8")
+    step = step.split("## Step 4: Update Company Pages\n")[1].split("\n## Step")[0]
+    template = "\n".join(re.findall(r"^ *- .*\{(?:Person|Meeting Title).*$", step, re.M))
+    for blank, value in {
+        "{Person Name}": "Rita Lee",
+        "{Person_Page}": "Rita_Lee",
+        "{Meeting Title}": "Acme kickoff",
+        "{date}": "2026-06-08",
+        "{slug}": "acme-kickoff",
+    }.items():
+        template = template.replace(blank, value)
+
+    work_server.refresh_company_page("Acme_Inc")
+
+    refreshed = "\n".join(
+        _table_rows(vault, "Key Contacts") + _table_rows(vault, "Meeting History")
+    )
+    targets = re.findall(r"\]\(([^)]+)\)", template)
+    assert targets == re.findall(r"\]\(([^)]+)\)", refreshed)
+    page_folder = vault / "05-Areas" / "Companies"
+    assert [(page_folder / unquote(target)).is_file() for target in targets] == [
+        True,
+        True,
+    ]

@@ -9,6 +9,17 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Links on a new company page open the note straight away
+
+When you process meetings, your assistant can write a page for a company Dex
+has not seen before. The meeting links on that page opened nothing in apps
+such as Cursor or VS Code until you refreshed the page, and the contacts
+showed as plain text there.
+
+**What this fixes for you:** the assistant now has the right link form to
+follow, so contacts and meetings on a new company page open without a refresh.
+Pages you already have change when you next refresh them.
+
 ### Meeting links on a person's page open the note
 
 When you process a meeting, Dex adds a line to each attendee's page that links

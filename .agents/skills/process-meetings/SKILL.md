@@ -334,13 +334,13 @@ For each unique external company domain:
    ## Key Contacts
 
    <!-- dex:auto:key-contacts -->
-   - [[05-Areas/People/External/{Person}|{Person}]]
+   - [{Person Name}](../People/External/{Person_Page}.md)
    <!-- /dex:auto -->
 
    ## Meeting History
 
    <!-- dex:auto:meeting-history -->
-   - [{Meeting Title}](00-Inbox/Meetings/{date}/{slug}.md) — {date}
+   - [{Meeting Title}](../../00-Inbox/Meetings/{date}/{slug}.md) — {date}
    <!-- /dex:auto -->
 
    ## Notes
@@ -351,6 +351,9 @@ For each unique external company domain:
 3. **If exists, update:**
    - Add any new contacts to "Key Contacts"
    - Add meeting to "Meeting History"
+   - If a contact or meeting is already listed, however its link is written, add nothing
+
+4. **Write every link so it opens from the company page**, on a new page or an existing one: the file's actual path from the page's own folder, with each space written as `%20`, each round bracket as `%28` or `%29`, `#` as `%23` and `?` as `%3F`; leave other punctuation, such as `&`, as it is. A company page sits two folders below the top of the vault, so `00-Inbox/Meetings/2026-12-12 - Pricing review.md` is linked as `../../00-Inbox/Meetings/2026-12-12%20-%20Pricing%20review.md`. For a contact, use the person page path that Step 3 returned.
 
 ### Step 4.5: Semantic Enrichment (if QMD available)
 
