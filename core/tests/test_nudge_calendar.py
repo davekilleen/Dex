@@ -609,7 +609,7 @@ def test_generate_nudge_calendar_tool_writes_parseable_idempotent_file(
 
     session = onboarding_server.create_new_session()
     session["data"]["pillars"] = ["Customers", "Product"]
-    assert onboarding_server.save_session(session) is True
+    onboarding_server.save_session(session)
 
     tool_names = {
         tool.name

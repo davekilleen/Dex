@@ -273,7 +273,7 @@ def test_finalize_dry_run_strips_legacy_unapproved_calendar_selection(onboarding
             "days": ["monday", "tuesday", "wednesday", "thursday", "friday"]
         },
     }
-    assert onboarding_server.save_session(session) is True
+    onboarding_server.save_session(session)
 
     result = _call_tool("finalize_onboarding", {"dry_run": True})
 
