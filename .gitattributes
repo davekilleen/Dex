@@ -27,6 +27,11 @@ System/.installed-files.manifest text eol=lf
 .agents/skills/** whitespace=-trailing-space
 packages/dex-agent-plugin/skills/** whitespace=-trailing-space
 
+# Every change adds its entry at the top of the changelog, so git keeps both
+# sides instead of reporting a conflict. The leading slash leaves a user's own
+# CHANGELOG.md files alone. Limits: docs/changelog-style.md.
+/CHANGELOG.md merge=union
+
 # This fixture's CRLF bytes are the point of its test — never convert it.
 core/tests/fixtures/entity_pages/09-crlf.md -text
 

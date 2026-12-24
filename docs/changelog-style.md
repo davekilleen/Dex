@@ -8,6 +8,15 @@ release truth, and it is rendered verbatim onto heydex.ai/releases.
 Add your entry at the top of `## Unreleased`, under its own `###` headline, as
 the entries already there do.
 
+When two changes each add an entry there, git keeps both and reports no
+conflict (`/CHANGELOG.md merge=union` in `.gitattributes`). Read the top of the
+file after you merge or rebase, because git also stays silent when:
+
+- the blank line between two entries is dropped: put it back.
+- both changes edited the same existing entry: both versions stay, so delete one.
+- a release went out in between: your entry can sit under the released version,
+  so move it back under `## Unreleased`.
+
 ## How to write an entry (house style)
 
 The changelog is read by non-technical users deciding whether to update. Every entry must pass the "smart friend" test:
