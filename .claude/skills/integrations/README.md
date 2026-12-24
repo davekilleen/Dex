@@ -11,6 +11,7 @@ Start each setup with the shipped `/integrate-mcp` skill.
 | Notion | ⭐ Easy (token) | 2 min |
 | Slack | ⭐⭐ Medium | 3 min |
 | Google Workspace | ⭐⭐⭐ Complex (OAuth) | 5 min |
+| Floo | ⭐ Easy (token) | 2 min |
 
 ## What You Get
 
@@ -24,6 +25,11 @@ Start each setup with the shipped `/integrate-mcp` skill.
 - "What did Sarah say about the Q1 budget?" → searches Slack
 - Meeting prep includes recent Slack context with attendees
 - Person pages show Slack interaction history
+
+### Floo Integration
+- Build and run production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP
+- Create and deploy apps, check deploy logs, and set environment variables
+- "Deploy this app with Floo" → production app
 
 ### Google Workspace Integration
 - "What emails am I behind on with VP Sales?" → searches Gmail
