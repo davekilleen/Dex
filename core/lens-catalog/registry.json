@@ -4255,8 +4255,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/atlassian-setup/SKILL.md",
-        "sha256": "3844a212bb2003d3443962584d2b11c142939bdcd1476ba0c822d5950aa8b528",
-        "byte_size": 10694
+        "sha256": "cd5431d169cdd54eb423c048f15e314400826afecccb7e9acb49cb5183b3405f",
+        "byte_size": 11162
       },
       "value": "Connect Jira and Confluence for project tracking and knowledge search.",
       "jobs_served": [
@@ -4505,8 +4505,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/dex-add-mcp/SKILL.md",
-        "sha256": "411321bd7368fecff52e7b5e9de48132e75158d2a28e8c46e192d858ce0ac61f",
-        "byte_size": 3273
+        "sha256": "71b8c094bee2d7869d1759be131fe4a7a7809acbb6ae1b8d21917b7fb4c8878f",
+        "byte_size": 3898
       },
       "value": "Add a known MCP server to your Dex folder's tool list, where updates keep it.",
       "jobs_served": [
@@ -5686,8 +5686,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/integrate-mcp/SKILL.md",
-        "sha256": "4715dcfa66c62a8fc746a1d3930977b74a36f6df24e0865e9019c4d15213ccee",
-        "byte_size": 16844
+        "sha256": "a93f2746d7758cd1449f737205d7cf16c70d9e8d7cd0168938cc363abe86d4be",
+        "byte_size": 17387
       },
       "value": "Install and wire up an existing MCP server from Smithery.ai or a GitHub repo.",
       "jobs_served": [
@@ -5873,8 +5873,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/ms-teams-setup/SKILL.md",
-        "sha256": "f8d2af932c22fcc6f77ff584548b62c4c94af57540af2c31a47240b031580711",
-        "byte_size": 9473
+        "sha256": "23b6a5fb07c41f55de8535e5a5f11fb79436a360f3b319533af81ffbe35e6768",
+        "byte_size": 9935
       },
       "value": "Connect Microsoft Teams for cross-channel context awareness.",
       "jobs_served": [
@@ -6372,8 +6372,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/things-setup/SKILL.md",
-        "sha256": "90fce044e591dae741f628fd7fd4225fe9bad02f4ca6c750b6e56d74c30bca40",
-        "byte_size": 7828
+        "sha256": "07a0f89190fd5093d62b0a4f8cc7e6a72bd436d5ca1570f08ace7780450f7775",
+        "byte_size": 8217
       },
       "value": "Connect Things 3 (macOS only) so Dex reads and updates your Things tasks.",
       "jobs_served": [

@@ -121,6 +121,7 @@ def _fill(text: str, setup: Setup, package: str) -> str:
         .replace("[package-name]", package)
         .replace("[program-name]", PACKAGE)
         .replace("[full-path-to-home]", str(setup.home))
+        .replace("[full-path-to-dex]", str(setup.dex))
     )
 
 

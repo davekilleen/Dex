@@ -9,6 +9,25 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Your connected tools close when Claude Code closes
+
+Some tools you connect to Dex could keep running out of sight after you closed
+Claude Code. Every session could leave a few more behind, until your computer
+slowed down.
+
+**What this fixes for you:**
+
+* **Closing Claude Code closes the tools it started.** This works on Mac and
+  Linux whether you type `/exit`, close the window, or Claude Code is forced to
+  quit. It covers the tools you add from now on with `/integrate-mcp`,
+  `/dex-add-mcp` or the Jira, Teams and Things setups, and Slack in a new Dex
+  folder.
+* **Tools already in your Dex folder are cleaned up too.** Whatever they leave
+  behind is cleared the next time you open Claude Code there. Tools that another
+  open window is using keep running.
+* **Starting a new conversation leaves your tools alone.** Typing `/clear` could
+  stop your Google connection and start it again. Now it keeps running.
+
 ### Big vaults get ready to update faster again
 
 Before Dex updates itself, it reads through your vault to find what you have

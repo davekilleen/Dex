@@ -1,18 +1,20 @@
-"""Reap google-workspace-mcp process pairs when a Claude Code session ends.
+"""Stop the tools a Claude Code session started when that session ends.
 
-Claude Code starts ``npx -y google-workspace-mcp serve`` once per session.
-That command is a process pair (the npx wrapper plus the node server). Closing
-a tab or session has historically left the pair running. After enough
-sessions the machine is unusable until someone runs ``pkill``.
+A tool started with ``npx`` is several processes: npx itself, sometimes a shell,
+and the tool. Closing Claude Code can leave some of them running, and after
+enough sessions the machine is unusable until someone runs ``pkill``.
 
 This module is the lifecycle owner:
 
-- ``serve`` is the MCP command. It starts the connector in its own process
-  group, records a session lease under a machine temp directory (never the
-  vault), forwards stdio, and always tears the group down on stdin close,
-  signal, or parent death.
-- SessionEnd reaps this session's lease and any leftover orphan pairs.
-- SessionStart sweeps orphans from sessions that never got a clean close.
+- ``serve -- <command>`` is the MCP command. It starts the tool in its own
+  process group, forwards stdio, and stops the whole group on stdin close,
+  signal, or parent death. Bare ``serve`` starts the Google Workspace connector.
+- A small guard process does the stopping, so it still happens when the wrapper
+  itself is killed. A session lease under a machine temp directory (never the
+  vault) covers the case where the guard was killed too.
+- SessionEnd reaps this session's leases and any leftover orphans.
+- SessionStart sweeps orphans from sessions that never got a clean close,
+  including tools the vault's ``.mcp.json`` starts with ``npx`` directly.
 
 Leases live under ``$TMPDIR/dex-mcp-lifecycle-<uid>/``. That is local
 machine state, not a vault write.
@@ -21,9 +23,13 @@ machine state, not a vault write.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
+import re
+import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -34,7 +40,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence, TextIO
 
-SERVER_NAME = "google-workspace-mcp"
 SERVER_TOKEN = "google-workspace-mcp"
 # Path fragment of the wrapper — not the test module name, which also
 # contains "mcp_session_lifecycle.py" and would match a pytest command.
@@ -47,7 +52,29 @@ LATEST_SESSION_NAME = "latest-session"
 ORPHAN_PARENTS = frozenset({0, 1})
 TERM_WAIT_SECONDS = 1.0
 KILL_WAIT_SECONDS = 1.0
+GUARD_WAIT_SECONDS = 5.0
 PARENT_POLL_SECONDS = 0.25
+LEASE_MARKER_VARIABLE = "DEX_MCP_LEASE"
+# Claude Code stays open after these, and so do its tools.
+HOST_STAYS_OPEN_REASONS = frozenset({"clear", "resume"})
+NPX_FLAGS_WITH_VALUE = frozenset({"-p", "--package", "-c", "--call", "-w", "--workspace"})
+NPX_TOOL = re.compile(r"/_npx/([0-9a-f]{16})/node_modules/\.bin/\S+(?: (.*))?$")
+# Claude Code kills a tool outright about 0.45 s after first asking it to stop,
+# which is sooner than a tool that ignores polite stops can be dealt with. This
+# runs in a session of its own, so it outlives the wrapper: it learns the group,
+# waits for the wrapper to close the pipe or die, then stops the group.
+GROUP_GUARD = """
+read -r group || exit 0
+read -r _
+kill -TERM "-$group" 2>/dev/null || exit 0
+checks=0
+while [ "$checks" -lt 20 ]; do
+  kill -0 "-$group" 2>/dev/null || exit 0
+  sleep 0.05
+  checks=$((checks + 1))
+done
+kill -KILL "-$group" 2>/dev/null
+"""
 
 
 @dataclass(frozen=True)
@@ -139,13 +166,16 @@ def write_lease(
     wrapper_pid: int,
     child_pid: int,
     pgid: int,
+    host_pid: int | None = None,
+    marker: str | None = None,
 ) -> Path:
     directory = runtime_dir() / LEASE_DIRNAME
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / f"{_safe_token(session_id)}--{pgid}.json"
     payload = {
-        "server": SERVER_NAME,
         "session_id": session_id,
+        "host_pid": host_pid,
+        "marker": marker,
         "wrapper_pid": wrapper_pid,
         "child_pid": child_pid,
         "pgid": pgid,
@@ -188,12 +218,19 @@ def mark_session_closed(session_id: str) -> None:
 
 
 def reap_session(session_id: str) -> ReapResult:
-    """Kill the process group recorded for ``session_id``."""
+    """Kill the process groups recorded for ``session_id`` by this session's host."""
 
     reaped: list[int] = []
     skipped: list[int] = []
-    for lease in load_leases():
-        if lease.get("session_id") != session_id:
+    leases = [lease for lease in load_leases() if lease.get("session_id") == session_id]
+    if not leases:
+        return ReapResult((), ())
+    # Claude Code does not tell a tool which session started it, so the session
+    # in a lease is the latest one the machine saw. With two windows open that
+    # can be the other window's.
+    hosts = {None, *_own_and_ancestor_pids()}
+    for lease in leases:
+        if _as_int(lease.get("host_pid")) not in hosts:
             continue
         result = _reap_lease(lease)
         reaped.extend(result.reaped_pids)
@@ -202,19 +239,17 @@ def reap_session(session_id: str) -> ReapResult:
 
 
 def reap_orphans(*, living_session_ids: Iterable[str] | None = None) -> ReapResult:
-    """Reap leftover connector pairs whose wrapper is gone or parent is init."""
+    """Reap leftover tools whose wrapper is gone or parent is init."""
 
     _ = living_session_ids
     reaped: list[int] = []
     skipped: list[int] = []
 
     for lease in load_leases():
-        wrapper_pid = _as_int(lease.get("wrapper_pid"))
-        wrapper_dead = wrapper_pid is None or not _pid_is_alive(wrapper_pid)
-        # A live wrapper is still this session's connector, even if the
+        # A live wrapper is still its session's tool, even if the
         # session-alive file was never written. Only reap_session() may
         # take down a living wrapper.
-        if not wrapper_dead:
+        if _wrapper_is_running(_as_int(lease.get("wrapper_pid"))):
             continue
         result = _reap_lease(lease)
         reaped.extend(result.reaped_pids)
@@ -225,18 +260,29 @@ def reap_orphans(*, living_session_ids: Iterable[str] | None = None) -> ReapResu
         for lease in load_leases()
         if _as_int(lease.get("pgid")) is not None
     }
-    for record in list_managed_processes():
-        if record.pid == os.getpid() or record.pid == os.getppid():
-            skipped.append(record.pid)
-            continue
-        if record.pgid in leased_pgids:
-            continue
-        if not _adopts_orphans(record.ppid):
-            continue
-        if _reap_record(record):
-            reaped.append(record.pid)
+    records = list_processes()
+    if any(record.pid == 1 and "claude" in record.cmdline for record in records):
+        # In a container Claude Code can be process 1 itself, so having it as
+        # the parent does not make a tool an orphan.
+        return ReapResult(tuple(dict.fromkeys(reaped)), tuple(dict.fromkeys(skipped)))
+    by_pid = {record.pid: record for record in records}
+    registered = _registered_npx_tools(resolve_vault())
+    for record in records:
+        if is_managed_cmdline(record.cmdline):
+            if record.pid in {os.getpid(), os.getppid()}:
+                skipped.append(record.pid)
+                continue
+            leftover = record if _adopts_orphans(record.ppid) else None
         else:
-            skipped.append(record.pid)
+            leftover = _leftover_of_npx(record, by_pid, registered)
+        if leftover is None or leftover.pgid in leased_pgids:
+            continue
+        # Only the leftover and what it started: its process group belongs to
+        # the Claude Code that started it, which can still be open.
+        tree = _tree(leftover, records)
+        stopped = _stop_processes(tree)
+        reaped.extend(stopped)
+        skipped.extend(item.pid for item in tree if item.pid not in stopped)
 
     return ReapResult(tuple(dict.fromkeys(reaped)), tuple(dict.fromkeys(skipped)))
 
@@ -244,6 +290,9 @@ def reap_orphans(*, living_session_ids: Iterable[str] | None = None) -> ReapResu
 def handle_hook(payload: object, *, mode: str = "auto") -> ReapResult:
     """SessionEnd reaps this session; SessionStart records it and sweeps orphans."""
 
+    if os.name != "posix":
+        # Nothing here can list or signal processes safely on Windows.
+        return ReapResult((), ())
     data = payload if isinstance(payload, dict) else {}
     event = ""
     if isinstance(data, dict):
@@ -260,9 +309,10 @@ def handle_hook(payload: object, *, mode: str = "auto") -> ReapResult:
         skipped.extend(result.skipped_pids)
     if mode == "hook" or event == "SessionEnd" or (mode == "auto" and event in {"", "SessionEnd"}):
         if mode == "hook" or event == "SessionEnd" or mode == "auto":
-            result = reap_session(session_id)
-            reaped.extend(result.reaped_pids)
-            skipped.extend(result.skipped_pids)
+            if data.get("reason") not in HOST_STAYS_OPEN_REASONS:
+                result = reap_session(session_id)
+                reaped.extend(result.reaped_pids)
+                skipped.extend(result.skipped_pids)
             mark_session_closed(session_id)
             orphans = reap_orphans()
             reaped.extend(orphans.reaped_pids)
@@ -275,12 +325,15 @@ def serve(
     session_id: str | None = None,
     child_command: Sequence[str] | None = None,
 ) -> int:
-    """Run google-workspace-mcp in a process group and reap it on host close."""
+    """Run a tool in a process group and stop the group on host close."""
 
     resolved_session = session_id or resolve_session_id()
+    host_pid = os.getppid()
+    marker = secrets.token_hex(16)
     command = _child_command(child_command)
     stop = threading.Event()
     child: subprocess.Popen[bytes] | None = None
+    guard: subprocess.Popen[bytes] | None = None
     lease_path: Path | None = None
 
     def shutdown(_signum: int | None = None, _frame: object | None = None) -> None:
@@ -295,15 +348,22 @@ def serve(
     _install_parent_death_signal(shutdown)
 
     try:
+        # Started first, so there is no moment when the tool runs unguarded for
+        # as long as a program takes to start.
+        guard = _start_guard()
         child = subprocess.Popen(
-            command,
+            # Windows starts npx.cmd only when given its full name.
+            [shutil.which(command[0]) or command[0], *command[1:]],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=None,
             start_new_session=True,
+            env={**os.environ, LEASE_MARKER_VARIABLE: marker},
             # Lock-free pipes, for the reason given on _unbuffered.
             bufsize=0,
         )
+        if guard is not None and guard.stdin is not None:
+            guard.stdin.write(f"{child.pid}\n".encode())
         if child.stdin is None or child.stdout is None:
             return 1
         mark_session_alive(resolved_session)
@@ -312,6 +372,8 @@ def serve(
             wrapper_pid=os.getpid(),
             child_pid=child.pid,
             pgid=_process_group_id(child.pid),
+            host_pid=host_pid,
+            marker=marker,
         )
         stdin_thread = threading.Thread(
             target=_forward_bytes,
@@ -327,7 +389,7 @@ def serve(
         stdout_thread.start()
         parent_thread = threading.Thread(
             target=_watch_parent,
-            args=(os.getppid(), stop),
+            args=(host_pid, stop),
             daemon=True,
         )
         parent_thread.start()
@@ -339,11 +401,13 @@ def serve(
                 break
             time.sleep(0.05)
         return 0
-    except OSError:
+    except OSError as error:
+        # The host shows this next to the tool. Only the program is named: its
+        # arguments can hold keys.
+        print(f"Dex could not start {command[0]}: {error.strerror}", file=sys.stderr)
         return 1
     finally:
-        if child is not None:
-            _terminate_group(child)
+        _stop_tool(child, guard)
         if lease_path is not None:
             try:
                 lease_path.unlink()
@@ -358,6 +422,16 @@ def serve(
 
 def default_serve_command() -> tuple[str, ...]:
     return DEFAULT_CHILD
+
+
+def wrapped_program(arguments: object) -> str | None:
+    """The program an MCP entry's arguments ask this wrapper to start, if they name one."""
+
+    if not isinstance(arguments, list) or not arguments or WRAPPER_TOKEN not in str(arguments[0]):
+        return None
+    if "--" not in arguments[:-1]:
+        return None
+    return str(arguments[arguments.index("--") + 1])
 
 
 def _child_command(override: Sequence[str] | None) -> list[str]:
@@ -543,7 +617,7 @@ def _process_group_id(pid: int) -> int:
             return int(getpgid(pid))
         except OSError:
             pass
-    record = next((item for item in list_processes() if item.pid == pid), None)
+    record = _refresh_record(pid)
     return record.pgid if record is not None else pid
 
 
@@ -551,121 +625,201 @@ def _refresh_record(pid: int) -> ProcessRecord | None:
     return next((item for item in list_processes() if item.pid == pid), None)
 
 
+def _own_and_ancestor_pids() -> set[int]:
+    parents = {record.pid: record.ppid for record in list_processes()}
+    found = {os.getpid()}
+    pid = os.getppid()
+    while pid and pid not in found:
+        found.add(pid)
+        pid = parents.get(pid, 0)
+    return found
+
+
+def _wrapper_is_running(pid: int | None) -> bool:
+    if pid is None or not _pid_is_alive(pid):
+        return False
+    record = _refresh_record(pid)
+    return record is None or WRAPPER_TOKEN in record.cmdline
+
+
+def _tree(root: ProcessRecord, records: Sequence[ProcessRecord]) -> list[ProcessRecord]:
+    """``root`` followed by every process it started, directly or not."""
+
+    tree = [root]
+    for parent in tree:
+        tree.extend(record for record in records if record.ppid == parent.pid and record not in tree)
+    return tree
+
+
+def _registered_npx_tools(vault: Path) -> frozenset[tuple[str, str]]:
+    """The tools ``.mcp.json`` starts with npx directly, as their processes show them."""
+
+    try:
+        config = json.loads((vault / ".mcp.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return frozenset()
+    servers = config.get("mcpServers") if isinstance(config, dict) else None
+    tools: set[tuple[str, str]] = set()
+    for entry in servers.values() if isinstance(servers, dict) else ():
+        if not isinstance(entry, dict) or os.path.basename(str(entry.get("command"))) != "npx":
+            continue
+        arguments = entry.get("args")
+        if not isinstance(arguments, list) or not all(isinstance(part, str) for part in arguments):
+            continue
+        packages, tool_arguments = _npx_packages(arguments)
+        if packages:
+            # npx runs a tool from a folder named after the packages it was given.
+            folder = hashlib.sha512("\n".join(sorted(packages)).encode()).hexdigest()[:16]
+            tools.add((folder, " ".join(tool_arguments).strip()))
+    return frozenset(tools)
+
+
+def _npx_packages(arguments: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split npx's arguments into the packages it installs and what the tool receives."""
+
+    packages: list[str] = []
+    rest = list(arguments)
+    while rest and rest[0].startswith("-"):
+        flag = rest.pop(0)
+        if flag == "--":
+            break
+        name, separator, value = flag.partition("=")
+        if not separator and name in NPX_FLAGS_WITH_VALUE:
+            value = rest.pop(0) if rest else ""
+        if name in {"-p", "--package"} and value:
+            packages.append(value)
+    return packages or rest[:1], rest[1:]
+
+
+def _leftover_of_npx(
+    tool: ProcessRecord,
+    by_pid: Mapping[int, ProcessRecord],
+    registered: frozenset[tuple[str, str]],
+) -> ProcessRecord | None:
+    """What npx left behind for a registered ``tool``: its topmost process, or None."""
+
+    found = NPX_TOOL.search(tool.cmdline)
+    if not found or (found[1], (found[2] or "").strip()) not in registered:
+        return None
+    # A tool shares the process group of the Claude Code that started it. While
+    # that group's leader runs, the session is open; and a program someone put in
+    # the background on purpose leads its own group.
+    if tool.pgid in by_pid:
+        return None
+    top = tool
+    while not _adopts_orphans(top.ppid):
+        parent = by_pid.get(top.ppid)
+        # npx is "npm exec", sometimes with a shell in between. Anything else up
+        # there is a program that is still using the tool.
+        if parent is None or not (parent.cmdline.startswith("npm exec ") or " -c " in parent.cmdline):
+            return None
+        top = parent
+    return top
+
+
+def _carries_marker(pid: int, marker: str) -> bool:
+    """True when the process was started, at any remove, by the wrapper that made ``marker``."""
+
+    wanted = f"{LEASE_MARKER_VARIABLE}={marker}".encode()
+    try:
+        return wanted in (Path("/proc") / str(pid) / "environ").read_bytes()
+    except OSError:
+        pass
+    try:
+        result = subprocess.run(
+            ["ps", "-Eww", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return wanted in result.stdout
+
+
 def _reap_lease(lease: Mapping[str, object]) -> ReapResult:
-    reaped: list[int] = []
-    skipped: list[int] = []
     pgid = _as_int(lease.get("pgid"))
-    wrapper_pid = _as_int(lease.get("wrapper_pid"))
-    child_pid = _as_int(lease.get("child_pid"))
-    targets = [pid for pid in (wrapper_pid, child_pid) if pid is not None]
-    if pgid is not None:
-        for record in list_managed_processes():
-            if record.pgid == pgid:
-                targets.append(record.pid)
-    for pid in dict.fromkeys(targets):
-        record = _refresh_record(pid)
-        if record is None:
-            if not _pid_is_alive(pid):
-                reaped.append(pid)
-            continue
-        if not is_managed_cmdline(record.cmdline):
-            skipped.append(pid)
-            continue
-        if _reap_record(record, pgid=pgid):
-            reaped.append(pid)
-        else:
-            skipped.append(pid)
+    marker = lease.get("marker")
+    members = [record for record in list_processes() if pgid is not None and record.pgid == pgid]
+    # The number can belong to an unrelated group by now. A lease without a
+    # marker is from a release that only ever wrapped the Google connector.
+    if isinstance(marker, str) and marker:
+        ours = any(_carries_marker(record.pid, marker) for record in members)
+    else:
+        ours = any(is_managed_cmdline(record.cmdline) for record in members)
+    reaped = _stop_processes(members, group=pgid) if ours else ()
     path = lease.get("_path")
     if isinstance(path, str):
         try:
             Path(path).unlink()
         except FileNotFoundError:
             pass
-    return ReapResult(tuple(reaped), tuple(skipped))
+    return ReapResult(reaped, tuple(record.pid for record in members if record.pid not in reaped))
 
 
-def _reap_record(record: ProcessRecord, *, pgid: int | None = None) -> bool:
-    current = _refresh_record(record.pid)
-    if current is None:
-        return not _pid_is_alive(record.pid)
-    if current.pid in {os.getpid(), os.getppid()}:
-        return False
-    if not is_managed_cmdline(current.cmdline):
-        return False
-    group = pgid if pgid is not None else current.pgid
-    _signal_group(group, signal.SIGTERM)
-    deadline = time.time() + TERM_WAIT_SECONDS
-    while time.time() < deadline:
-        if not _pid_is_alive(current.pid):
-            return True
-        time.sleep(0.05)
-    _signal_group(group, signal.SIGKILL)
-    deadline = time.time() + KILL_WAIT_SECONDS
-    while time.time() < deadline:
-        if not _pid_is_alive(current.pid):
-            return True
-        time.sleep(0.05)
-    return not _pid_is_alive(current.pid)
+def _stop_processes(records: Sequence[ProcessRecord], *, group: int | None = None) -> tuple[int, ...]:
+    """Stop these processes, by force if asking is not enough; return those that are gone."""
+
+    for signum, patience in ((signal.SIGTERM, TERM_WAIT_SECONDS), (signal.SIGKILL, KILL_WAIT_SECONDS)):
+        # Looked up again each time: a number is free for reuse once its process is gone.
+        current = {(record.pid, record.pgid) for record in list_processes()}
+        running = [record.pid for record in records if (record.pid, record.pgid) in current]
+        if not running:
+            break
+        if group is not None:
+            _signal_group(group, signum)
+        else:
+            for pid in running:
+                try:
+                    os.kill(pid, signum)
+                except OSError:
+                    continue
+        deadline = time.time() + patience
+        while time.time() < deadline and any(_pid_is_alive(pid) for pid in running):
+            time.sleep(0.05)
+    return tuple(record.pid for record in records if not _pid_is_alive(record.pid))
 
 
 def _signal_group(pgid: int, signum: int) -> None:
-    if os.name != "posix":
-        try:
-            os.kill(pgid, signum)
-        except OSError:
-            return
-        return
     try:
         os.killpg(pgid, signum)
-    except ProcessLookupError:
-        return
-    except PermissionError:
-        try:
-            os.kill(pgid, signum)
-        except OSError:
-            return
     except OSError:
         return
 
 
-def _terminate_group(process: subprocess.Popen[bytes]) -> None:
-    if process.stdin is not None:
+def _start_guard() -> subprocess.Popen[bytes] | None:
+    if os.name != "posix":
+        return None
+    return subprocess.Popen(
+        ["/bin/sh", "-c", GROUP_GUARD, "dex-mcp-guard"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        bufsize=0,
+    )
+
+
+def _stop_tool(tool: subprocess.Popen[bytes] | None, guard: subprocess.Popen[bytes] | None) -> None:
+    for process in (tool, guard):
+        if process is not None and process.stdin is not None:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+    if guard is not None:
         try:
-            process.stdin.close()
-        except OSError:
+            guard.wait(timeout=GUARD_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
             pass
-    if process.poll() is not None:
-        _wait_briefly(process)
-        _signal_group(_process_group_id(process.pid), signal.SIGKILL)
+    if tool is None:
         return
-    try:
-        if os.name == "posix":
-            os.killpg(process.pid, signal.SIGTERM)
-        else:
-            process.terminate()
-    except ProcessLookupError:
-        return
-    except PermissionError:
-        try:
-            process.kill()
-        except OSError:
-            return
-    try:
-        process.wait(timeout=TERM_WAIT_SECONDS)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        if os.name == "posix":
-            os.killpg(process.pid, signal.SIGKILL)
-        else:
-            process.kill()
-    except (ProcessLookupError, PermissionError, OSError):
-        try:
-            process.kill()
-        except OSError:
-            pass
-    _wait_briefly(process)
+    if os.name == "posix":
+        # Finds nothing left unless the guard itself was killed.
+        _signal_group(tool.pid, signal.SIGKILL)
+    elif tool.poll() is None:
+        tool.terminate()
+    _wait_briefly(tool)
 
 
 def _wait_briefly(process: subprocess.Popen[bytes]) -> None:
@@ -763,13 +917,25 @@ def _read_hook_payload(raw: str) -> object:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Google Workspace MCP session lifecycle")
-    parser.add_argument("command", nargs="?", default="", help="serve | (empty with --hook/--sweep)")
+    parser = argparse.ArgumentParser(description="Stop a session's MCP tools when the session ends")
+    parser.add_argument(
+        "command",
+        nargs="?",
+        default="",
+        help="serve [-- <command that starts the tool>] | (empty with --hook/--sweep)",
+    )
     parser.add_argument("--vault", default=None)
     parser.add_argument("--hook", action="store_true")
     parser.add_argument("--sweep", action="store_true")
     parser.add_argument("--session-id", default=None)
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    given = list(argv if argv is not None else sys.argv[1:])
+    tool_command: list[str] = []
+    if "--" in given:
+        split = given.index("--")
+        given, tool_command = given[:split], given[split + 1 :]
+        if not tool_command:
+            parser.error("name the command that starts the tool after --")
+    args = parser.parse_args(given)
 
     if args.vault:
         os.environ["VAULT_PATH"] = str(Path(args.vault))
@@ -790,7 +956,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             handle_hook(payload, mode=mode)
             return 0
         if args.command == "serve":
-            return serve(session_id=args.session_id)
+            return serve(session_id=args.session_id, child_command=tool_command)
     except Exception:
         if args.hook or args.sweep or args.command in {"hook", "sweep"}:
             return 0

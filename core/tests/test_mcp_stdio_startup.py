@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from core.utils import mcp_handshake
+from core.utils import mcp_handshake, mcp_session_lifecycle
 from core.utils.mcp_handshake import mcp_stdio_handshake
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +40,9 @@ def _dex_owned_servers(
             continue
         command = entry.get("command")
         args = entry.get("args", [])
+        if mcp_session_lifecycle.wrapped_program(args):
+            # Dex's Python only wraps someone else's server here.
+            continue
         rendered_args = json.dumps(args)
         is_candidate = command == CONFIGURED_PYTHON or any(
             prefix.removeprefix(f"{VAULT_PLACEHOLDER}/") in rendered_args
