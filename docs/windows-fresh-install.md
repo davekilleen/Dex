@@ -18,7 +18,11 @@ which is where Git Bash opens. If yours is somewhere else, change `~/Dex` and
 Open **Git Bash** and paste this:
 
 ```bash
-if [ "$(tr -dc '\r' < ~/Dex/core/paths.py | wc -c)" -gt 0 ]; then echo "Follow this page."; else echo "This page will not help."; fi
+if [ "$(tr -dc '\r' < ~/Dex/core/paths.py | wc -c)" -gt 0 ]; then
+  echo "Follow this page."
+else
+  echo "This page will not help."
+fi
 ```
 
 If it says **"This page will not help."**, your copy was downloaded correctly and
@@ -47,7 +51,8 @@ mv -T ~/Dex ~/Dex-old
 
 ```bash
 cd ~
-git clone -c core.autocrlf=false --branch release --single-branch https://github.com/davekilleen/dex.git Dex
+git clone -c core.autocrlf=false --branch release --single-branch \
+  https://github.com/davekilleen/dex.git Dex
 cd Dex
 bash ./install.sh
 ```

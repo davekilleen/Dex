@@ -39,7 +39,8 @@ curl -fsSL https://heydex.ai/install.sh | bash
 **Windows — Git Bash:**
 
 ```bash
-git clone -c core.autocrlf=false --branch release --single-branch https://github.com/davekilleen/dex.git Dex
+git clone -c core.autocrlf=false --branch release --single-branch \
+  https://github.com/davekilleen/dex.git Dex
 cd Dex
 bash ./install.sh
 ```
