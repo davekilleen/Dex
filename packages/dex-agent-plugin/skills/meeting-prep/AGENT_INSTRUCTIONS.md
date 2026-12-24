@@ -64,7 +64,10 @@ Extract: previous discussions, decisions, open follow-ups, recurring topics.
 
 ### 1.5 Semantic Context Enrichment (if QMD available)
 
-Check the QMD `status` tool. If available:
+Run `node .scripts/semantic-search/check-availability.cjs` from the
+vault root. If `available` is not `true`, do not call `query`; skip this step,
+and put any `notice` it returned in your final reply for the user. Otherwise
+check the QMD `status` tool. If available:
 
 1. **Topic search:** `query` with the meeting title (exact) and a semantic
    variant ("discussions and decisions about {{MEETING_TITLE}}")

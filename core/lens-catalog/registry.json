@@ -52,8 +52,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/daily-plan/SKILL.md",
-        "sha256": "1ff4387c84d399e03c5e9104cffab2457941b4afad5159a51551d6b52cd04891",
-        "byte_size": 37828
+        "sha256": "5b51be4ce46cd0b7d5cd115971cf621e8932b44dafc2cda55c1479a1aebaba29",
+        "byte_size": 38216
       },
       "value": "Helps a person choose a small, realistic focus list before the day scatters across meetings, tasks and loose commitments.",
       "jobs_served": [
@@ -122,8 +122,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/week-plan/SKILL.md",
-        "sha256": "77d412186289bc40b6d8de937a5c5d88cf64208a70eeb8d12d6502e1a0caed04",
-        "byte_size": 16776
+        "sha256": "8762f076d59ceb07db4e58ec9d8ebcbb19d048d2ae8ba601daaa32810dcc4b20",
+        "byte_size": 16955
       },
       "value": "Turns goals, capacity and open work into a weekly focus plan, so repeated work starts from priorities rather than a blank chat.",
       "jobs_served": [
@@ -193,8 +193,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/process-meetings/SKILL.md",
-        "sha256": "e8936ccd4add96b9decea3f856744902228fbe671c745aad550d2048c99fb323",
-        "byte_size": 25805
+        "sha256": "1ebfc342becc47c82e1f62e3bfb41a0e75ec826143fecf5ead8b7e487b0e96e7",
+        "byte_size": 25984
       },
       "value": "Turns meeting material into people context and follow-up tasks, reducing the chance that decisions or promises disappear after the call.",
       "jobs_served": [
@@ -483,8 +483,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/daily-review/SKILL.md",
-        "sha256": "fa76e9be1a340c0d42a24dc88dad4adf08889281494e34887e43b489f6fd3530",
-        "byte_size": 20972
+        "sha256": "07769a2fe71badfe631497e365ed02c5f826973d5af5532027d00d22dabe41d0",
+        "byte_size": 21151
       },
       "value": "Closes the day the morning plan opened: what actually got done against what was intended, what a meeting left behind, and what tomorrow starts with \u2014 so the loop finishes instead of drifting.",
       "jobs_served": [
@@ -564,8 +564,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/week-review/SKILL.md",
-        "sha256": "3788cc4d1531e5dc08641c54014be15078aa6f1d19af00927a886b2fd5e6afe8",
-        "byte_size": 21278
+        "sha256": "2d764837e0275097df82ba51056d9ef6ca2bfa313fec291c4cc13032ac738961",
+        "byte_size": 21457
       },
       "value": "Reviews the week in concrete finished work and the patterns behind it, and deliberately refuses to invent a completion percentage that would make a bad week look measured.",
       "jobs_served": [
@@ -644,8 +644,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/meeting-prep/SKILL.md",
-        "sha256": "43494881f19ab7a4f7027a871c173669a351c131a31cd5fb7f1db0d208f005a7",
-        "byte_size": 19620
+        "sha256": "404e75673d6559e030be1f96b50f46f6761016230028ae38f7e3ba240704813b",
+        "byte_size": 19847
       },
       "value": "Walks into the meeting already holding the attendees, the history and the open threads, instead of spending the last five minutes searching for them.",
       "jobs_served": [
@@ -730,8 +730,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/meeting-closeout/SKILL.md",
-        "sha256": "d9b9110fb2f49a3b161c71fbc793ac2738641f1b40bf69c6a765a7d20d3a365b",
-        "byte_size": 6690
+        "sha256": "b243b690c956a082a6a5ea4c9c2c39aa4118a44edb2894cec94d5c0dcacc07c7",
+        "byte_size": 6800
       },
       "value": "Locks one meeting's decisions, owners and personal promises while it is still fresh, and refuses to invent an owner or a recap for a meeting it cannot actually see.",
       "jobs_served": [
@@ -878,8 +878,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/delegate-check/SKILL.md",
-        "sha256": "8ca93f17bea811be69b9e8eadf6f46f235699e34d1e12118809a46d7274716c5",
-        "byte_size": 4783
+        "sha256": "9007052de400c07cf022fba739013b000b2599b46869cb96fe2e89a0607922b1",
+        "byte_size": 4951
       },
       "value": "Shows what was handed to other people, what is moving, what is stuck and the one short nudge worth sending \u2014 and reports silence as unknown rather than as progress.",
       "jobs_served": [
@@ -952,8 +952,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/triage/SKILL.md",
-        "sha256": "f17426bccd4b0aa44eaf9dad1804dc7a25ab67324cc2f54854e0a1b3a0302180",
-        "byte_size": 15198
+        "sha256": "2191ccaa0692d5db380687785f84b35041e36d6a181b73abff937c83f5112658",
+        "byte_size": 15425
       },
       "value": "Clears the pile-up: loose files and stray unticked boxes get routed to the project, person or goal they belong to, weighted by what the person said matters this week.",
       "jobs_served": [
@@ -1086,8 +1086,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/decision-log/SKILL.md",
-        "sha256": "e6c5d64940fe7135bfacd06aebcffae7ac40ca0f1971503b6f4a46551c505283",
-        "byte_size": 4518
+        "sha256": "623b4db5e9972d7cc3189229ece397b0fd87c548df760037a735560838d1fc82",
+        "byte_size": 4686
       },
       "value": "Keeps the reason behind a choice \u2014 the options, the rationale, the date to look at it again \u2014 so nobody has to reconstruct it from memory months later.",
       "jobs_served": [
@@ -1509,8 +1509,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/enable-semantic-search/SKILL.md",
-        "sha256": "e5ec0d5df3c294d965c644193d544092d5127aa87a072de030c3b0f938b9a9e1",
-        "byte_size": 19650
+        "sha256": "4bd09eb04cf12431b5f1336ef99918103dd182668bc57fddd9ece5673625dc23",
+        "byte_size": 19387
       },
       "value": "Makes the person's own notes searchable by meaning rather than exact wording, on their own machine \u2014 so looking for \u201ccustomer churn\u201d still finds the note that said \u201cpeople keep leaving\u201d.",
       "jobs_served": [

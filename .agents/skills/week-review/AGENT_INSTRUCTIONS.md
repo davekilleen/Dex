@@ -124,7 +124,10 @@ Read `System/Session_Learnings/` files from this week. Identify:
 
 ### 1.8 Semantic Goal-to-Work Mapping (if QMD available)
 
-Check the QMD `status` tool. If available:
+Run `node .scripts/semantic-search/check-availability.cjs` from the
+vault root. If `available` is not `true`, do not call `query`; skip this step,
+and put any `notice` it returned in your final reply for the user. Otherwise
+check the QMD `status` tool. If available:
 1. For each completed task, search semantically against quarterly goals
 2. Search for work bridging multiple priorities
 3. Detect recurring themes across the week's work

@@ -358,7 +358,7 @@ For each unique external company domain:
 
 ### Step 4.5: Semantic Enrichment (if QMD available)
 
-**Check if semantic search is available** by looking for `qmd` in PATH.
+**Check if semantic search is available:** run `node .scripts/semantic-search/check-availability.cjs` from the vault root. If `available` is not `true`, do not run `qmd`; skip this step, and if the check returned a `notice`, show it to the user once.
 
 If available, enhance meeting processing with meaning-based intelligence:
 

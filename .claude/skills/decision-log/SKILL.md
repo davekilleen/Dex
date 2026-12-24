@@ -34,7 +34,7 @@ Before recording a new decision, search for the topic in:
 3. Recent meeting notes under `00-Inbox/Meetings/`
 4. Related person or company pages when the decision concerns them
 
-If semantic search is available, use it to find decisions expressed in different words. Otherwise use a careful text search.
+If semantic search is available (run `node .scripts/semantic-search/check-availability.cjs` from the vault root; it is available only if `available` is `true`, and show any `notice` to the user once), use it to find decisions expressed in different words. Otherwise use a careful text search.
 
 Surface a past decision only when it is genuinely relevant. Say what was decided, when, and whether the new choice confirms, changes, or replaces it.
 
