@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+# An autouse fixture: importing it applies it to this file's tests too.
+from core.tests.test_update_checker import print_inconclusive_checks
 from core.utils.update_verifier import (
     MAX_PROFILE_BYTES,
     PROFILE_PATH,

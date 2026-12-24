@@ -9,6 +9,20 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### News of a Dex update no longer arrives a day late
+
+Once a day, when you start a session, Dex looks for a newer version of itself.
+Now and then it gave up partway and said nothing, although nothing was wrong.
+Dex looks only once a day, so you heard about that version a day late.
+
+**What this fixes for you:**
+
+* **Dex no longer gives up for no reason.** It was mistaking a short-lived file,
+  made by the tool it downloads updates with, for something unsafe.
+* **When Dex really cannot tell, it can say why.** Ask it to check for updates
+  and the answer now names what went wrong. Before, dozens of different problems
+  all gave the same answer.
+
 ### Ending a session closes your Google connection cleanly
 
 Dex runs a small program in the background to connect to your Gmail, Calendar
