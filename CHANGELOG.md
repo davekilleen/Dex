@@ -66,6 +66,7 @@ questions again and never said why.
 * **It stops at that question** instead of moving on. Once you have fixed what it
   names, Dex tries the same answer again.
 * **This covers first-time setup, `/reset` and `/change-job`.**
+
 ### Tools you build start the first time
 
 When you built a tool with `/create-mcp`, Dex's closing steps could leave it
