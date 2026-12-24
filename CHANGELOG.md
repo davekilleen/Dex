@@ -22,12 +22,12 @@ were not in your Dex folder.
   reached through a linked folder, `/dex-doctor` now starts each built-in tool in
   its throwaway test copy and tells you whether it works, just as it does in any
   other folder.
-* **The Task Manager startup warning stays accurate there too.** Dex recognises
-  tools your chat app started through the linked folder, so it warns you when
-  Task Manager was left out and stays quiet when Task Manager is running.
-* **Shortcut-style linked files inside Dex are still refused.** Replacing one of
-  Dex's own program files or folders inside your Dex folder with a link is still
-  skipped for safety, and the scan says a link is why.
+* **The scan notices a missing Task Manager there too.** If your chat app started
+  Dex's tools through the linked folder but left out Task Manager, the scan now
+  says so. It stays quiet when Task Manager is running.
+* **Links further inside Dex are still refused.** If a tool is listed through a
+  link inside your Dex folder, the scan does not start it, and now says that a
+  link is why.
 
 ### Dex no longer says Task Manager never started when it did
 
