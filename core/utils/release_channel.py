@@ -32,6 +32,12 @@ def _is_temporary_executable(path: Path) -> bool:
     return False
 
 
+def _is_world_writable(directory: Path) -> bool:
+    # Windows keeps no such bit and reports every folder as writable by all, so
+    # reading it there would reject every tool.
+    return os.name != "nt" and bool(stat.S_IMODE(directory.stat().st_mode) & stat.S_IWOTH)
+
+
 def _validated_tool(
     name: str,
     *,
@@ -55,8 +61,8 @@ def _validated_tool(
             or not resolved.is_file()
             or not os.access(candidate, os.X_OK)
             or not os.access(resolved, os.X_OK)
-            or stat.S_IMODE(parent.stat().st_mode) & stat.S_IWOTH
-            or stat.S_IMODE(resolved_parent.stat().st_mode) & stat.S_IWOTH
+            or _is_world_writable(parent)
+            or _is_world_writable(resolved_parent)
             or _is_within(candidate, vault)
             or _is_within(resolved, vault)
             or _is_temporary_executable(resolved)

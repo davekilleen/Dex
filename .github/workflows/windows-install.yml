@@ -89,6 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pytest \
+            core/tests/test_smoke_journeys_on_windows.py \
             core/tests/test_transaction_core.py \
             core/tests/test_adoption_transaction.py \
             core/tests/test_provision_transaction.py \
