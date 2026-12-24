@@ -53,6 +53,19 @@ called it broken.
 If you set up Google Workspace before and it never worked, run
 `/google-workspace-setup` again. Dex replaces the broken entry.
 
+### Dex's checkup tells you when search by meaning isn't fully set up
+
+Search by meaning needs three AI models on your computer. If one was missing,
+the full `/dex-doctor` checkup still said search was working, while Dex was
+skipping it.
+
+**What this fixes for you:**
+
+* **The checkup says setup isn't finished**, names the missing models, and tells
+  you to run `/enable-semantic-search`. The checkup itself downloads nothing.
+* **If Dex can't tell whether the models are there, it says so** instead of
+  calling search healthy.
+
 ### A goal keeps its links when its heading shows a status
 
 If you typed a status such as "· Moving" on a quarter goal's heading, in front

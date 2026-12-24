@@ -35,6 +35,7 @@ from core.tests.lifecycle_test_helpers import (
     write_file,
     write_manifest,
 )
+from core.tests.support.qmd_doctor import ALL_MODELS, NO_MODELS, ONLY_EMBEDDING
 from core.transaction.engine import PlanRejected
 from core.utils import automation_ownership, doctor, release_channel
 
@@ -5576,7 +5577,49 @@ def test_qmd_respects_opt_in_and_reports_live_status_failures(monkeypatch, conte
     assert doctor._probe_qmd_live(context).verdict == "UNKNOWN"
 
     monkeypatch.setattr(doctor, "_qmd_status", lambda _binary: (True, "3 collections"))
+    monkeypatch.setattr(doctor, "_qmd_missing_models", lambda: set())
     assert doctor._probe_qmd_live(context).verdict == "OK"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="shell stand-in")
+@pytest.mark.parametrize(
+    ("registered", "model_report", "verdict", "says_unfinished"),
+    [
+        (True, NO_MODELS, "BROKEN", True),
+        (True, ONLY_EMBEDDING, "BROKEN", True),
+        (True, ALL_MODELS, "OK", False),
+        (True, "a wording this Dex does not know", "UNKNOWN", False),
+        (False, ONLY_EMBEDDING, "OFF", True),
+        (False, ALL_MODELS, "OFF", False),
+        (False, "a wording this Dex does not know", "OFF", False),
+    ],
+)
+def test_qmd_without_all_its_models_is_not_finished_setting_up(
+    monkeypatch, context, tmp_path, registered, model_report, verdict, says_unfinished
+):
+    """Source: bug fix. Doctor said search was fine because `qmd status` passes without any model."""
+    from core.utils import qmd_query
+
+    (tmp_path / "model-report").write_text(model_report, encoding="utf-8")
+    qmd = tmp_path / "qmd"
+    qmd.write_text(
+        f"#!/bin/sh\ncase \"$1\" in status) echo '3 collections';; doctor) cat '{tmp_path}/model-report';; *) exit 1;; esac\n"
+    )
+    qmd.chmod(0o755)
+    monkeypatch.setattr(qmd_query, "_qmd_path", str(qmd))
+    monkeypatch.setattr(qmd_query, "_qmd_models_complete", False)
+    _stub_probes(monkeypatch, exclude={"qmd.live"})
+    _write_mcp_config(context, {"qmd": {"command": "qmd", "args": ["mcp"]}} if registered else {})
+
+    check = _check(doctor.collect(deep=True, context=context), "qmd.live")
+
+    assert check["verdict"] == verdict
+    assert ("isn't finished setting up" in check["detail"]) is says_unfinished
+    next_step = check["heal"]["action"] if check["heal"] else check["detail"]
+    assert ("/enable-semantic-search" in next_step) is says_unfinished
+    if says_unfinished:
+        assert "generation, reranking" in check["detail"]
+        assert ("embedding" in check["detail"]) is (model_report == NO_MODELS)
 
 
 def test_qmd_timeout_is_unknown_without_breaking_doctor_self(monkeypatch, context):
