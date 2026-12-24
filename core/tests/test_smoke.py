@@ -346,60 +346,6 @@ def test_mcp_startup_reports_never_spawned_work_mcp_without_isolated_mcp_json(
     assert "calendar-mcp: OK" in result["detail"]
 
 
-def test_mcp_startup_reports_never_spawned_work_mcp_listed_after_a_skipped_entry(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from core.utils import mcp_handshake, preflight
-
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    (vault / smoke.MCP_PLAN).write_text(
-        json.dumps(
-            {
-                "state": "OK",
-                "entries": [
-                    {"name": "qmd", "verdict": "SKIPPED", "detail": "not started"},
-                    {
-                        "name": "work-mcp",
-                        "verdict": "EXECUTE",
-                        "script": "core/mcp/work_server.py",
-                    },
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    bootstrap = smoke._install_network_guard(tmp_path) / "server_bootstrap.py"
-    monkeypatch.setenv("DEX_SMOKE_SERVER_BOOTSTRAP", str(bootstrap))
-    monkeypatch.setattr(
-        mcp_handshake,
-        "mcp_stdio_handshake",
-        lambda *_args, **_kwargs: mcp_handshake.MCPHandshakeResult(
-            ok=True,
-            response={"jsonrpc": "2.0", "id": 1, "result": {}},
-            error=None,
-            stderr="",
-            returncode=0,
-        ),
-    )
-    monkeypatch.setattr(
-        preflight,
-        "apply_never_spawned_overlay",
-        lambda health, **_kwargs: {"servers": {"work-mcp": {"status": "error"}}},
-    )
-
-    result = smoke._journey_mcp_startup(vault, tmp_path / "release")
-
-    assert result == {
-        "verdict": "BROKEN",
-        "detail": (
-            "qmd: SKIPPED — not started; "
-            f"work-mcp: BROKEN — {preflight.NEVER_SPAWNED_HUMAN_ERROR}"
-        ),
-    }
-
-
 def test_mcp_timeout_budget_ordering_invariant() -> None:
     mcp_startup = next(journey for journey in smoke.JOURNEYS if journey.id == "mcp_startup")
 
@@ -1223,6 +1169,63 @@ def test_missing_channel_keeps_stable_release_gate_behavior(tmp_path: Path) -> N
 
     assert reference is not None
     assert detail == "verified installed release snapshot"
+
+
+def test_mcp_startup_reports_never_spawned_work_mcp_listed_after_a_skipped_entry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from core.utils import mcp_handshake, preflight
+
+    source = _write_valid_vault(tmp_path)
+    repo = _release_repo(tmp_path)
+    (source / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "qmd": {"command": "qmd", "args": ["mcp"]},
+                    "work-mcp": {
+                        "command": sys.executable,
+                        "args": [str(repo / "core" / "mcp" / "work_server.py")],
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    release = tmp_path / "release"
+    reference, _detail = smoke._materialize_release_core(repo, release, timeout_seconds=3.0)
+    vault = tmp_path / "isolated"
+    vault.mkdir()
+    smoke._prepare_mcp_vault(source, repo, vault, release, reference)
+    bootstrap = smoke._install_network_guard(tmp_path) / "server_bootstrap.py"
+    monkeypatch.setenv("DEX_SMOKE_SERVER_BOOTSTRAP", str(bootstrap))
+    monkeypatch.setattr(
+        mcp_handshake,
+        "mcp_stdio_handshake",
+        lambda *_args, **_kwargs: mcp_handshake.MCPHandshakeResult(
+            ok=True,
+            response={"jsonrpc": "2.0", "id": 1, "result": {}},
+            error=None,
+            stderr="",
+            returncode=0,
+        ),
+    )
+    monkeypatch.setattr(
+        preflight,
+        "apply_never_spawned_overlay",
+        lambda health, **_kwargs: {"servers": {"work-mcp": {"status": "error"}}},
+    )
+
+    result = smoke._journey_mcp_startup(vault, release)
+
+    assert result == {
+        "verdict": "BROKEN",
+        "detail": (
+            f"qmd: SKIPPED — {smoke.SKIPPED_NOT_DEX_DETAIL}; "
+            f"work-mcp: BROKEN — {preflight.NEVER_SPAWNED_HUMAN_ERROR}"
+        ),
+    }
 
 
 def test_runtime_artifacts_and_untracked_code_do_not_enter_verified_journeys(
