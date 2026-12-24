@@ -9,6 +9,22 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### A way out when Dex on Windows will not finish installing
+
+The Windows install command could not finish. With its standard settings, Git
+for Windows changes Dex's files slightly as it downloads them. Dex then no longer
+recognised its own files, so the installer stopped at its last step, setup failed
+after you had answered every question, and Dex could not check for updates.
+
+**What this fixes for you:**
+
+* **The Windows install command on Dex's GitHub page now works.** One added
+  setting tells Git to leave Dex's files alone.
+* **If you are stuck, there are steps to get going again with your notes.** The
+  new page, "Windows: install a fresh copy of Dex and keep your notes", keeps
+  your old folder as a backup, copies your notes, settings and custom skills
+  across, and names anything it left behind.
+
 ### Dex tells you when a goal's ID is just in the wrong place
 
 When you asked Dex to add missing IDs to your quarter goals, it could say a

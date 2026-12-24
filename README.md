@@ -39,12 +39,14 @@ curl -fsSL https://heydex.ai/install.sh | bash
 **Windows — Git Bash:**
 
 ```bash
-git clone --branch release --single-branch https://github.com/davekilleen/dex.git Dex
+git clone -c core.autocrlf=false --branch release --single-branch https://github.com/davekilleen/dex.git Dex
 cd Dex
 bash ./install.sh
 ```
 
-Clone the official release, review `install.sh`, then run it from Git Bash in that folder. Git Bash comes with Git for Windows. Do not pipe a remote script into `iex`.
+Clone the official release, review `install.sh`, then run it from Git Bash in that folder. Git Bash comes with Git for Windows. Keep `-c core.autocrlf=false` in the command: without it, Git for Windows changes Dex's files as it downloads them and the install cannot finish. Do not pipe a remote script into `iex`.
+
+**Installed Dex on Windows without that part?** If the installer or `/setup` stopped at the end, or Dex cannot check for updates, [install a fresh copy and keep your notes](docs/windows-fresh-install.md).
 
 Then open the Dex folder in Claude Code or Cursor and say **"hi"**. Dex guides you through your role and priorities. [Installation help](https://heydex.ai/install/). If setup stops, keep the error message and use the help below; some prerequisites may already have been installed.
 
@@ -84,7 +86,7 @@ Dex's update service previews product changes and protects personal content thro
 
 | Area | Status today |
 | --- | --- |
-| Install (Git Bash `install.sh`) | Preview — works on a clean Windows 11 with python.org 3.12/3.13 |
+| Install (Git Bash `install.sh`) | Preview — works on a clean Windows 11 with python.org 3.12/3.13, using the [command above](#quick-install-claude-code-or-cursor) |
 | First setup and daily use (notes, tasks, MCP tools) | Preview |
 | `/dex-update` and `/dex-rollback` | Not yet — a fix for how Dex read and wrote its own record files on Windows is in progress |
 | Connected-service keys (`.env`) and trusted local MCPs | Not yet — Windows file-permission checks are in progress |
@@ -317,6 +319,12 @@ Git for Windows isn't installed.
 2. Run installer with default options
 3. **Restart your terminal**
 4. Open **Git Bash** in your Dex folder and run `bash ./install.sh` again
+
+---
+
+### Windows: "Dex could not finish the last setup step"
+
+This usually means Git for Windows changed Dex's files while downloading them, so Dex no longer recognises its own files. Running the installer again does not help. Your notes are safe: [check for this, then install a fresh copy and keep your notes](docs/windows-fresh-install.md).
 
 ---
 
