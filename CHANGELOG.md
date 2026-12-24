@@ -25,6 +25,22 @@ and setup began again from the first question.
   again, give that answer once more and Dex continues from there.
 * **This covers first-time setup, `/reset` and `/change-job`.**
 
+### Dex can add to a week you started by hand
+
+If you had typed a priority into your week yourself, asking Dex to add another
+one failed, and nothing was saved. Dex expected every priority to carry the
+small label it adds to the ones it writes.
+
+**What this fixes for you:**
+
+* **New priorities are saved next to yours.** Dex leaves your lines as you wrote
+  them and gives the new one the next number.
+* **Numbered notes are left out of the count.** A numbered list elsewhere on the
+  page no longer looks like extra priorities for the week.
+* **Older weeks can be labelled safely.** If you ask Dex to add its labels to
+  priorities you typed, it now finishes, and keeps any goal link or done mark on
+  the same line.
+
 ### Finished goals saved as bullets count as career evidence
 
 Dex's career tools skipped quarter goals saved as a bulleted list. A goal you
