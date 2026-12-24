@@ -173,7 +173,7 @@ therefore remains false.
 - PreToolUse/Bash → `dex-safety-guard.sh`, `ensure-mcp-user-scope.cjs`.
 - PreToolUse/`mcp__.*` → `dex-safety-guard.sh`.
 - SessionEnd → `mcp_session_lifecycle.py` (stop the tools it wrapped for this session), `session-end.sh`, `vault-autocommit.cjs`.
-- SessionStart also sweeps tools earlier sessions left running, via `mcp_session_lifecycle.py --sweep`: wrapped ones, and the ones `.mcp.json` starts with `npx` directly. The wrapper itself is `mcp_session_lifecycle.py serve -- <command>`; the shipped Slack entry and the setup skills use it for every `npx` tool, and bare `serve` starts the Google connector.
+- SessionStart also sweeps tools earlier sessions left running, via `mcp_session_lifecycle.py --sweep`: wrapped ones, and the ones `.mcp.json` starts with `npx` directly. The wrapper itself is `mcp_session_lifecycle.py serve -- <command>`; the setup skills use it for every `npx` tool (a new folder's own list holds none), and bare `serve` starts the Google connector.
 - Stop / Notification → a sound (`afplay`).
 
 **Dead weight / audit findings.**
