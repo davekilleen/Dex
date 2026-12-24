@@ -9,6 +9,22 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### A full disk no longer makes setup start over
+
+Dex keeps your setup answers as you go, so you can stop and pick up where you
+left off. If your disk filled up part-way through setup, the save was cut short
+and Dex could no longer read any of it. Every answer you had given was lost,
+and setup began again from the first question.
+
+**What this fixes for you:**
+
+* **The answers you have already given stay safe when a save fails.** Dex now
+  finishes writing a save before it replaces the last one, so a save that is cut
+  short leaves your earlier answers exactly as they were.
+* **Setup carries on from the same question.** Once there is room on the disk
+  again, give that answer once more and Dex continues from there.
+* **This covers first-time setup, `/reset` and `/change-job`.**
+
 ### Finished goals saved as bullets count as career evidence
 
 Dex's career tools skipped quarter goals saved as a bulleted list. A goal you
