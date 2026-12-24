@@ -226,12 +226,18 @@ def no_download_env() -> dict[str, str]:
 
 def missing_qmd_models() -> set[str]:
     """Kinds of model qmd would have to download; all of them if it cannot be told."""
+    missing = known_missing_qmd_models()
+    return set(_QMD_MODELS) if missing is None else missing
+
+
+def known_missing_qmd_models() -> Optional[set[str]]:
+    """Kinds of model qmd would have to download, or None if it cannot be told."""
     global _qmd_models_complete
     if _qmd_models_complete:
         return set()
     qmd = _find_qmd()
     if not qmd:
-        return set(_QMD_MODELS)
+        return None
     try:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
             # On the real index `doctor` also re-embeds a few notes, which loads
@@ -249,7 +255,7 @@ def missing_qmd_models() -> set[str]:
             )
     except (OSError, subprocess.SubprocessError) as e:
         logger.debug(f"qmd model check error: {e}")
-        return set(_QMD_MODELS)
+        return None
 
     missing = _missing_from_report(result.stdout)
     if missing is None and "Unknown command" in result.stderr:
@@ -259,7 +265,7 @@ def missing_qmd_models() -> set[str]:
             if not _model_file_exists(os.environ.get(setting) or default)
         }
     if missing is None:
-        return set(_QMD_MODELS)
+        return None
     _qmd_models_complete = not missing
     return missing
 
