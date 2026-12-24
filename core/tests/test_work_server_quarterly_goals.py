@@ -205,6 +205,79 @@ def test_bulleted_goals_keep_what_is_saved_on_the_page(
     assert work_server.QUARTER_GOALS_FILE.read_bytes() == goals_text.encode("utf-8")
 
 
+# Intent: a status word between the bolded pillar and the ID, which a person
+# may add by hand, does not hide the ID from the Work tools.
+STATUS_HEADING = "### 2. Hire a lead — **Team** · Moving ^Q4-2026-goal-2\n"
+
+
+@pytest.mark.parametrize(
+    ("goals_text", "expected"),
+    [
+        pytest.param(
+            STATUS_HEADING, [("Q4-2026-goal-2", "Hire a lead", "Team")], id="status-before-id"
+        ),
+        pytest.param(
+            "### 2. Hire a lead — **Team** · at risk ^FY27-Q2-goal-2\r\n",
+            [("FY27-Q2-goal-2", "Hire a lead", "Team")],
+            id="lower-case-status-fiscal-id-and-windows-line-ending",
+        ),
+        pytest.param(
+            "### 1. Visit · Done — **Customers** · Not started ^Q4-2026-goal-1\n",
+            [("Q4-2026-goal-1", "Visit · Done", "Customers")],
+            id="status-word-inside-the-title-stays-in-the-title",
+        ),
+        pytest.param(
+            STATUS_HEADING + "\n- Depends on ^Q4-2026-goal-2\n",
+            [("Q4-2026-goal-2", "Hire a lead", "Team")],
+            id="bullet-repeating-the-id-is-not-a-second-goal",
+        ),
+    ],
+)
+def test_heading_goal_keeps_its_id_after_a_status_word(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    goals_text: str,
+    expected: list[tuple],
+) -> None:
+    _use_goals_file(tmp_path, monkeypatch, "")
+    work_server.QUARTER_GOALS_FILE.write_bytes(goals_text.encode("utf-8"))
+
+    payload = json.loads(
+        asyncio.run(
+            work_server.handle_call_tool("get_quarterly_goals", {"quarter": "Q4 2026"})
+        )[0].text
+    )
+
+    assert [
+        (goal["goal_id"], goal["title"], goal["pillar"]) for goal in payload["goals"]
+    ] == expected
+    assert work_server.QUARTER_GOALS_FILE.read_bytes() == goals_text.encode("utf-8")
+
+
+def test_milestones_decide_progress_for_a_heading_goal_with_a_status_word(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A typed percentage must not replace the count of ticked milestones."""
+    goals_text = (
+        STATUS_HEADING
+        + "\n**Key milestones:**\n- [x] Agree the role\n- [ ] Make an offer\n\n"
+        "**Progress:** 50%\n"
+    )
+    _use_goals_file(tmp_path, monkeypatch, goals_text)
+
+    result = json.loads(
+        asyncio.run(
+            work_server.handle_call_tool(
+                "update_goal_progress", {"goal_id": "Q4-2026-goal-2", "progress_pct": 90}
+            )
+        )[0].text
+    )
+
+    assert result["success"] is False
+    assert result["open_milestones"] == ["Make an offer"]
+    assert work_server.QUARTER_GOALS_FILE.read_text(encoding="utf-8") == goals_text
+
+
 def test_bullets_that_only_mention_a_goal_id_are_not_goals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
