@@ -159,7 +159,7 @@ instead of leaving copies running.
 }
 ```
 
-Replace `[full-path-to-dex]` with the Dex folder's full path, written the way Dex's own entries in that file write it. Nothing fills in a `{{VAULT_PATH}}` or a `~` later, and the connector cannot start from an entry that still holds one. The command is Dex's own Python; on Windows it is `[full-path-to-dex]/.venv/Scripts/python.exe`. Never use a bare `python` or `python3`: some computers have none. Do not register the connector with `/dex-add-mcp`: it adds servers outside this file, where Dex's health check does not look.
+Replace `[full-path-to-dex]` with the Dex folder's full path, written the way Dex's own entries in that file write it. Nothing fills in a `{{VAULT_PATH}}` or a `~` later, and the connector cannot start from an entry that still holds one. The command is Dex's own Python; on Windows it is `[full-path-to-dex]/.venv/Scripts/python.exe`. Never use a bare `python` or `python3`: some computers have none.
 
 The config key, the connector package, and the name in the explanation must all be `google-workspace-mcp`. The wrapper starts the same connector: `npx -y google-workspace-mcp serve`. Do not substitute a different repository or package name. One-shot CLI commands (`setup`, `accounts`, `status`) still use `npx -y google-workspace-mcp ...` and are not the long-running server.
 

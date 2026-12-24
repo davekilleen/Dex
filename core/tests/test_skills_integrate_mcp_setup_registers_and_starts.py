@@ -11,9 +11,13 @@ that started the server.
 Dex's checks and Claude Code read the same file, the Dex folder's `.mcp.json`,
 so the tests ask Dex's own loader and health check what they see there.
 
-Each test reads from the skill the commands that install a server, the file to
-register it in and the entry to add, does each in a Dex folder holding the
-tool list the installer writes, and then asks Dex what it loads.
+Intent: the ask that integrate-mcp stop having people paste a key into the
+conversation. A key reaches the conversation when the skill's command holds it
+or prints it, so the tests read what those commands were given and printed.
+
+Each test reads from the skill the commands that install and register a server
+and the entry to add, runs each in a Dex folder holding the tool list the
+installer writes, and then asks Dex what it loads.
 """
 
 from __future__ import annotations
@@ -46,12 +50,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 METHOD_HEADING = "#### For {method}s"
-TOOL_LIST_FILE = re.compile(r"(?:\*\*Tool list file:\*\* |^Add to )`([^`]+)`", re.MULTILINE)
 JSON_BLOCK = re.compile(r"```json\n(.*?)```", re.DOTALL)
 BASH_BLOCK = re.compile(r"```bash\n(.*?)```", re.DOTALL)
 
 SERVER_NAME = "acme-tickets"
 PACKAGE = "acme-tickets-mcp"
+KEY = "acme-example-key"
+KEY_OF_ANOTHER_TOOL = "acme-other-tool-key"
 
 # What the package's author published: a module and the program that runs it.
 SERVER_MODULE = (
@@ -106,9 +111,8 @@ def _method_section(skill: str, method: str) -> str:
     return re.split(r"^#{3,4} ", skill.split(heading, 1)[1], maxsplit=1, flags=re.MULTILINE)[0]
 
 
-def _registration_step(skill: str) -> str:
-    """The skill's step that adds the server to the tool list."""
-    return skill.split("### Step 5:", 1)[1].split("\n### Step 6:", 1)[0]
+def _step(skill: str, number: int) -> str:
+    return skill.split(f"### Step {number}:", 1)[1].split(f"\n### Step {number + 1}:", 1)[0]
 
 
 def _fill(text: str, setup: Setup, package: str) -> str:
@@ -117,7 +121,6 @@ def _fill(text: str, setup: Setup, package: str) -> str:
         .replace("[package-name]", package)
         .replace("[program-name]", PACKAGE)
         .replace("[full-path-to-home]", str(setup.home))
-        .replace("[value-of-ENV_VAR_1]", "acme-example-key")
     )
 
 
@@ -141,29 +144,30 @@ def _install_as_written(setup: Setup, method: str, package: str) -> None:
         assert ran.returncode == 0, f"integrate-mcp's command failed:\n{block}\n{ran.stderr}"
 
 
-def _entry(setup: Setup, method: str, package: str) -> tuple[str, dict[str, object]]:
-    """The entry the skill gives for this kind of server, as an object or a bare member."""
-    step = _registration_step(setup.skill)
+def _entry(setup: Setup, method: str, package: str) -> str:
+    """The entry the skill gives for this kind of server."""
+    step = _step(setup.skill, 5)
     after_label = re.split(rf"^For an? {method}:?$", step, maxsplit=1, flags=re.MULTILINE)
     blocks = JSON_BLOCK.findall(after_label[1] if len(after_label) == 2 else step)
     assert blocks, f"integrate-mcp gives no entry to register for a {method}"
-    text = _fill(blocks[0], setup, package)
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        parsed = json.loads("{" + text + "}")
-    return next(iter(parsed.get("mcpServers", parsed).items()))
+    return _fill(blocks[0], setup, package)
 
 
-def _register(setup: Setup, name: str, entry: dict[str, object]) -> None:
-    """Add the entry to the file the skill names, the way the skill says to."""
-    named = list(dict.fromkeys(TOOL_LIST_FILE.findall(_registration_step(setup.skill))))
-    assert len(named) == 1, f"integrate-mcp names {len(named)} files to register the server in"
-    path = setup.dex / named[0]
-    config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    config.setdefault("mcpServers", {})[name] = entry
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+def _run_step(setup: Setup, number: int, entry: str = "") -> subprocess.CompletedProcess[str]:
+    """Run the one command a step of the skill gives, from the Dex folder."""
+    (command,) = BASH_BLOCK.findall(_step(setup.skill, number))
+    return subprocess.run(
+        ["bash", "-c", _fill(command, setup, PACKAGE).replace("[entry]", entry.strip())],
+        cwd=setup.dex,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def _register(setup: Setup, entry: str) -> None:
+    ran = _run_step(setup, 5, entry)
+    assert ran.returncode == 0, f"integrate-mcp's command failed:\n{ran.stderr}"
 
 
 def _loaded(setup: Setup, name: str) -> dict[str, object]:
@@ -210,11 +214,10 @@ def test_dex_loads_the_registered_server_and_its_health_check_accepts_it(
 ) -> None:
     package = str(_wheel(tmp_path)) if method == "Python package" else PACKAGE
     _install_as_written(setup, method, package)
-    name, entry = _entry(setup, method, package)
 
-    _register(setup, name, entry)
+    _register(setup, _entry(setup, method, package))
 
-    _loaded(setup, name)
+    _loaded(setup, SERVER_NAME)
     checked = doctor._probe_mcp_registered(_context(setup))
     assert checked.verdict == "OK", checked.detail
     assert f"All {setup.installed_entries + 1} registered MCP entries" in checked.detail
@@ -223,9 +226,8 @@ def test_dex_loads_the_registered_server_and_its_health_check_accepts_it(
 def test_a_python_server_starts_from_its_registered_entry(setup: Setup, tmp_path: Path) -> None:
     package = str(_wheel(tmp_path))
     _install_as_written(setup, "Python package", package)
-    name, entry = _entry(setup, "Python package", package)
-    _register(setup, name, entry)
-    loaded = _loaded(setup, name)
+    _register(setup, _entry(setup, "Python package", package))
+    loaded = _loaded(setup, SERVER_NAME)
 
     started = mcp_stdio_handshake(
         [loaded["command"], *loaded["args"]],
@@ -236,3 +238,59 @@ def test_a_python_server_starts_from_its_registered_entry(setup: Setup, tmp_path
 
     assert started.ok, started.error or started.stderr
     assert started.response["result"]["serverInfo"]["name"] == "acme-tickets-mcp"
+
+
+def test_the_key_reaches_the_server_without_passing_through_the_conversation(setup: Setup) -> None:
+    tool_list = setup.dex / ".mcp.json"
+    config = json.loads(tool_list.read_text(encoding="utf-8"))
+    config["mcpServers"]["other-tool"] = {
+        "command": "npx",
+        "args": ["-y", "other-tool"],
+        "env": {"OTHER_KEY": KEY_OF_ANOTHER_TOOL},
+    }
+    tool_list.write_text(json.dumps(config), encoding="utf-8")
+
+    registered = _run_step(setup, 5, _entry(setup, "npm package", PACKAGE))
+    before = _run_step(setup, 6)
+    # What the person does in their own editor, following the words in step 6.
+    placeholder = "<paste ENV_VAR_1 here>"
+    assert placeholder in _step(setup.skill, 6)
+    text = tool_list.read_text(encoding="utf-8")
+    assert text.count(placeholder) == 1
+    tool_list.write_text(text.replace(placeholder, KEY), encoding="utf-8")
+    after = _run_step(setup, 6)
+
+    assert before.stdout.strip() == "Still to fill in: ENV_VAR_1"
+    assert after.stdout.strip() == "Every value is filled in"
+    printed = "".join(ran.stdout + ran.stderr for ran in (registered, before, after))
+    assert KEY not in printed
+    assert KEY_OF_ANOTHER_TOOL not in printed
+    assert _loaded(setup, SERVER_NAME)["env"] == {"ENV_VAR_1": KEY}
+    assert _loaded(setup, "other-tool")["env"] == {"OTHER_KEY": KEY_OF_ANOTHER_TOOL}
+    assert tool_list.stat().st_mode & 0o077 == 0
+
+
+def test_a_file_the_person_broke_is_reported_without_printing_it(setup: Setup) -> None:
+    _register(setup, _entry(setup, "npm package", PACKAGE))
+    tool_list = setup.dex / ".mcp.json"
+    text = tool_list.read_text(encoding="utf-8")
+    tool_list.write_text(text.replace('"<paste ENV_VAR_1 here>"', KEY), encoding="utf-8")
+
+    checked = _run_step(setup, 6)
+
+    assert checked.returncode == 1
+    assert "not valid JSON" in checked.stderr
+    assert KEY not in checked.stdout + checked.stderr
+
+
+def test_registering_a_taken_name_changes_nothing(setup: Setup) -> None:
+    entry = _entry(setup, "npm package", PACKAGE)
+    _register(setup, entry)
+    tool_list = setup.dex / ".mcp.json"
+    first = tool_list.read_bytes()
+
+    again = _run_step(setup, 5, entry.replace(PACKAGE, "another-package"))
+
+    assert again.returncode == 1
+    assert "already registered" in again.stderr
+    assert tool_list.read_bytes() == first

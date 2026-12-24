@@ -116,7 +116,9 @@ Ready to integrate this?
 
 Run every command in this step yourself, from the Dex folder, once the user says yes. Never ask them to run one.
 
-Each server gets a short name, `[server-name]`: lowercase letters, digits and hyphens, and not a name already under `mcpServers` in the Dex folder's `.mcp.json`.
+**Where it goes:** a personal tool is registered in the `.mcp.json` file in the Dex folder. `/dex-add-mcp` uses the same file. Dex updates keep it there, Dex's health check covers it, and Git ignores the file. If the user wants the tool in every folder on this computer, not only in Dex, use `/dex-add-mcp`, which covers that case.
+
+Each server gets a short name, `[server-name]`: lowercase letters, digits and hyphens, and not a name already in use. The command in Step 5 refuses a name that is taken.
 
 #### For npm packages:
 
@@ -183,47 +185,66 @@ Install what the repository needs, by what it holds:
 ~/dex-mcps/[server-name]/.venv/bin/python -m pip install ~/dex-mcps/[server-name]
 ```
 
-### Step 4: Configure Environment Variables
+### Step 4: Agree How Each Key Gets In
 
-For each required env var:
+**Never ask for a key, token or password in this conversation, and never accept one.** What is typed here is sent to the AI provider and kept in the session's history. The user puts each key straight into the file the tool reads it from, in Step 6.
+
+For each required env var, say:
 
 ```
-"This MCP needs the following environment variables:
+"This tool needs:
 
 **[ENV_VAR_1]:** [Description]
 Where to get it: [Instructions]
 
-**[ENV_VAR_2]:** [Description]
-Where to get it: [Instructions]
-
-You can either:
-1. Give them to me now (I'll put them in this server's own entry in `.mcp.json`)
-2. Set them yourself later in your shell config
-
-What's your [ENV_VAR_1]?"
+Please don't paste it here. I'll add the tool first, then open its settings file so you can put the key there yourself. I won't see it."
 ```
 
-**Given now:** keep each value for the `env` block of this server's entry in Step 5. That entry is the only place it goes. Never add it to `.env`: the app that starts the server reads this server's `env` block and never reads `.env`, so a value kept there does not reach the server.
+**If the user pastes a key anyway:** do not use it, repeat it or write it anywhere. Tell them it is now in this conversation's history, and ask them to cancel it at [Tool] and make a new one for Step 6.
 
-**Set later:** write `"${ENV_VAR_1}"` as the value in Step 5, and tell the user to export `ENV_VAR_1` in their shell config and to start their sessions from that shell. Until they do, the server starts without the value.
+**If the user keeps keys in their shell config:** write `"${ENV_VAR_1}"` as the value in Step 5 and skip Step 6. They export `ENV_VAR_1` there and start their sessions from that shell. Until they do, the server starts without the value.
+
+A setting that is not secret, such as a site address, can be given here and written into the entry in Step 5.
 
 ### Step 5: Register the Server in `.mcp.json`
 
-**Tool list file:** `.mcp.json`, in the Dex folder.
+`.mcp.json`, in the Dex folder, is the file that already lists Dex's own tools under `mcpServers`. Dex and Claude Code both load tools from it. Never write the entry to a `.mcp.json` inside the `System` folder, and never edit the `.mcp.json.example` file there, which ships with Dex.
 
-It is the file that already lists Dex's own tools under `mcpServers`. Dex and Claude Code both load tools from it, and Dex updates keep the entries a user added. Never write the entry to a `.mcp.json` inside the `System` folder, and never edit the `.mcp.json.example` file there, which ships with Dex.
+**Never open or print `.mcp.json`:** it can hold keys the user added for other tools, and anything you read becomes part of this conversation. Once you have opened a file, a later change to it can be shown to you too, which would show you the key from Step 6. Add the entry with this command, which prints no values, leaves every other entry as it is and makes the file readable only by its owner:
 
-Add one entry under `mcpServers`, named `[server-name]`, and leave every other entry as it is. Never ask the user to edit this file themselves.
+```bash
+./.venv/bin/python -c '
+import json, os, sys
+name, path = sys.argv[1], os.path.realpath(".mcp.json")
+with open(path, encoding="utf-8") as current:
+    config = json.load(current)
+servers = config.setdefault("mcpServers", {})
+if name in servers:
+    sys.exit(name + " is already registered. Choose another name.")
+servers[name] = json.load(sys.stdin)
+draft = path + ".new"
+with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as new:
+    new.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+os.replace(draft, path)
+print("Registered " + name)
+' [server-name] <<'ENTRY'
+[entry]
+ENTRY
+```
+
+On Windows, Dex's Python is `.venv/Scripts/python.exe`.
+
+`[entry]` is one of these.
 
 For an npm package:
 
 ```json
-"[server-name]": {
+{
   "type": "stdio",
   "command": "npx",
   "args": ["-y", "[package-name]"],
   "env": {
-    "ENV_VAR_1": "[value-of-ENV_VAR_1]"
+    "ENV_VAR_1": "<paste ENV_VAR_1 here>"
   }
 }
 ```
@@ -231,12 +252,12 @@ For an npm package:
 For a Python package:
 
 ```json
-"[server-name]": {
+{
   "type": "stdio",
   "command": "[full-path-to-home]/dex-mcps/[server-name]/.venv/bin/[program-name]",
   "args": [],
   "env": {
-    "ENV_VAR_1": "[value-of-ENV_VAR_1]"
+    "ENV_VAR_1": "<paste ENV_VAR_1 here>"
   }
 }
 ```
@@ -251,12 +272,43 @@ For a GitHub repo, use the command its README gives, with every path written in 
 Rules for every entry:
 
 - **Paths:** write each one in full, starting from the drive or `/`. The file takes no `~` and no `{{VAULT_PATH}}`: nothing fills those in, and Dex's health check reports an entry that still holds `{{VAULT_PATH}}` as broken.
-- **Env:** only the variables this server needs, from Step 4. Leave `env` as `{}` when it needs none. Never add `VAULT_PATH` unless the server's own documentation asks for the Dex folder.
-- **Owner-only:** when the entry holds a value from Step 4, run `chmod 600 .mcp.json` (macOS and Linux) so other users of the computer cannot read it.
+- **Env:** only the variables this server needs, from Step 4. A key's value is always the placeholder `<paste ENV_VAR_1 here>`, with the variable's own name, and never the key. Leave `env` as `{}` when it needs none. Never add `VAULT_PATH` unless the server's own documentation asks for the Dex folder.
 
-### Step 6: Test Connection
+### Step 6: The User Puts In Each Key
 
-A session loads its tools when it starts, so the session that registered the server cannot call it yet. Finish Step 7 first, then say:
+Skip this step when the entry has no `<paste ... here>` placeholder.
+
+Open the file in the user's text editor yourself: `open -t .mcp.json` on macOS, `xdg-open .mcp.json` on Linux, `notepad .mcp.json &` on Windows. Then say:
+
+```
+"Your tool settings are open in a text editor. Find this text and replace it with your key, keeping the quotation marks around it:
+
+<paste ENV_VAR_1 here>
+
+Save the file, then tell me 'saved'. Don't paste the key here."
+```
+
+When they say it is saved, run this check. It names what is still missing and never prints a value:
+
+```bash
+./.venv/bin/python -c '
+import json, sys
+try:
+    with open(".mcp.json", encoding="utf-8") as current:
+        env = json.load(current)["mcpServers"][sys.argv[1]].get("env", {})
+except json.JSONDecodeError as problem:
+    sys.exit(f"The file is not valid JSON near line {problem.lineno}")
+waiting = [key for key, value in env.items() if not value.strip() or value.startswith("<paste ")]
+print("Still to fill in: " + ", ".join(waiting) if waiting else "Every value is filled in")
+' [server-name]
+```
+
+- **Still to fill in:** ask them to replace that placeholder and save again.
+- **Not valid JSON:** a quotation mark or comma went missing. Tell them the line and ask them to undo the change and paste only between the quotation marks. Dex's own tools cannot load until this is fixed.
+
+### Step 7: Test Connection
+
+A session loads its tools when it starts, so the session that registered the server cannot call it yet. Finish Step 8 first, then say:
 
 ```
 "[Server Name] is registered. Start a new session in your Dex folder so it loads the new server. If you are asked whether to allow `[server-name]`, say yes. Then ask me to test it."
@@ -279,14 +331,14 @@ See? Real data from [Tool]."
 [If failure:]
 "⚠️ Connection failed. Common issues:
 • The session was started before the server was registered, or the server was not allowed when asked
-• Environment variables not set correctly
+• A key is missing or was cut short when it was pasted into the file
 • Authentication hasn't been completed
 • MCP server not installed properly
 
 Want help debugging this?"
 ```
 
-### Step 7: Update Documentation
+### Step 8: Update Documentation
 
 **Instructions file:** `CLAUDE-custom.md`, in the vault root. Create it if it is missing.
 
@@ -342,15 +394,14 @@ If connection fails, provide specific debugging steps:
 ```
 "Authentication failed. Let's debug:
 
-1. Check your API key is correct
-2. Verify it has the right permissions
-3. Try testing it directly:
-   ```
-   curl -H "Authorization: Bearer YOUR_KEY" [api-endpoint]
-   ```
+1. Check at [Tool] that the key is still active and has the right permissions
+2. If you want to try another key, I'll open the settings file again so you can put it in. Please don't paste it here.
+3. Start a new session, so the tool picks up the new key
 
-Want to try a different key?"
+Want me to open the file?"
 ```
+
+Open the file as in Step 6, ask them to replace the old key, and run Step 6's check once they have saved.
 
 **For installation issues:**
 ```
@@ -362,7 +413,7 @@ Want to try a different key?"
    ~/dex-mcps/[server-name]/.venv/bin/python --version  # Should be 3.10+
    ```
 
-2. Run the server's own command from its `.mcp.json` entry and read the error:
+2. Start the server's own command and read the error:
    ```
    npx -y [package]
    # or

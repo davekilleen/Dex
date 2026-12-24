@@ -9,6 +9,27 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Your access keys stay out of the conversation when you add a tool
+
+When you added a ready-made tool with `/integrate-mcp`, Dex asked you to paste
+its access key into the chat, where it stayed in the conversation's history.
+Dex's two ways of adding a tool also disagreed about where the tool belonged.
+
+**What this fixes for you:**
+
+* **Dex no longer asks for your key in the chat.** It opens the tool's settings
+  in your text editor and shows you the text to replace. You put the key there
+  yourself, and Dex checks that it is filled in without seeing it.
+* **Keys you added for other tools stay private too.** Dex now adds a new tool
+  without reading out what is already in that file.
+* **Dex gives one answer about where your tools go.** `/dex-add-mcp` and
+  `/integrate-mcp` both add a tool to your Dex folder, where updates keep it and
+  Dex's health check covers it. You can still choose to have a tool in every
+  folder on your computer.
+
+If you pasted a key into a chat before, you can cancel it where you got it and
+make a new one.
+
 ### Dex tells you when a goal's ID is just in the wrong place
 
 When you asked Dex to add missing IDs to your quarter goals, it could say a
