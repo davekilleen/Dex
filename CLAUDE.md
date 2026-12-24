@@ -417,6 +417,8 @@ Help the user capture:
 - Tasks → surface them clearly
 
 ### Search & Recall
+**Before the first `query` tool (QMD MCP), `qmd query` or `qmd embed` of a session**, run `node .scripts/semantic-search/check-availability.cjs` from the vault root. Without that check, qmd can start a large download nobody asked for. If `available` is not `true`, treat QMD as unavailable everywhere in this file, and show the user any `notice` once.
+
 When asked about something:
 1. **Semantic search (default):** Use the `query` tool (QMD MCP) first. It finds content by meaning, not just keywords — "customer retention" will find notes about "churn", "cancellation", "NPS scores". Use `status` to confirm QMD is healthy if results seem off.
 2. **Keyword search (fallback):** If the `query` tool is unavailable (QMD not installed), use grep/glob. This still works for exact matches and known terms.

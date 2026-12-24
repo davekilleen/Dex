@@ -197,7 +197,10 @@ Skip silently when not connected.
 
 ### 1.11 Semantic Enrichment (if QMD available)
 
-Check the QMD `status` tool. If available:
+Run `node .scripts/semantic-search/check-availability.cjs` from the
+vault root. If `available` is not `true`, do not call `query`; skip this step,
+and put any `notice` it returned in your final reply for the user. Otherwise
+check the QMD `status` tool. If available:
 
 - For each meeting: `query` with the meeting topic and attendee names
 - For each lagging priority: `query` with the priority description

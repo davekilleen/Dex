@@ -9,6 +9,9 @@
  * Usage:
  *   node check-availability.cjs              # JSON output
  *   node check-availability.cjs --quiet      # Exit code only (0=available, 1=not)
+ *   node check-availability.cjs --can-embed  # Exit code only (0=`qmd embed` needs no download)
+ *
+ * `notice` is set when search is off because setup is unfinished: show it to the user.
  * 
  * As module:
  *   const { checkSemanticSearch } = require('./check-availability.cjs');
@@ -16,12 +19,37 @@
  *   if (status.available) { ... }
  */
 
-const { execSync } = require('child_process');
+const path = require('path');
+const { execSync, spawnSync } = require('child_process');
+
+const VAULT_ROOT = path.resolve(__dirname, '..', '..');
+const MODEL_CHECK = `
+import json
+from core.utils.qmd_query import QMD_SETUP_UNFINISHED, missing_qmd_models
+print(json.dumps({"missing": sorted(missing_qmd_models()), "notice": QMD_SETUP_UNFINISHED}))
+`;
+
+// qmd downloads any model it lacks as soon as it searches or embeds, so an
+// unanswered check counts as "not available".
+function checkModels() {
+  const candidates = [
+    process.env.DEX_PYTHON,
+    path.join(VAULT_ROOT, '.venv', 'bin', 'python'),
+    path.join(VAULT_ROOT, '.venv', 'Scripts', 'python.exe'),
+    'python3',
+    'python',
+  ].filter(Boolean);
+  for (const python of candidates) {
+    const run = spawnSync(python, ['-c', MODEL_CHECK], { cwd: VAULT_ROOT, encoding: 'utf-8' });
+    if (run.status === 0) return JSON.parse(run.stdout);
+  }
+  return null;
+}
 
 function checkSemanticSearch() {
   try {
     // Check if qmd binary exists
-    execSync('which qmd', { stdio: 'pipe' });
+    execSync(process.platform === 'win32' ? 'where qmd' : 'which qmd', { stdio: 'pipe' });
   } catch {
     return {
       available: false,
@@ -66,8 +94,24 @@ function checkSemanticSearch() {
       };
     }
 
+    const models = checkModels();
+    if (!models || models.missing.length > 0) {
+      return {
+        available: false,
+        reason: models
+          ? `Models not confirmed as downloaded: ${models.missing.join(', ')}`
+          : 'Dex could not check for the models. Run /dex-doctor.',
+        ...(models && { notice: models.notice }),
+        canEmbed: Boolean(models) && !models.missing.includes('embedding'),
+        fallback: 'grep',
+        collections,
+        pendingEmbeddings
+      };
+    }
+
     return {
       available: true,
+      canEmbed: true,
       message: `Semantic search ready: ${totalDocs} files, ${totalVectors} vectors, ${collections.length} collections`,
       collections,
       totalDocs,
@@ -92,7 +136,9 @@ if (require.main === module) {
   const quiet = process.argv.includes('--quiet');
   const status = checkSemanticSearch();
 
-  if (quiet) {
+  if (process.argv.includes('--can-embed')) {
+    process.exit(status.canEmbed ? 0 : 1);
+  } else if (quiet) {
     process.exit(status.available ? 0 : 1);
   } else {
     console.log(JSON.stringify(status, null, 2));

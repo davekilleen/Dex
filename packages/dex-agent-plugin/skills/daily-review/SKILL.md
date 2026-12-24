@@ -130,7 +130,7 @@ Check `00-Inbox/Meetings/` for meeting notes from today (should now include anyt
 
 ## Step 2.5: Semantic Context Enrichment (if QMD available)
 
-**Check if semantic search is available** by looking for `qmd` in PATH. If available, use it to map today's work to priorities and goals more intelligently.
+**Check if semantic search is available:** run `node .scripts/semantic-search/check-availability.cjs` from the vault root. If `available` is not `true`, do not run `qmd`; skip this step, and if the check returned a `notice`, show it to the user once. If available, use it to map today's work to priorities and goals more intelligently.
 
 ### What to search:
 

@@ -36,7 +36,7 @@ Look for plain-language patterns such as:
 - A user task whose next step is to follow up with someone
 - An open action item in a meeting note assigned to another person
 
-Check related person and project pages when they add useful context. If semantic search is available, use it to catch commitments expressed without the exact words above.
+Check related person and project pages when they add useful context. If semantic search is available (run `node .scripts/semantic-search/check-availability.cjs` from the vault root; it is available only if `available` is `true`, and show any `notice` to the user once), use it to catch commitments expressed without the exact words above.
 
 Do not count a general hope, discussion point, or completed promise as an open delegation.
 

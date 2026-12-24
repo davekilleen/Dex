@@ -503,40 +503,21 @@ If new candidates are found, append to the daily plan:
 
 ## For Skill Authors: Using Semantic Search
 
-Skills should check availability before using semantic search:
+Skills must run the check-availability script before `qmd query`, `qmd vsearch` or the QMD
+`query` tool. qmd downloads any model it lacks as soon as it searches, and only this check
+looks for the models first:
 
 ```javascript
-// In your skill or hook
-const { execSync } = require('child_process');
-
-function isSemanticSearchAvailable() {
-  try {
-    execSync('which qmd', { stdio: 'pipe' });
-    const status = execSync('qmd status', { stdio: 'pipe' }).toString();
-    return status.includes('Documents');
-  } catch {
-    return false;
-  }
-}
-
-// Use in search logic
-if (isSemanticSearchAvailable()) {
-  // Use qmd query for semantic search
-  const results = execSync(`qmd query "${query}" -c people`, { stdio: 'pipe' });
-} else {
-  // Fall back to grep/file search
-}
-```
-
-Or use the check-availability script:
-
-```javascript
-const { checkSemanticSearch } = require('.scripts/semantic-search/check-availability.cjs');
+const { checkSemanticSearch } = require('./.scripts/semantic-search/check-availability.cjs');
 const status = checkSemanticSearch();
 if (status.available) {
-  // Use semantic search
+  // Use qmd query for semantic search
+} else {
+  // Fall back to grep/file search, and show status.notice if there is one
 }
 ```
+
+Before `qmd embed`, check `status.canEmbed` instead: it needs only the embedding model.
 
 ---
 

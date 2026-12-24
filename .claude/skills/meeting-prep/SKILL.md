@@ -265,7 +265,7 @@ here.
 
 **This step runs automatically when QMD is installed.** It enriches meeting prep with semantically related vault content that keyword search would miss.
 
-Check if QMD MCP tools are available by calling the `status` tool (QMD MCP). **If available:**
+Run `node .scripts/semantic-search/check-availability.cjs` from the vault root, then check that the QMD MCP tools are there by calling the `status` tool (QMD MCP). If `available` is not `true`, do not call `query`; skip this step, and if the check returned a `notice`, show it to the user once. **If both are available:**
 
 1. **Semantic search for meeting topic:**
    ```

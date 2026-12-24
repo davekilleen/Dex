@@ -159,8 +159,8 @@
         {
           "path": ".claude/skills/decision-log/SKILL.md",
           "source_path": ".claude/skills/decision-log/SKILL.md",
-          "sha256": "e6c5d64940fe7135bfacd06aebcffae7ac40ca0f1971503b6f4a46551c505283",
-          "byte_size": 4518
+          "sha256": "623b4db5e9972d7cc3189229ece397b0fd87c548df760037a735560838d1fc82",
+          "byte_size": 4686
         }
       ],
       "dependencies": [],
@@ -174,8 +174,8 @@
         {
           "path": ".claude/skills/delegate-check/SKILL.md",
           "source_path": ".claude/skills/delegate-check/SKILL.md",
-          "sha256": "8ca93f17bea811be69b9e8eadf6f46f235699e34d1e12118809a46d7274716c5",
-          "byte_size": 4783
+          "sha256": "9007052de400c07cf022fba739013b000b2599b46869cb96fe2e89a0607922b1",
+          "byte_size": 4951
         }
       ],
       "dependencies": [],
