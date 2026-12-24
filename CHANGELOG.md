@@ -119,6 +119,7 @@ a throwaway copy, and that part never started on Windows.
 * **A slow computer gets time to finish.** On any computer, this part of the
   scan could be stopped after 35 seconds although it is allowed 60. It now gets
   the full time.
+
 ### The health check stops calling a healthy Windows copy broken
 
 On Windows, `/dex-doctor` said the saved history of your notes could not be

@@ -117,9 +117,8 @@ Open the new `Dex` folder in Claude Code or Cursor, then:
   switches your optional features back on to match your saved settings.
 - **If setup never finished,** type `/setup`.
 
-On Windows, `/dex-doctor` also says that Dex's history cannot be opened or needs
-repair, and that it did not check file permissions. Those are known gaps in the
-checkup, not faults in your new copy.
+On Windows, `/dex-doctor` also says that it did not check file permissions. That
+is a known gap in the checkup, not a fault in your new copy.
 
 ### 5. Check your notes, and keep the backup for a while
 
