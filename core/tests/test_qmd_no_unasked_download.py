@@ -20,6 +20,7 @@ import pytest
 
 from core.mcp import career_server, work_server
 from core.tests.support.qmd_doctor import ALL_MODELS, NO_MODELS, ONLY_EMBEDDING
+from core.tests.support.stand_in_program import write_python_stand_in
 from core.utils import qmd_indexer, qmd_query
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="the stand-in qmd is a script")
@@ -34,7 +35,7 @@ OLD_RELEASE = "Unknown command: doctor"
 
 # Like the real one: `doctor` on the user's own index can load the embedding model,
 # and whatever needs a model fetches it from the host in HF_ENDPOINT.
-QMD_STAND_IN = """#!{python}
+QMD_STAND_IN = """\
 import json, os, sys
 from pathlib import Path
 here = Path({here!r})
@@ -60,8 +61,7 @@ class Qmd:
     def __init__(self, folder: Path):
         self.folder = folder
         self.path = folder / "qmd"
-        self.path.write_text(QMD_STAND_IN.format(python=sys.executable, here=str(folder)))
-        self.path.chmod(0o755)
+        write_python_stand_in(self.path, QMD_STAND_IN.format(here=str(folder)))
 
     def reports(self, text: str) -> None:
         (self.folder / "report").write_text(text, encoding="utf-8")
