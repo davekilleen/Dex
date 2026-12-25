@@ -15,7 +15,6 @@ extensions/tau-mirror/
 .ci/
 
 # Dev tooling configs
-.gitattributes
 pyproject.toml
 requirements-dev.txt
 vitest.config.mjs

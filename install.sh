@@ -1135,13 +1135,16 @@ dex_bootstrap_clone() {
     else
         echo "Downloading Dex ($ref) into $(dex_display_path "$target")..."
     fi
+    # Git for Windows converts text files to CRLF as it downloads them, and Dex
+    # refuses its own files once their bytes differ from the release. The
+    # setting is saved in the new folder only, not in the person's Git settings.
     if [ -d "$target" ]; then
-        if ! git clone --quiet --branch "$ref" --single-branch "$repo" "$target" >>"${INSTALL_LOG:-/dev/null}" 2>&1; then
+        if ! git clone --quiet --branch "$ref" --single-branch -c core.autocrlf=false "$repo" "$target" >>"${INSTALL_LOG:-/dev/null}" 2>&1; then
             echo "Could not download Dex. The folder was left as it was."
             return 1
         fi
     else
-        if ! git clone --quiet --branch "$ref" --single-branch "$repo" "$target" >>"${INSTALL_LOG:-/dev/null}" 2>&1; then
+        if ! git clone --quiet --branch "$ref" --single-branch -c core.autocrlf=false "$repo" "$target" >>"${INSTALL_LOG:-/dev/null}" 2>&1; then
             echo "Could not download Dex. Nothing was left behind outside that folder."
             return 1
         fi

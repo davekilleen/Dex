@@ -27,7 +27,6 @@ CONTRACT_TIDY_PATTERNS = (
     "System/.dex/customization-migrations/",
     ".github/",
     ".ci/",
-    ".gitattributes",
     "pyproject.toml",
     "requirements-dev.txt",
     "vitest.config.mjs",

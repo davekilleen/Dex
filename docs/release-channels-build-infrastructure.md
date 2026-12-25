@@ -5,7 +5,8 @@ Dex uses the same distribution builder for both release channels:
 * Pushes to `main` build the force-refreshed `release` branch with the existing stable CI job.
 * Once a `beta` source branch exists, pushes to it build the force-refreshed `release-beta` branch with `scripts/build-release.sh --source beta --target release-beta`.
 
-Both builds apply `.distignore`, remove development-only package metadata, generate the canonical closed
+Both builds apply `.distignore`, reduce `.gitattributes` to the line-ending rules marked for release (without them, Git
+for Windows rewrites Dex's files as it downloads them), remove development-only package metadata, generate the canonical closed
 `System/.release-evidence-profile.json`, and commit `System/.installed-files.manifest` from the exact distribution
 tree. SR1 and pre-catalog builds declare `legacy-v1`; that profile intentionally has no release-catalog or
 compatibility-metadata dependency. The stable job continues to publish its versioned GitHub Release. The beta job does
