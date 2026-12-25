@@ -77,6 +77,8 @@
 ^scripts/generate-portable-plugin\.py:.*:cursor$
 # .cursor/rules/... path listed in the installed-files manifest
 ^System/\.installed-files\.manifest:.*:cursor$
+# .cursor/rules/search-routing.mdc listed by literal path for release line-ending rules
+^\.gitattributes:.*:cursor$
 # the ownership contract classifies the .cursor config dir by its literal path
 ^packages/dex-contracts/dist/portable-vault\.contract\.json:.*:cursor$
 

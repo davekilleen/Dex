@@ -77,9 +77,10 @@ CATALOG_COVERAGE_CHECKER=$(mktemp)
 CATALOG_IDENTITY_CHECKER=$(mktemp)
 JOURNEY_PROTOCOL_CHECK=$(mktemp)
 GITIGNORE_COMPOSER=$(mktemp)
+GITATTRIBUTES_COMPOSER=$(mktemp)
 MATCHES_FILE=$(mktemp)
 PRODUCT_AGENTS_TEMPLATE=$(mktemp)
-trap 'rm -f "$DISTIGNORE" "$TAU_CHECKER" "$CATALOG_GENERATOR" "$CATALOG_COVERAGE_CHECKER" "$CATALOG_IDENTITY_CHECKER" "$JOURNEY_PROTOCOL_CHECK" "$GITIGNORE_COMPOSER" "$MATCHES_FILE" "$PRODUCT_AGENTS_TEMPLATE"' EXIT
+trap 'rm -f "$DISTIGNORE" "$TAU_CHECKER" "$CATALOG_GENERATOR" "$CATALOG_COVERAGE_CHECKER" "$CATALOG_IDENTITY_CHECKER" "$JOURNEY_PROTOCOL_CHECK" "$GITIGNORE_COMPOSER" "$GITATTRIBUTES_COMPOSER" "$MATCHES_FILE" "$PRODUCT_AGENTS_TEMPLATE"' EXIT
 if ! git show "$SOURCE_BRANCH:.distignore" > "$DISTIGNORE"; then
     echo "Error: .distignore not found in selected source '$SOURCE_BRANCH'." >&2
     exit 1
@@ -146,6 +147,7 @@ git show "$SOURCE_SHA:scripts/generate-release-catalog.py" > "$CATALOG_GENERATOR
 git show "$SOURCE_SHA:scripts/check-catalog-coverage.py" > "$CATALOG_COVERAGE_CHECKER"
 git show "$SOURCE_SHA:scripts/check-release-catalog-tag-identity.py" > "$CATALOG_IDENTITY_CHECKER"
 git show "$SOURCE_SHA:scripts/compose-vault-gitignore.py" > "$GITIGNORE_COMPOSER"
+git show "$SOURCE_SHA:scripts/compose-release-gitattributes.py" > "$GITATTRIBUTES_COMPOSER"
 SOURCE_PACKAGE_SIZE=$(git cat-file -s "$SOURCE_SHA:package.json" 2>/dev/null || true)
 if ! [[ "$SOURCE_PACKAGE_SIZE" =~ ^[0-9]+$ ]] || [ "$SOURCE_PACKAGE_SIZE" -gt 1048576 ]; then
     echo "Error: selected source package.json is missing or exceeds 1 MiB." >&2
@@ -252,6 +254,14 @@ git add -- "$PROFILE"
 # must see its final shipped bytes; composing later would leave a stale row.
 python3 "$GITIGNORE_COMPOSER" .gitignore
 git add -- .gitignore
+
+# A download made with Git for Windows' default settings converts every text
+# file to CRLF unless the downloaded tree itself says otherwise, and Dex then
+# refuses its own files. Ship the line-ending rules, and only those: the rest
+# of the source file serves development and names the removed extension.
+# Composed before the hashed evidence for the same reason as .gitignore.
+python3 "$GITATTRIBUTES_COMPOSER" .gitattributes
+git add -- .gitattributes
 
 # Generate the installed-files manifest from the exact release index. Stage the
 # generated manifest, catalog, and whole-tree hash-table paths first so the

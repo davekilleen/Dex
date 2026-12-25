@@ -109,6 +109,10 @@ fi
 # before the replacement updater module has been installed.
 python3 "$REPO_ROOT/scripts/compose-vault-gitignore.py" "$STAGING_DIR/.gitignore"
 
+# The release branch ships only the line-ending rules of .gitattributes, and
+# its installed-files manifest lists that file, so the bundle carries the same.
+python3 "$REPO_ROOT/scripts/compose-release-gitattributes.py" "$STAGING_DIR/.gitattributes"
+
 # Keep package metadata identical to the release branch transformation.
 node - "$STAGING_DIR/package.json" <<'NODE'
 const fs = require('node:fs');
