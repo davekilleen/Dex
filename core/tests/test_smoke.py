@@ -396,6 +396,283 @@ def test_mcp_timeout_budget_ordering_invariant() -> None:
     )
 
 
+def test_mcp_startup_marks_untried_and_cut_short_servers_unknown_when_time_runs_out(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from core.utils import mcp_handshake
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / smoke.MCP_PLAN).write_text(
+        json.dumps(
+            {
+                "state": "OK",
+                "entries": [
+                    {"name": "work-mcp", "verdict": "EXECUTE", "script": "core/mcp/work_server.py"},
+                    {"name": "calendar-mcp", "verdict": "EXECUTE", "script": "core/mcp/calendar_server.py"},
+                    {"name": "career-mcp", "verdict": "EXECUTE", "script": "core/mcp/career_server.py"},
+                    {"name": "resume-mcp", "verdict": "EXECUTE", "script": "core/mcp/resume_server.py"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bootstrap = smoke._install_network_guard(tmp_path) / "server_bootstrap.py"
+    monkeypatch.setenv("DEX_SMOKE_SERVER_BOOTSTRAP", str(bootstrap))
+    monkeypatch.setattr(smoke, "MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS", 10.0)
+    monkeypatch.setattr(smoke, "HANDSHAKE_TIMEOUT_SECONDS", 8.0)
+    monkeypatch.setattr(smoke.os, "sched_getaffinity", lambda _pid: {0}, raising=False)
+    monkeypatch.setattr(smoke.os, "cpu_count", lambda: 1)
+
+    now = 100.0
+    clock = SimpleNamespace(**vars(time))
+    clock.monotonic = lambda: now
+    monkeypatch.setattr(smoke, "time", clock)
+    attempted: list[tuple[str, float]] = []
+
+    def fake_handshake(command: list[str], *, timeout: float, **_kwargs: object):
+        nonlocal now
+        script_name = Path(command[-1]).name
+        attempted.append((script_name, timeout))
+        if script_name == "work_server.py":
+            now += 6.0
+            return mcp_handshake.MCPHandshakeResult(
+                ok=True,
+                response={"jsonrpc": "2.0", "id": 1, "result": {}},
+                error=None,
+                stderr="",
+                returncode=0,
+            )
+        now += timeout
+        return mcp_handshake.MCPHandshakeResult(
+            ok=False,
+            response=None,
+            error=f"initialize response timed out after {timeout:g}s",
+            stderr="",
+            returncode=-15,
+        )
+
+    monkeypatch.setattr(mcp_handshake, "mcp_stdio_handshake", fake_handshake)
+
+    result = smoke._journey_mcp_startup(vault, tmp_path / "release")
+
+    assert attempted == [("work_server.py", 8.0), ("calendar_server.py", 4.0)]
+    assert result == {
+        "verdict": "UNKNOWN",
+        "detail": "; ".join(
+            [
+                "work-mcp: OK",
+                "calendar-mcp: UNKNOWN — the checkup ran out of time before this server finished starting",
+                "career-mcp: UNKNOWN — not started because the checkup ran out of time",
+                "resume-mcp: UNKNOWN — not started because the checkup ran out of time",
+            ]
+        ),
+    }
+
+
+def test_mcp_startup_keeps_real_timeout_and_crash_broken_under_tight_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from core.utils import mcp_handshake
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / smoke.MCP_PLAN).write_text(
+        json.dumps(
+            {
+                "state": "OK",
+                "entries": [
+                    {"name": "calendar-mcp", "verdict": "EXECUTE", "script": "core/mcp/calendar_server.py"},
+                    {"name": "career-mcp", "verdict": "EXECUTE", "script": "core/mcp/career_server.py"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bootstrap = smoke._install_network_guard(tmp_path) / "server_bootstrap.py"
+    monkeypatch.setenv("DEX_SMOKE_SERVER_BOOTSTRAP", str(bootstrap))
+    monkeypatch.setattr(smoke, "MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS", 11.0)
+    monkeypatch.setattr(smoke, "HANDSHAKE_TIMEOUT_SECONDS", 8.0)
+    monkeypatch.setattr(smoke.os, "sched_getaffinity", lambda _pid: {0}, raising=False)
+    monkeypatch.setattr(smoke.os, "cpu_count", lambda: 1)
+
+    now = 50.0
+    clock = SimpleNamespace(**vars(time))
+    clock.monotonic = lambda: now
+    monkeypatch.setattr(smoke, "time", clock)
+
+    def fake_handshake(command: list[str], *, timeout: float, **_kwargs: object):
+        nonlocal now
+        script_name = Path(command[-1]).name
+        if script_name == "calendar_server.py":
+            now += 8.0
+            return mcp_handshake.MCPHandshakeResult(
+                ok=False,
+                response=None,
+                error=f"initialize response timed out after {timeout:g}s",
+                stderr="",
+                returncode=-15,
+                timed_out=True,
+            )
+        now += 0.2
+        return mcp_handshake.MCPHandshakeResult(
+            ok=False,
+            response=None,
+            error="server exited before initialize response (exit 1)",
+            stderr="Traceback: SyntaxError",
+            returncode=1,
+            timed_out=False,
+        )
+
+    monkeypatch.setattr(mcp_handshake, "mcp_stdio_handshake", fake_handshake)
+
+    result = smoke._journey_mcp_startup(vault, tmp_path / "release")
+
+    assert result == {
+        "verdict": "BROKEN",
+        "detail": (
+            "calendar-mcp: BROKEN — initialize response timed out after 8s; "
+            "career-mcp: BROKEN — server exited before initialize response (exit 1)"
+        ),
+    }
+
+
+def test_mcp_startup_runs_servers_side_by_side_and_keeps_listed_order(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from core.utils import mcp_handshake
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / smoke.MCP_PLAN).write_text(
+        json.dumps(
+            {
+                "state": "OK",
+                "entries": [
+                    {"name": "work-mcp", "verdict": "EXECUTE", "script": "core/mcp/work_server.py"},
+                    {"name": "qmd", "verdict": "SKIPPED", "detail": smoke.SKIPPED_NOT_DEX_DETAIL},
+                    {"name": "calendar-mcp", "verdict": "EXECUTE", "script": "core/mcp/calendar_server.py"},
+                    {"name": "career-mcp", "verdict": "EXECUTE", "script": "core/mcp/career_server.py"},
+                    {"name": "resume-mcp", "verdict": "EXECUTE", "script": "core/mcp/resume_server.py"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bootstrap = smoke._install_network_guard(tmp_path) / "server_bootstrap.py"
+    monkeypatch.setenv("DEX_SMOKE_SERVER_BOOTSTRAP", str(bootstrap))
+    monkeypatch.setattr(smoke.os, "sched_getaffinity", lambda _pid: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(smoke.os, "cpu_count", lambda: 4)
+
+    first_wave = threading.Barrier(3)
+    work_may_finish = threading.Event()
+    completion_order: list[str] = []
+    observed_vaults: set[str] = set()
+    lock = threading.Lock()
+
+    def concurrent_handshake(command: list[str], *, env: dict[str, str], **_kwargs: object):
+        script_name = Path(command[-1]).name
+        with lock:
+            observed_vaults.add(env["VAULT_PATH"])
+        if script_name in {"work_server.py", "calendar_server.py", "career_server.py"}:
+            first_wave.wait(timeout=5.0)
+        if script_name == "work_server.py":
+            assert work_may_finish.wait(timeout=5.0)
+        elif script_name == "career_server.py":
+            work_may_finish.set()
+        with lock:
+            completion_order.append(script_name)
+        return mcp_handshake.MCPHandshakeResult(
+            ok=True,
+            response={"jsonrpc": "2.0", "id": 1, "result": {}},
+            error=None,
+            stderr="",
+            returncode=0,
+        )
+
+    monkeypatch.setattr(mcp_handshake, "mcp_stdio_handshake", concurrent_handshake)
+
+    result = smoke._journey_mcp_startup(vault, tmp_path / "release")
+
+    assert len(observed_vaults) == 4
+    assert completion_order[0] != "work_server.py"
+    assert result == {
+        "verdict": "OK",
+        "detail": (
+            "work-mcp: OK; "
+            f"qmd: SKIPPED — {smoke.SKIPPED_NOT_DEX_DETAIL}; "
+            "calendar-mcp: OK; "
+            "career-mcp: OK; "
+            "resume-mcp: OK"
+        ),
+    }
+
+
+def test_run_smoke_caps_mcp_startup_budget_so_later_journeys_finish_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    vault = _write_valid_vault(tmp_path)
+    repo = _release_repo(tmp_path)
+    (vault / ".mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "work-mcp": {
+                        "command": sys.executable,
+                        "args": [str(repo / "core" / "mcp" / "work_server.py")],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    skill = vault / ".claude" / "skills" / "daily-plan" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: daily-plan\ndescription: Plan the day.\n---\n", encoding="utf-8")
+
+    delay = 0.0
+    original_journey_command = smoke._journey_command
+
+    def slow_earlier_journey(journey_id: str, *args: object):
+        nonlocal delay
+        if journey_id == "topology":
+            delay = 45.0
+        return original_journey_command(journey_id, *args)
+
+    clock = SimpleNamespace(**vars(time))
+    clock.monotonic = lambda: time.monotonic() + delay
+    monkeypatch.setattr(smoke, "time", clock)
+    monkeypatch.setattr(smoke, "_journey_command", slow_earlier_journey)
+
+    run = smoke.run_smoke(
+        vault_root=vault,
+        repo_root=repo,
+        journey_definitions=(
+            smoke.JourneyDefinition("topology", 5.0),
+            smoke.JourneyDefinition("mcp_startup", smoke.MCP_STARTUP_JOURNEY_TIMEOUT_SECONDS),
+            smoke.JourneyDefinition("skills", 5.0),
+            smoke.JourneyDefinition("hooks", 8.0),
+        ),
+        global_timeout_seconds=smoke.GLOBAL_TIMEOUT_SECONDS,
+    )
+
+    journeys = {item["id"]: item for item in run.report["journeys"]}
+    assert run.exit_code == 0
+    assert run.harness_failed is False
+    assert journeys["mcp_startup"] == {
+        "id": "mcp_startup",
+        "verdict": "UNKNOWN",
+        "detail": "work-mcp: UNKNOWN — not started because the checkup ran out of time",
+        "duration_ms": journeys["mcp_startup"]["duration_ms"],
+    }
+    assert journeys["skills"]["verdict"] == "OK"
+    assert journeys["hooks"]["verdict"] == "OFF"
+
+
 def _release_repo(tmp_path: Path, *, release_validators: str | None = None) -> Path:
     repo = tmp_path / "release-repo"
     repo.mkdir()

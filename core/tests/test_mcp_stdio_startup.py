@@ -210,3 +210,31 @@ def test_dex_owned_server_discovery_rejects_malformed_candidates(
 ) -> None:
     with pytest.raises(AssertionError, match=expected_error):
         _dex_owned_servers({"mcpServers": {"broken": entry}})
+
+
+def test_handshake_distinguishes_live_timeout_from_early_server_exit(
+    tmp_path: Path,
+) -> None:
+    stalled = tmp_path / "stalled.py"
+    stalled.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    crashed = tmp_path / "crashed.py"
+    crashed.write_text("raise SystemExit(1)\n", encoding="utf-8")
+
+    timed_out = mcp_stdio_handshake(
+        [sys.executable, str(stalled)],
+        cwd=tmp_path,
+        env=os.environ,
+        timeout=0.3,
+    )
+    exited = mcp_stdio_handshake(
+        [sys.executable, str(crashed)],
+        cwd=tmp_path,
+        env=os.environ,
+        timeout=5.0,
+    )
+
+    assert timed_out.ok is False
+    assert timed_out.timed_out is True
+    assert timed_out.error is not None and "timed out" in timed_out.error
+    assert exited.ok is False
+    assert exited.timed_out is False
