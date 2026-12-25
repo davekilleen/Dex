@@ -9,6 +9,26 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### A slow computer no longer makes healthy tools look broken in the deep health check
+
+When your computer was busy or slow during the deep scan in `/dex-doctor`, the
+scan could use up its time limit part-way through Dex's built-in tools and call
+every remaining tool broken, even though it had never tried them.
+
+**What this fixes for you:**
+
+* **Every built-in tool gets a fair turn faster.** The scan now starts up to
+  three of Dex's built-in tools at a time in its throwaway test copy instead of
+  waiting on all twelve one after another, so a busy computer finishes the tool
+  check in a fraction of the time.
+* **Untried tools are never called broken.** If your computer is so overloaded
+  that time still runs out before a tool starts — or before its startup check
+  gets its full turn — the scan marks that tool "couldn't check" and says
+  plainly that the checkup ran out of time.
+* **The rest of the deep scan still finishes.** Running out of time on the tool
+  startup test no longer cuts off the checks that come after it or faults the
+  health check itself.
+
 ### The deep health check works when your Dex folder is reached through a folder shortcut
 
 If your Dex folder — or your home folder above it, such as one kept on a second

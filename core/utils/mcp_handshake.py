@@ -34,6 +34,7 @@ class MCPHandshakeResult:
     error: str | None
     stderr: str
     returncode: int | None
+    timed_out: bool = False
 
 
 def _response_error(response: object) -> str | None:
@@ -133,6 +134,7 @@ def mcp_stdio_handshake(
     error: str | None = None
     stderr = ""
     returncode: int | None = None
+    timed_out = False
 
     with tempfile.TemporaryFile(mode="w+b") as stderr_file:
         try:
@@ -162,6 +164,7 @@ def mcp_stdio_handshake(
                     line = lines.get(timeout=timeout)
                 except Empty:
                     if process.poll() is None:
+                        timed_out = True
                         error = f"initialize response timed out after {timeout:g}s"
                     else:
                         error = f"server exited before initialize response (exit {process.returncode})"
@@ -196,4 +199,5 @@ def mcp_stdio_handshake(
         error=error,
         stderr=stderr,
         returncode=returncode,
+        timed_out=timed_out,
     )
