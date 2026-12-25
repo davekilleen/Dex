@@ -9,6 +9,26 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Dex installs on Windows with the standard Git settings
+
+On Windows, Git changes text files slightly as it downloads them, unless it is
+told not to. Dex checks its own files against the originals, so after a normal
+download it no longer recognised them. The installer stopped at its last step,
+and setup could not be completed.
+
+**What this fixes for you:**
+
+* **Every way of installing Dex on Windows now finishes.** Dex tells Git to
+  leave Dex's own files alone, so the install command on heydex.ai works as it
+  is written, and so do Dex's own installers. You do not need to change any
+  setting on your computer.
+* **Your notes and your Git settings stay yours.** The new instruction covers
+  only the files that belong to Dex. It does not touch your notes, your custom
+  skills or how Git works in your other folders.
+
+If your copy of Dex is already stuck this way, updating cannot repair it. You
+need a fresh copy.
+
 ### A slow computer no longer makes healthy tools look broken in the deep health check
 
 When your computer was busy or slow during the deep scan in `/dex-doctor`, the
@@ -143,25 +163,6 @@ slowed down.
   Code. Now it closes, along with everything it started, even when Claude Code
   is forced to quit. Clearing what tools already in your Dex folder left behind
   still works on Mac and Linux only.
-### Dex installs on Windows with the standard Git settings
-
-On Windows, Git changes text files slightly as it downloads them, unless it is
-told not to. Dex checks its own files against the originals, so after a normal
-download it no longer recognised them. The installer stopped at its last step,
-and setup could not be completed.
-
-**What this fixes for you:**
-
-* **Every way of installing Dex on Windows now finishes.** Dex tells Git to
-  leave Dex's own files alone, so the install command on heydex.ai works as it
-  is written, and so do Dex's own installers. You do not need to change any
-  setting on your computer.
-* **Your notes and your Git settings stay yours.** The new instruction covers
-  only the files that belong to Dex. It does not touch your notes, your custom
-  skills or how Git works in your other folders.
-
-If your copy of Dex is already stuck this way, updating cannot repair it. You
-need a fresh copy.
 
 ### Big vaults get ready to update faster again
 
