@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,6 +56,13 @@ def _mcp_handshake_timeout_seconds() -> float:
 HANDSHAKE_TIMEOUT_SECONDS = _mcp_handshake_timeout_seconds()
 MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS = 40.0
 MCP_STARTUP_JOURNEY_TIMEOUT_SECONDS = 45.0
+MCP_STARTUP_CLEANUP_MARGIN_SECONDS = 3.0
+MCP_STARTUP_MAX_WORKERS = 3
+MCP_STARTUP_BUDGET_ENV = "DEX_SMOKE_HANDSHAKE_BUDGET"
+MCP_STARTUP_BUDGET_EXHAUSTED_DETAIL = "not started because the checkup ran out of time"
+MCP_STARTUP_BUDGET_CUT_SHORT_DETAIL = (
+    "the checkup ran out of time before this server finished starting"
+)
 GLOBAL_TIMEOUT_SECONDS = 60.0
 # Hang protection for Git listing, not a performance budget. A loaded CI
 # runner can take longer than a few seconds for `git ls-tree` of core.
@@ -1941,7 +1949,7 @@ def _run_smoke_journeys(
     results: list[dict[str, Any]] = []
     harness_failed = False
 
-    for definition in journey_definitions:
+    for journey_index, definition in enumerate(journey_definitions):
         journey_started = time.monotonic()
         remaining = global_timeout_seconds - (journey_started - started)
         if remaining <= 0:
@@ -1949,7 +1957,7 @@ def _run_smoke_journeys(
                 {
                     "id": definition.id,
                     "verdict": "UNKNOWN",
-                    "detail": "global 30s smoke budget was exhausted",
+                    "detail": f"global {global_timeout_seconds:g}s smoke budget was exhausted",
                     "duration_ms": 0,
                 }
             )
@@ -2030,13 +2038,39 @@ def _run_smoke_journeys(
                                 }
                                 harness_failed = True
                             else:
+                                journey_env: Mapping[str, str] = env
+                                if definition.id == "mcp_startup":
+                                    # Hold back the outer budgets of journeys after mcp_startup plus
+                                    # child teardown time so a slow computer gets UNKNOWN instead of
+                                    # hitting the outer kill timer and failing the smoke harness.
+                                    trailing_budget = sum(
+                                        later.timeout_seconds
+                                        for later in journey_definitions[journey_index + 1 :]
+                                    )
+                                    available_for_mcp = min(
+                                        process_budget,
+                                        global_timeout_seconds
+                                        - trailing_budget
+                                        - (time.monotonic() - started),
+                                    )
+                                    handshake_budget = min(
+                                        MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS,
+                                        max(
+                                            0.0,
+                                            available_for_mcp - MCP_STARTUP_CLEANUP_MARGIN_SECONDS,
+                                        ),
+                                    )
+                                    journey_env = {
+                                        **env,
+                                        MCP_STARTUP_BUDGET_ENV: f"{handshake_budget:.6f}",
+                                    }
                                 result, failed = _run_journey_process(
                                     definition,
                                     runner_root=runner_root,
                                     release_root=release_root,
                                     cwd=temporary_root,
                                     marker=marker,
-                                    env=env,
+                                    env=journey_env,
                                     timeout_seconds=process_budget,
                                 )
                                 harness_failed = harness_failed or failed
@@ -2721,6 +2755,44 @@ def _safe_owned_server(
     return repo_root.resolve() / relative, ""
 
 
+def _available_cpu_count() -> int:
+    sched_getaffinity = getattr(os, "sched_getaffinity", None)
+    if sched_getaffinity is not None:
+        try:
+            affinity = sched_getaffinity(0)
+            if affinity:
+                return len(affinity)
+        except OSError:
+            pass
+    return max(1, os.cpu_count() or 1)
+
+
+def _mcp_startup_worker_count(executable_entries: int) -> int:
+    if executable_entries <= 1:
+        return 1
+    return min(executable_entries, MCP_STARTUP_MAX_WORKERS, _available_cpu_count())
+
+
+def _mcp_startup_handshake_budget_seconds() -> float:
+    raw_value = os.environ.get(MCP_STARTUP_BUDGET_ENV)
+    if raw_value is None:
+        return MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS
+    try:
+        value = float(raw_value)
+    except (TypeError, ValueError):
+        return MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS
+    if not 0 <= value < float("inf"):
+        return MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS
+    return min(MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS, value)
+
+
+def _handshake_timed_out(result: object) -> bool:
+    if getattr(result, "timed_out", False) is True:
+        return True
+    error = getattr(result, "error", None)
+    return isinstance(error, str) and error.startswith("initialize response timed out after ")
+
+
 def _journey_mcp_startup(vault: Path, _release_root: Path) -> dict[str, str]:
     plan_path = vault / MCP_PLAN
     if plan_path.is_symlink() or not plan_path.is_file():
@@ -2736,11 +2808,11 @@ def _journey_mcp_startup(vault: Path, _release_root: Path) -> dict[str, str]:
     if plan.get("state") == "BROKEN":
         return {"verdict": "BROKEN", "detail": _one_line(plan.get("detail", ".mcp.json is invalid"))}
 
-    statuses = []
-    details = []
-    handshake_deadline = time.monotonic() + MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS
+    entries = plan["entries"]
+    statuses = [""] * len(entries)
+    details = [""] * len(entries)
     handshake = None
-    if any(isinstance(entry, Mapping) and entry.get("verdict") == "EXECUTE" for entry in plan["entries"]):
+    if any(isinstance(entry, Mapping) and entry.get("verdict") == "EXECUTE" for entry in entries):
         expected_handshake = RUNNER_ROOT / "core" / "utils" / "mcp_handshake.py"
         if (
             RUNNER_ROOT.is_symlink()
@@ -2759,27 +2831,37 @@ def _journey_mcp_startup(vault: Path, _release_root: Path) -> dict[str, str]:
                 "detail": "MCP startup helper escaped the runner snapshot",
             }
         handshake = mcp_handshake.mcp_stdio_handshake
-    for entry in plan["entries"]:
+
+    bootstrap = Path(os.environ.get("DEX_SMOKE_SERVER_BOOTSTRAP", ""))
+    expected_bootstrap = vault.parent / "python-guard" / "server_bootstrap.py"
+    valid_bootstrap = (
+        bootstrap == expected_bootstrap
+        and not bootstrap.is_symlink()
+        and bootstrap.is_file()
+    )
+
+    executable: list[tuple[int, str, list[str]]] = []
+    for index, entry in enumerate(entries):
         if not isinstance(entry, Mapping):
-            statuses.append("UNKNOWN")
-            details.append("unknown entry: UNKNOWN — invalid internal startup plan")
+            statuses[index] = "UNKNOWN"
+            details[index] = "unknown entry: UNKNOWN — invalid internal startup plan"
             continue
         label = _one_line(entry.get("name", "unnamed MCP entry"))
         planned_verdict = entry.get("verdict")
         if planned_verdict == SKIPPED:
-            statuses.append(SKIPPED)
-            details.append(f"{label}: {SKIPPED} — {_one_line(entry.get('detail', 'not started'))}")
+            statuses[index] = SKIPPED
+            details[index] = f"{label}: {SKIPPED} — {_one_line(entry.get('detail', 'not started'))}"
             continue
         if planned_verdict != "EXECUTE":
             verdict = planned_verdict if planned_verdict in VERDICTS else "UNKNOWN"
-            statuses.append(verdict)
-            details.append(f"{label}: {verdict} — {_one_line(entry.get('detail', 'not executed for safety'))}")
+            statuses[index] = verdict
+            details[index] = f"{label}: {verdict} — {_one_line(entry.get('detail', 'not executed for safety'))}"
             continue
 
         relative_script = entry.get("script")
         if not isinstance(relative_script, str):
-            statuses.append("UNKNOWN")
-            details.append(f"{label}: UNKNOWN — invalid internal startup plan")
+            statuses[index] = "UNKNOWN"
+            details[index] = f"{label}: UNKNOWN — invalid internal startup plan"
             continue
         parts = Path(relative_script).parts
         trusted_custom = entry.get("kind") == "trusted-custom"
@@ -2802,53 +2884,99 @@ def _journey_mcp_startup(vault: Path, _release_root: Path) -> dict[str, str]:
                 and script.is_file()
             )
         if not valid_script:
-            statuses.append("UNKNOWN")
-            details.append(f"{label}: UNKNOWN — runner server is unavailable")
+            statuses[index] = "UNKNOWN"
+            details[index] = f"{label}: UNKNOWN — runner server is unavailable"
             continue
-
-        handshake_budget = handshake_deadline - time.monotonic()
-        if handshake_budget <= 0:
-            statuses.append("BROKEN")
-            details.append(f"{label}: BROKEN — MCP startup journey exhausted its safe time budget")
-            continue
-
         if handshake is None:
-            statuses.append("UNKNOWN")
-            details.append(f"{label}: UNKNOWN — MCP startup helper is unavailable")
+            statuses[index] = "UNKNOWN"
+            details[index] = f"{label}: UNKNOWN — MCP startup helper is unavailable"
             continue
-        bootstrap = Path(os.environ.get("DEX_SMOKE_SERVER_BOOTSTRAP", ""))
-        expected_bootstrap = vault.parent / "python-guard" / "server_bootstrap.py"
-        if (
-            bootstrap != expected_bootstrap
-            or bootstrap.is_symlink()
-            or not bootstrap.is_file()
-        ):
-            statuses.append("UNKNOWN")
-            details.append(f"{label}: UNKNOWN — safe Python bootstrap is unavailable")
+        if not valid_bootstrap:
+            statuses[index] = "UNKNOWN"
+            details[index] = f"{label}: UNKNOWN — safe Python bootstrap is unavailable"
             continue
+
         command = [sys.executable, "-S", str(bootstrap)]
         if trusted_custom:
             command.extend(("--verified-snapshot", str(script)))
         else:
             command.append(str(script))
+        executable.append((index, label, command))
+
+    base_env = {
+        key: value
+        for key, value in os.environ.items()
+        if key != MCP_STARTUP_BUDGET_ENV
+    }
+    workers = _mcp_startup_worker_count(len(executable))
+    # Several Dex servers write System/.mcp-health.json on startup; give side-by-side
+    # handshakes separate disposable vaults so concurrent writes never collide on Windows.
+    prepared: list[tuple[int, str, list[str], dict[str, str]]] = []
+    for index, label, command in executable:
+        server_env = base_env
+        if workers > 1:
+            server_vault = vault.parent / "mcp-vaults" / f"server-{index}"
+            _write_analytics_opt_out(server_vault)
+            server_home = vault.parent / "mcp-homes" / f"server-{index}"
+            server_home.mkdir(parents=True, exist_ok=True)
+            server_env = {
+                **base_env,
+                "VAULT_PATH": str(server_vault),
+                "VAULT_ROOT": str(server_vault),
+                "DEX_VAULT": str(server_vault),
+                "HOME": str(server_home),
+                **({"USERPROFILE": str(server_home)} if os.name == "nt" else {}),
+            }
+        prepared.append((index, label, command, server_env))
+
+    handshake_deadline = time.monotonic() + _mcp_startup_handshake_budget_seconds()
+
+    def probe_server(item: tuple[int, str, list[str], dict[str, str]]) -> tuple[int, str, str]:
+        index, label, command, server_env = item
+        handshake_budget = handshake_deadline - time.monotonic()
+        if handshake_budget <= 0:
+            return (
+                index,
+                "UNKNOWN",
+                f"{label}: UNKNOWN — {MCP_STARTUP_BUDGET_EXHAUSTED_DETAIL}",
+            )
+        attempt_timeout = min(HANDSHAKE_TIMEOUT_SECONDS, handshake_budget)
+        assert handshake is not None
         result = handshake(
             command,
             cwd=RUNNER_ROOT,
-            env=os.environ,
-            timeout=min(HANDSHAKE_TIMEOUT_SECONDS, handshake_budget),
+            env=server_env,
+            timeout=attempt_timeout,
         )
         if result.ok:
-            statuses.append("OK")
-            details.append(f"{label}: OK")
-        elif SNAPSHOT_CHANGED_DETAIL in result.stderr:
-            statuses.append("UNKNOWN")
-            details.append(f"{label}: UNKNOWN — {SNAPSHOT_CHANGED_DETAIL}")
-        else:
-            statuses.append("BROKEN")
-            details.append(f"{label}: BROKEN — {_one_line(result.error or result.stderr)}")
+            return index, "OK", f"{label}: OK"
+        if SNAPSHOT_CHANGED_DETAIL in result.stderr:
+            return index, "UNKNOWN", f"{label}: UNKNOWN — {SNAPSHOT_CHANGED_DETAIL}"
+        # A server cut off before receiving its full per-server startup window was
+        # stopped by the shared checkup clock, not proved broken.
+        if attempt_timeout < HANDSHAKE_TIMEOUT_SECONDS and _handshake_timed_out(result):
+            return (
+                index,
+                "UNKNOWN",
+                f"{label}: UNKNOWN — {MCP_STARTUP_BUDGET_CUT_SHORT_DETAIL}",
+            )
+        return (
+            index,
+            "BROKEN",
+            f"{label}: BROKEN — {_one_line(result.error or result.stderr)}",
+        )
+
+    if workers <= 1:
+        outcomes = [probe_server(item) for item in prepared]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(probe_server, prepared))
+    for index, status, detail in outcomes:
+        statuses[index] = status
+        details[index] = detail
 
     _overlay_never_spawned_work_mcp(
-        statuses, details, plan.get("entries") or [], plan.get("repo_root")
+        statuses, details, entries, plan.get("repo_root")
     )
 
     if not statuses:

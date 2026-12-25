@@ -174,8 +174,13 @@ or a `custom-*` server nobody has blessed. Its structure was checked, so it is n
 journey's detail and left out of the journey's result. A healthy copy can therefore read
 `OK` while it lists such tools. `UNKNOWN` is kept for an entry the journey should have been
 able to judge and could not: one with structural errors, a blessed custom server that fails
-its identity check, or an entry naming one of Dex's server files that does not match the
-release, which includes an entry left pointing at another or a moved Dex folder.
+its identity check, an entry naming one of Dex's server files that does not match the
+release, which includes an entry left pointing at another or a moved Dex folder, or a server
+the journey ran out of time to start or finish starting. Verified servers are started up to
+three at a time, each with its own temporary vault and home folder, while keeping their
+listed order in the report. The startup budget also holds back room inside the 60-second
+global budget for the remaining journeys so a slow computer reports `UNKNOWN` instead of
+failing the smoke runner.
 
 Windows has no way to open a file without following links, so there the runner checks every
 folder and file on the path for symlinks and junctions, then confirms the opened file is the

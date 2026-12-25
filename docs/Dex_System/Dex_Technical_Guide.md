@@ -1071,8 +1071,10 @@ user-owned trust record described below.
 
 A remote server, another program such as an npm tool, and a custom server without a trust
 record are listed as `SKIPPED`. Dex never starts them, so they do not stop the check from
-reading `OK`. One of Dex's own servers that cannot be confirmed against the installed
-release reads `UNKNOWN`, and so does the check as a whole.
+reading `OK`. Verified servers are started up to three at a time, each in its own temporary
+vault folder. One of Dex's own servers that cannot be confirmed against the installed
+release, or that the scan ran out of time to start or finish starting on a slow computer,
+reads `UNKNOWN`, and so does the check as a whole.
 
 ### Trusting your own servers
 

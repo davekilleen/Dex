@@ -285,6 +285,64 @@ def test_a_broken_update_checker_or_pipedrive_server_is_found(installed_copy):
     assert result.verdict == "BROKEN"
 
 
+def test_servers_not_tried_before_the_time_limit_read_unknown_not_broken(installed_copy):
+    root = installed_copy.vault_root
+    smoke_file = root / "core/utils/smoke.py"
+    smoke_source = smoke_file.read_text(encoding="utf-8")
+    assert "MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS = 40.0" in smoke_source
+    smoke_file.write_text(
+        smoke_source.replace(
+            "MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS = 40.0",
+            "MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS = 0.4",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    servers = {
+        "work-mcp": "core/mcp/work_server.py",
+        "calendar-mcp": "core/mcp/calendar_server.py",
+        "career-mcp": "core/mcp/career_server.py",
+        "pipedrive-mcp": "core/integrations/pipedrive/pipedrive_server.py",
+    }
+    for relative in (
+        servers["work-mcp"],
+        servers["calendar-mcp"],
+        servers["career-mcp"],
+    ):
+        target = root / relative
+        working = target.read_bytes()
+        assert b"import json\n" in working
+        target.write_bytes(
+            working.replace(b"import json\n", b"import json, time; time.sleep(1.5)\n", 1)
+        )
+    untried_marker = root.parent / "untried-pipedrive-ran"
+    pipedrive = root / servers["pipedrive-mcp"]
+    pipedrive.write_bytes(
+        pipedrive.read_bytes().replace(
+            b"import json\n",
+            f"import json\nopen({str(untried_marker)!r}, 'w').close()\n".encode(),
+            1,
+        )
+    )
+    _record_installed_release(root, _commit_release(root))
+    _list_servers(root, {name: _dex_server(root, path) for name, path in servers.items()})
+
+    result = doctor._probe_smoke_journeys(installed_copy)
+
+    line = _server_line(result)
+    assert result.verdict == "UNKNOWN"
+    assert "BROKEN" not in line
+    assert (
+        "work-mcp: UNKNOWN \u2014 the checkup ran out of time before this server finished starting"
+        in line
+    )
+    assert (
+        "pipedrive-mcp: UNKNOWN \u2014 not started because the checkup ran out of time"
+        in line
+    )
+    assert not untried_marker.exists()
+
+
 def test_tools_dex_never_starts_are_named_and_do_not_hide_the_all_clear(installed_copy):
     root = installed_copy.vault_root
     marker = root.parent / "someone-elses-program-ran"
