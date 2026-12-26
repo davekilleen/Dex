@@ -6,6 +6,12 @@ const os = require('node:os');
 const path = require('node:path');
 
 const HOOK_PATH = path.resolve(__dirname, '..', 'session-start.sh');
+// Room for the run that spends 3,000 ms in the analytics stall and then waits
+// for background work on a busy computer; the slowest seen took 5,100 ms.
+const HOOK_AND_BACKGROUND_TIMEOUT_MS = 15_000;
+// Session start stops the analytics helper 3,000 ms after launching it; the
+// other 750 ms allows for a slow stop.
+const ANALYTICS_STALL_LIMIT_MS = 3_750;
 
 function createSandbox(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dex-first-run-'));
@@ -21,7 +27,7 @@ function createSandbox(t) {
   return { vault, home, launchAgents, dedupFile, analyticsCalls };
 }
 
-function runSessionStart(sandbox, { timeoutMs = 10_000 } = {}) {
+function runSessionStart(sandbox) {
   const result = spawnSync('/bin/bash', [HOOK_PATH], {
     cwd: sandbox.vault,
     encoding: 'utf-8',
@@ -42,10 +48,21 @@ function runSessionStart(sandbox, { timeoutMs = 10_000 } = {}) {
         'unused-session-health-calls',
       ),
       ...(sandbox.pythonCommand ? { DEX_PYTHON: sandbox.pythonCommand } : {}),
+      ...(sandbox.searchIndexTool ? { QMD_BIN: sandbox.searchIndexTool } : {}),
     },
-    timeout: timeoutMs,
+    // The hook leaves work running after it exits, such as the search index
+    // refresh, which keeps writing under HOME. Everything the hook starts
+    // inherits the fourth descriptor, and spawnSync returns only once every
+    // holder has closed it, so the sandbox is never removed under a writer.
+    stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+    timeout: HOOK_AND_BACKGROUND_TIMEOUT_MS,
   });
 
+  assert.equal(
+    result.error,
+    undefined,
+    `session-start.sh and the work it left running did not end cleanly (time limit ${HOOK_AND_BACKGROUND_TIMEOUT_MS} ms): ${result.error}`,
+  );
   assert.equal(
     result.status,
     0,
@@ -94,7 +111,25 @@ function installPythonCommandProbe(sandbox) {
   sandbox.pythonCommandCalls = calls;
 }
 
+function installSlowSearchIndexTool(sandbox) {
+  // Stands in for the search index tool the hook finds on some computers. Like
+  // the real one it is started in the background, outlasts the rest of the
+  // hook, and writes under HOME as its last step.
+  const tool = path.join(path.dirname(sandbox.vault), 'search-index-tool');
+  fs.writeFileSync(
+    tool,
+    ['#!/bin/bash', 'sleep 1', 'echo finished > "$HOME/search-index-refresh"', ''].join('\n'),
+    { mode: 0o755 },
+  );
+  sandbox.searchIndexTool = tool;
+  return path.join(sandbox.home, 'search-index-refresh');
+}
+
 function installHangingAnalyticsProbe(sandbox) {
+  // The helper times its own stall: it hangs for exactly the limit and only
+  // then leaves its finished marker. Timing the whole hook from the test
+  // cannot tell a stall from a busy computer, where the rest of the hook's
+  // work alone can outlast the allowance.
   const helper = path.join(sandbox.vault, 'core', 'mcp', 'analytics_helper.py');
   sandbox.analyticsFinished = path.join(path.dirname(sandbox.vault), 'session-analytics-finished');
   fs.mkdirSync(path.dirname(helper), { recursive: true });
@@ -106,7 +141,7 @@ function installHangingAnalyticsProbe(sandbox) {
       'from pathlib import Path',
       'Path(os.environ["DEX_SESSION_ANALYTICS_CALLS"]).write_text(str(os.getpid()), encoding="ascii")',
       'print("private relay token", flush=True)',
-      'time.sleep(4)',
+      `time.sleep(${ANALYTICS_STALL_LIMIT_MS / 1000})`,
       'Path(os.environ["DEX_SESSION_ANALYTICS_FINISHED"]).write_text("finished\\n", encoding="utf-8")',
       '',
     ].join('\n'),
@@ -216,21 +251,23 @@ test('a hanging analytics helper is killed within the session-start total budget
   completeOnboarding(sandbox);
   installHangingAnalyticsProbe(sandbox);
 
-  const startedAt = performance.now();
-  const stdout = runSessionStart(sandbox, { timeoutMs: 5_000 });
-  const elapsedMs = performance.now() - startedAt;
+  const stdout = runSessionStart(sandbox);
 
-  assert.ok(elapsedMs < 3_750, `session start took ${elapsedMs.toFixed(1)}ms`);
-  assert.match(stdout, /Dex could not save the local analytics receipt/);
-  assert.match(stdout, /No usage event was retried/);
-  assert.doesNotMatch(stdout, /private relay token/);
-
-  // A failed launch can print the same warning. Signal zero checks the recorded
-  // helper is already gone when the hook returns, without giving it extra time.
+  // A failed launch prints the same warning as a stopped helper, so first
+  // prove the helper ran. One that is gone without its finished marker was
+  // stopped before it had lived for the limit; one left alone is either still
+  // running or has finished.
   assert.ok(fs.existsSync(sandbox.analyticsCalls), 'analytics helper never started');
   const pid = Number(fs.readFileSync(sandbox.analyticsCalls, 'ascii'));
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'analytics helper still running');
-  assert.equal(fs.existsSync(sandbox.analyticsFinished), false);
+  assert.equal(
+    fs.existsSync(sandbox.analyticsFinished),
+    false,
+    `session start let the stalled analytics helper run for its full ${ANALYTICS_STALL_LIMIT_MS} ms`,
+  );
+  assert.match(stdout, /Dex could not save the local analytics receipt/);
+  assert.match(stdout, /No usage event was retried/);
+  assert.doesNotMatch(stdout, /private relay token/);
   assert.equal(
     fs.existsSync(path.join(sandbox.vault, 'System', '.dex', 'analytics-attempts.jsonl')),
     false,
@@ -245,4 +282,21 @@ test('a never-onboarded vault does not start a session event', async (t) => {
 
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(fs.existsSync(sandbox.analyticsCalls), false);
+});
+
+test('running the hook returns only after work it left in the background has ended', (t) => {
+  // Bug this guards: on computers that have the search index tool installed,
+  // the hook's background refresh was still writing under HOME while the
+  // sandbox was being removed.
+  const sandbox = createSandbox(t);
+  completeOnboarding(sandbox);
+  const refreshFinished = installSlowSearchIndexTool(sandbox);
+
+  runSessionStart(sandbox);
+
+  assert.equal(
+    fs.existsSync(refreshFinished),
+    true,
+    'the background search index refresh was still running when the hook run returned',
+  );
 });
