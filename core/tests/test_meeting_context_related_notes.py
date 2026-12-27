@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
 from core.mcp import work_server
 from core.tests.support.qmd_doctor import ALL_MODELS
+from core.tests.support.stand_in_program import write_python_stand_in
 from core.utils import qmd_query
 
 # Score, address and snippet printed by qmd 2.9.0 for
@@ -49,7 +49,7 @@ WHOLE_VAULT_ROWS = [
     if address.startswith(f"qmd://{name}/")
 ]
 
-QMD_STAND_IN = """#!{python}
+QMD_STAND_IN = """\
 import json, sys
 args = sys.argv[1:]
 if args == ["status"]:
@@ -85,13 +85,9 @@ def prep_with_qmd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def prepare(rows: list, collections: dict[str, str]) -> dict:
         binary = tmp_path / "qmd"
         roots = {name: str(vault / folder) for name, folder in collections.items()}
-        binary.write_text(
-            QMD_STAND_IN.format(
-                python=sys.executable, roots=roots, rows=rows, models=ALL_MODELS
-            ),
-            encoding="utf-8",
+        write_python_stand_in(
+            binary, QMD_STAND_IN.format(roots=roots, rows=rows, models=ALL_MODELS)
         )
-        binary.chmod(0o755)
         monkeypatch.setattr(qmd_query, "_qmd_path", str(binary))
         monkeypatch.setattr(qmd_query, "_qmd_available", None)
         monkeypatch.setattr(qmd_query, "_qmd_models_complete", False)
