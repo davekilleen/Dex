@@ -25,6 +25,38 @@ except ImportError:
 
 BASE_DIR = Path(os.environ.get('VAULT_PATH', Path.cwd()))
 
+# A link stops opening its note when a name inside it is rewritten, so existing
+# links are set aside whole, the way .scripts/auto-link-people.cjs treats them.
+# Link words may wrap over lines but never cross a blank one.
+_LINE_WRAP = r'\n(?![ \t]*\n)'
+_ESCAPED = r'\\(?:.|(?=\n))'
+_LINK_WORDS = (
+    rf'(?:[^\[\]\\\n]|{_LINE_WRAP}|{_ESCAPED}'
+    rf'|\[(?:[^\[\]\\\n]|{_LINE_WRAP}|{_ESCAPED})*\])*'
+)
+# An address runs to its closing parenthesis, the end of the paragraph or the next
+# address. A title such as "aka (Rita" leaves the parentheses unbalanced, and the
+# addresses on both sides of it still need protecting.
+_ADDRESS = (
+    rf'\]\((?:<[^<>\n]*>)?'
+    rf'(?:(?!\]\()[^()\\\n]|{_LINE_WRAP}|{_ESCAPED}|\([^()\n]*\))*'
+)
+_LINK_DEFINITION = re.compile(
+    r'^[ \t>]*\[(?!\^)(?P<label>[^\[\]\n]+)\]:[ \t]*\n?[ \t]*'
+    r'(?:<[^<>\n]*>|\S+)(?=[ \t]*$|[ \t]+["\'(])',
+    re.MULTILINE,
+)
+_EXISTING_LINK = re.compile(
+    rf'\[{_LINK_WORDS}(?:{_ADDRESS}|\]\[[^\[\]\n]*\](?!\())'
+    # Words with brackets nested deeper than one level: still keep the address.
+    rf'|{_ADDRESS}'
+    r'|\[\[[^\[\]\n]+\]\]'
+    r'|\b[A-Za-z][A-Za-z0-9+.-]{1,30}://[^\s<>\[\]|]+'
+)
+_BRACKETED_WORDS = re.compile(r'\[(?P<label>[^\[\]\n]+)\]')
+# The NUL edges keep a name that touches a set-aside span at a word boundary.
+_SET_ASIDE = re.compile('\0SET_ASIDE_(\\d+)\0')
+
 
 def _entity_files(directory: Path):
     """Yield real entity pages, never the shipped folder placeholder."""
@@ -83,24 +115,42 @@ def build_company_index() -> dict:
     
     return index
 
+def _normalize_label(label: str) -> str:
+    """Markdown matches reference labels ignoring case and repeated spaces."""
+    return ' '.join(label.split()).casefold()
+
+
 def convert_references_in_file(content: str, person_idx: dict, 
                                project_idx: dict, company_idx: dict) -> Tuple[str, int]:
     """Convert plain text references to wiki links. Returns (new_content, num_changes)"""
     changes = 0
     
-    # Skip fenced blocks and inline code spans.
-    code_spans = []
-    def save_code_span(match):
-        code_spans.append(match.group(0))
-        return f"__CODE_SPAN_{len(code_spans)-1}__"
+    # Skip fenced blocks, inline code spans and existing links.
+    spans = []
+    def set_aside(match):
+        spans.append(match.group(0))
+        return f"\0SET_ASIDE_{len(spans)-1}\0"
     
-    content = re.sub(r'```.*?```', save_code_span, content, flags=re.DOTALL)
+    content = re.sub(r'```.*?```', set_aside, content, flags=re.DOTALL)
     content = re.sub(
         r'(?P<ticks>`+).*?(?P=ticks)',
-        save_code_span,
+        set_aside,
         content,
         flags=re.DOTALL,
     )
+    link_labels = {
+        _normalize_label(match['label'])
+        for match in _LINK_DEFINITION.finditer(content)
+    }
+    content = _LINK_DEFINITION.sub(set_aside, content)
+    content = _EXISTING_LINK.sub(set_aside, content)
+    if link_labels:
+        content = _BRACKETED_WORDS.sub(
+            lambda match: set_aside(match)
+            if _normalize_label(match['label']) in link_labels
+            else match.group(0),
+            content,
+        )
     
     # Convert person references (Firstname_Lastname pattern)
     for person_name, person_path in person_idx.items():
@@ -134,11 +184,11 @@ def convert_references_in_file(content: str, person_idx: dict,
         content = re.sub(pattern, r'[[^\1]]', content)
         changes += matches
     
-    # Restore code blocks and inline spans.
-    for i, span in enumerate(code_spans):
-        content = content.replace(f"__CODE_SPAN_{i}__", span)
+    # A link's words can hold a code span, so a restored span is restored in turn.
+    def restore(text):
+        return _SET_ASIDE.sub(lambda match: restore(spans[int(match[1])]), text)
     
-    return content, changes
+    return restore(content), changes
 
 def estimate_migration(files: List[Path]) -> str:
     """Estimate migration time"""
