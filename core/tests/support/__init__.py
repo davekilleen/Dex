@@ -1,1 +1,1 @@
-"""Reusable test support for realistic Dex vault fixtures."""
+"""Reusable test support: realistic Dex vault fixtures and stand-in programs."""
