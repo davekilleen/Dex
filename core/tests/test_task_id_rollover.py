@@ -72,14 +72,15 @@ def test_find_task_by_id_never_matches_a_longer_id(vault: Path) -> None:
     ]
 
 
-def test_wikilink_migration_converts_four_digit_task_anchors() -> None:
+def test_wikilink_migration_preserves_four_digit_task_anchors() -> None:
+    """DES-3891: migration must keep task anchors past 999 as written too."""
     from core.obsidian.migrate_to_wikilinks import convert_references_in_file
 
     content = "- [ ] The thousandth task ^task-20260810-1000\n"
     converted, changes = convert_references_in_file(content, {}, {}, {})
 
-    assert changes == 1
-    assert "[[^task-20260810-1000]]" in converted
+    assert changes == 0
+    assert converted == content
 
 
 def test_smoke_task_anchor_scan_reads_four_digit_ids() -> None:

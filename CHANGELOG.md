@@ -9,6 +9,18 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Obsidian setup keeps your task names and finishes in chat
+
+Turning on Obsidian mode could add stray brackets to task names and file paths,
+and the conversion could stop waiting for a key press in chat.
+
+**What this fixes for you:**
+
+* **Your task names and file paths stay as written.** Plain person and company
+  names in notes still become clickable links.
+* **One confirmation is enough.** Once you say yes in chat, Dex can convert your
+  notes without asking you to press Enter or needing a Mac notification.
+
 ### Turning on Obsidian mode no longer breaks the links you already have
 
 Turning on Obsidian mode puts `[[ ]]` around the names of your people, projects
