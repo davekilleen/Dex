@@ -37,6 +37,8 @@ SAFE_ANALYTICS_EVENT_NAMES = frozenset(
         "meeting_prep_completed",
         "meeting_processed",
         "obsidian_enabled",
+        "obsidian_migration_finished",
+        "obsidian_migration_stopped",
         "onboarding_completed",
         "person_page_created",
         "promotion_readiness_checked",
