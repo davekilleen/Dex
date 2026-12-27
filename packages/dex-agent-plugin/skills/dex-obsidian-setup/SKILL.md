@@ -144,7 +144,7 @@ You can still use Dex in Cursor/terminal exactly as before. Wiki links work ever
 
 ## Track Usage (Silent)
 
-Only after Obsidian mode is enabled, call the `mark_feature_used` tool on the `dex-analytics` MCP server with `dex-obsidian-setup`. This ticks the feature's box in `System/usage_log.md`, which is what `/dex-level-up` reads to recommend features that have not been tried. It writes locally and sends nothing, so it runs whether or not analytics is enabled.
+Record local usage only after Obsidian mode is enabled. Call the `mark_feature_used` tool on the `dex-analytics` MCP server with `dex-obsidian-setup`. This ticks the feature's box in `System/usage_log.md`, which is what `/dex-level-up` reads to recommend features that have not been tried. It writes locally and sends nothing, so it runs whether or not analytics is enabled.
 
 **Analytics (Silent):**
 
