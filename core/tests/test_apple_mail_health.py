@@ -3,9 +3,11 @@
 import json
 import os
 import sqlite3
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -815,15 +817,33 @@ def test_apple_mail_search_is_broken_when_no_sync_has_run_recently(context):
     assert "configured 24-hour freshness limit" in result.detail
 
 
+# apple-mail-mcp stamps a sync with its local wall-clock time and no offset. The
+# zone is away from UTC so that reading the stamp as UTC fails on a UTC machine.
+SYNC_ZONE = ZoneInfo("America/New_York")
+
+
+@pytest.fixture
+def machine_in_sync_zone(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", SYNC_ZONE.key)
+        time.tzset()
+        yield
+    # Restoring TZ alone would leave later tests in this process in SYNC_ZONE.
+    time.tzset()
+
+
 @pytest.mark.parametrize(
     "last_sync",
     [
-        pytest.param("2026-07-11T11:00:00", id="upstream-naive-local-iso"),
+        pytest.param(
+            (NOW - timedelta(hours=1)).astimezone(SYNC_ZONE).replace(tzinfo=None).isoformat(),
+            id="upstream-naive-local-iso",
+        ),
         pytest.param("2026-07-11T12:00:00+01:00", id="offset-aware-iso"),
     ],
 )
 def test_apple_mail_search_accepts_upstream_and_offset_sync_timestamps(
-    monkeypatch,
+    machine_in_sync_zone,
     context,
     last_sync,
 ):
