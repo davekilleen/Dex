@@ -51,7 +51,9 @@ Run `/dex-obsidian-setup` and we'll:
 3. Generate Obsidian config (optional)
 4. Start the sync daemon (optional)
 
-Migration is safe and reversible.
+Dex asks before converting. Task titles, task codes, written-out page paths, and
+existing links stay as written. If you want to undo the conversion, use the
+backup reference and restore instructions in the migration result.
 
 ## Tips for Obsidian Users
 

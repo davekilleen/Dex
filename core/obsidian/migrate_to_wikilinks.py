@@ -3,10 +3,12 @@
 Migrate existing Dex vault to Obsidian wiki link format
 Zero AI tokens - pure regex pattern matching
 """
+import argparse
 import os
 import re
 import subprocess
 import sys
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import List, Tuple
@@ -53,6 +55,11 @@ _EXISTING_LINK = re.compile(
     r'|\[\[[^\[\]\n]+\]\]'
     r'|\b[A-Za-z][A-Za-z0-9+.-]{1,30}://[^\s<>\[\]|]+'
 )
+# Dex returns the checkbox text as the task title; adding wiki markup changes it.
+_TASK_LINE = re.compile(r'^[ \t]*-[ \t]*\[[ bBsSxX/]\][^\n]*', re.MULTILINE)
+_TASK_ANCHOR = re.compile(r'\^task-\d{8}-\d{3,}\b')
+_PATH_CHAR = r'[^\s\x00<>\[\]`"\']'
+_MARKDOWN_PATH = re.compile(rf'(?<!{_PATH_CHAR}){_PATH_CHAR}+\.md\b', re.IGNORECASE)
 _BRACKETED_WORDS = re.compile(r'\[(?P<label>[^\[\]\n]+)\]')
 # The NUL edges keep a name that touches a set-aside span at a word boundary.
 _SET_ASIDE = re.compile('\0SET_ASIDE_(\\d+)\0')
@@ -152,38 +159,26 @@ def convert_references_in_file(content: str, person_idx: dict,
             content,
         )
     
-    # Convert person references (Firstname_Lastname pattern)
-    for person_name, person_path in person_idx.items():
-        # Only convert if not already a wiki link
-        pattern = rf'(?<!\[\[)\b({re.escape(person_name)})\b(?!\]\])'
-        matches = len(re.findall(pattern, content))
-        if matches > 0:
-            content = re.sub(pattern, r'[[\1]]', content)
-            changes += matches
-    
-    # Convert project references (04-Projects/Project_Name)
-    for project_name, project_path in project_idx.items():
-        pattern = rf'(?<!\[\[)\b({re.escape(project_path)})\b(?!\]\])'
-        matches = len(re.findall(pattern, content))
-        if matches > 0:
-            content = re.sub(pattern, r'[[\1]]', content)
-            changes += matches
-    
-    # Convert company references
-    for company_name, company_path in company_idx.items():
-        pattern = rf'(?<!\[\[)\b({re.escape(company_name)})\b(?!\]\])'
-        matches = len(re.findall(pattern, content))
-        if matches > 0:
-            content = re.sub(pattern, r'[[\1]]', content)
-            changes += matches
-    
-    # Convert task ID references (^task-YYYYMMDD-XXX)
-    pattern = r'(?<!\[\[)\^(task-\d{8}-\d{3,})(?!\]\])'
-    matches = len(re.findall(pattern, content))
-    if matches > 0:
-        content = re.sub(pattern, r'[[^\1]]', content)
-        changes += matches
-    
+    content = _TASK_LINE.sub(set_aside, content)
+    content = _TASK_ANCHOR.sub(set_aside, content)
+    # Spaces are ambiguous in prose; actual page names let us protect them
+    # without swallowing the surrounding words as part of the path.
+    spaced_paths = set()
+    for index in (person_idx, project_idx, company_idx):
+        for path in index.values():
+            canonical = path.replace('\\', '/')
+            if ' ' in canonical:
+                spaced_paths.update((canonical, canonical.replace('/', '\\'), canonical.rsplit('/', 1)[-1]))
+    if spaced_paths:
+        names = '|'.join(map(re.escape, sorted(spaced_paths, key=lambda path: (-len(path), path))))
+        content = re.sub(rf'(?<![\w.-])(?:{names})\b', set_aside, content, flags=re.IGNORECASE)
+    content = _MARKDOWN_PATH.sub(set_aside, content)
+
+    for name in dict.fromkeys((*person_idx, *company_idx)):
+        pattern = rf'(?<!\[\[)\b({re.escape(name)})\b(?!\]\])'
+        content, count = re.subn(pattern, r'[[\1]]', content)
+        changes += count
+
     # A link's words can hold a code span, so a restored span is restored in turn.
     def restore(text):
         return _SET_ASIDE.sub(lambda match: restore(spans[int(match[1])]), text)
@@ -242,7 +237,7 @@ def create_git_backup() -> tuple[str, bool]:
         raise RuntimeError(baseline.stderr.strip() or 'git could not identify the backup commit')
     return baseline.stdout.strip(), created
 
-def migrate_vault(dry_run: bool = False) -> int:
+def migrate_vault(dry_run: bool = False, *, yes: bool = False) -> int:
     """Main migration function"""
     print("Dex Obsidian Migration\n" + "="*50)
     
@@ -267,7 +262,17 @@ def migrate_vault(dry_run: bool = False) -> int:
     if dry_run:
         print("\n[DRY RUN MODE] - No files will be modified")
     
-    input("\nPress Enter to continue...")
+    if not dry_run and not yes:
+        if not sys.stdin.isatty():
+            print("\nMigration stopped: confirmation required. Pass --yes only after approval.")
+            return 1
+        try:
+            answer = input("\nProceed with migration? [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() not in {"y", "yes"}:
+            print("\nMigration stopped: not confirmed. No files were changed.")
+            return 1
     
     # Create backup via git
     backup_ref = None
@@ -275,8 +280,8 @@ def migrate_vault(dry_run: bool = False) -> int:
         print("\nCreating backup...")
         try:
             backup_ref, backup_created = create_git_backup()
-        except RuntimeError as error:
-            print(f"Backup failed; no files were changed: {error}")
+        except (OSError, RuntimeError) as error:
+            print(f"Migration stopped: backup failed; no notes were changed: {error}")
             return 1
         if backup_created:
             print(f"  Backup commit created: {backup_ref}")
@@ -287,6 +292,7 @@ def migrate_vault(dry_run: bool = False) -> int:
     print("\nConverting files...")
     total_changes = 0
     files_modified = 0
+    files_failed = 0
     
     iterator = tqdm(md_files, desc="Processing") if HAS_TQDM else md_files
     
@@ -302,14 +308,18 @@ def migrate_vault(dry_run: bool = False) -> int:
                     md_file.write_text(new_content)
                 files_modified += 1
                 total_changes += changes
-        except Exception as e:
-            print(f"\nError processing {md_file}: {e}")
+        except (OSError, UnicodeError) as error:
+            files_failed += 1
+            print(f"\nCould not process {md_file}: {error}")
     
     # Summary
     print("\n" + "="*50)
-    print("Migration Complete!")
+    if files_failed:
+        print(f"Migration stopped with errors: {files_failed} files could not be processed.")
+    elif not dry_run:
+        print("Migration Complete!")
     print(f"  Files scanned: {len(md_files)}")
-    print(f"  Files modified: {files_modified}")
+    print(f"  Files {'that would change' if dry_run else 'modified'}: {files_modified}")
     print(f"  Total conversions: {total_changes}")
     
     if not dry_run:
@@ -319,20 +329,23 @@ def migrate_vault(dry_run: bool = False) -> int:
             f"git restore --source={backup_ref} --worktree -- ."
         )
         
-        # macOS notification
-        subprocess.run([
-            'osascript', '-e',
-            f'display notification "{files_modified} files converted with wiki links" '
-            f'with title "Dex Obsidian Migration Complete" sound name "Glass"'
-        ])
-
-        # Sound
-        subprocess.run(['afplay', '/System/Library/Sounds/Glass.aiff'])
+        if sys.platform == "darwin" and not files_failed:
+            # The migration has already finished; desktop notifications are optional.
+            with suppress(OSError):
+                subprocess.run([
+                    'osascript', '-e',
+                    f'display notification "{files_modified} files converted with wiki links" '
+                    f'with title "Dex Obsidian Migration Complete" sound name "Glass"'
+                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
-        print("\n[DRY RUN] No files were modified. Run without --dry-run to apply changes.")
+        print("\n[DRY RUN] No files were modified.")
 
-    return 0
+    return 1 if files_failed else 0
+
 
 if __name__ == '__main__':
-    dry_run = '--dry-run' in sys.argv
-    raise SystemExit(migrate_vault(dry_run=dry_run))
+    parser = argparse.ArgumentParser(description="Migrate Dex notes to Obsidian wiki links.")
+    parser.add_argument('--dry-run', action='store_true', help="preview without changing files")
+    parser.add_argument('--yes', action='store_true', help="apply after the vault owner has confirmed")
+    args = parser.parse_args()
+    raise SystemExit(migrate_vault(dry_run=args.dry_run, yes=args.yes))
