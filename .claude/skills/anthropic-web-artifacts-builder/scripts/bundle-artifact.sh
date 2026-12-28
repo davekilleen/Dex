@@ -16,13 +16,29 @@ if [ ! -f "index.html" ]; then
   exit 1
 fi
 
+# Parcel 2.16.4 stops with "Undefined dialect json" on newer @lezer/lr releases.
+# Parcel gets it through another package, so adding it to this project would not
+# change the copy Parcel loads. This hook does, and pnpm 9 and 12 both read it;
+# each reads "overrides" from a different file.
+if [ ! -f ".pnpmfile.cjs" ]; then
+  cat > .pnpmfile.cjs << 'EOF'
+module.exports = {
+  hooks: {
+    readPackage(pkg) {
+      if (pkg.dependencies?.["@lezer/lr"]) pkg.dependencies["@lezer/lr"] = "1.4.2";
+      return pkg;
+    },
+  },
+};
+EOF
+fi
+
 # Install bundling dependencies
 echo "📦 Installing bundling dependencies..."
-# Parcel 2.16.4 stops with "Undefined dialect json" on newer @lezer/lr releases.
 # pnpm 12 exits non-zero over Parcel's skipped build scripts, which the prebuilt
 # binaries make unnecessary.
 pnpm add -D --config.strict-dep-builds=false \
-  parcel @parcel/config-default parcel-resolver-tspaths html-inline @lezer/lr@1.4.2
+  parcel @parcel/config-default parcel-resolver-tspaths html-inline
 
 # Create Parcel config with tspaths resolver
 if [ ! -f ".parcelrc" ]; then

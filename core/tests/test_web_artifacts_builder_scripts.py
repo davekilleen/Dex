@@ -10,10 +10,11 @@ The stand-in ``pnpm`` keeps these tests off the network. It writes the files
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+
+from core.tests.support.stand_in_program import write_python_stand_in
 
 SCRIPTS = Path(__file__).resolve().parents[2] / ".claude/skills/anthropic-web-artifacts-builder/scripts"
 
@@ -33,8 +34,7 @@ VITE_INDEX = """<!doctype html>
 </html>
 """
 
-PNPM = f"""#!{sys.executable}
-import json, os, pathlib, sys
+PNPM = f"""import json, os, pathlib, shutil, sys
 with open(os.environ["PNPM_CALLS"], "a", encoding="utf-8") as calls:
     calls.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:3] == ["create", "vite"]:
@@ -43,6 +43,8 @@ if sys.argv[1:3] == ["create", "vite"]:
     (project / "index.html").write_text({VITE_INDEX!r}, encoding="utf-8")
     for name in ("tsconfig.json", "tsconfig.app.json"):
         (project / name).write_text("{{}}", encoding="utf-8")
+if sys.argv[1] == "add" and os.path.exists(".pnpmfile.cjs"):
+    shutil.copy(".pnpmfile.cjs", "hook-read-by-install.cjs")
 """
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the skill's scripts need a POSIX shell")
@@ -51,8 +53,7 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="the skill's scripts nee
 def _run(script: str, *arguments: str, cwd: Path) -> list[list[str]]:
     tools = cwd / "tools"
     tools.mkdir()
-    (tools / "pnpm").write_text(PNPM, encoding="utf-8")
-    (tools / "pnpm").chmod(0o755)
+    write_python_stand_in(tools / "pnpm", PNPM)
     calls = cwd / "calls.jsonl"
     subprocess.run(
         ["bash", str(SCRIPTS / script), *arguments],
@@ -74,12 +75,33 @@ def test_new_artifact_project_has_no_icon_line_to_stop_the_bundle(tmp_path: Path
     assert "<title>pricing</title>" in page
 
 
-def test_bundle_installs_the_parser_version_parcel_can_read(tmp_path: Path) -> None:
-    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+def test_bundle_gives_parcel_the_parser_version_it_can_read(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text('{"type": "module"}', encoding="utf-8")
     (tmp_path / "index.html").write_text(VITE_INDEX, encoding="utf-8")
 
     calls = _run("bundle-artifact.sh", cwd=tmp_path)
 
-    added = next(call for call in calls if call[0] == "add")
-    assert "parcel" in added
-    assert "@lezer/lr@1.4.2" in added
+    assert "parcel" in next(call for call in calls if call[0] == "add")
+    assert (tmp_path / "hook-read-by-install.cjs").is_file(), "nothing sets the parser version before the install"
+    # The package Parcel gets the parser through, as published in version 0.1.1.
+    package = {
+        "name": "@mischnic/json-sourcemap",
+        "dependencies": {"@lezer/common": "^1.0.0", "@lezer/lr": "^1.0.0", "json5": "^2.2.1"},
+    }
+    read = subprocess.run(
+        [
+            "node",
+            "-p",
+            "JSON.stringify(require('./hook-read-by-install.cjs').hooks.readPackage(JSON.parse(process.argv[1])))",
+            json.dumps(package),
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert json.loads(read.stdout)["dependencies"] == {
+        "@lezer/common": "^1.0.0",
+        "@lezer/lr": "1.4.2",
+        "json5": "^2.2.1",
+    }
