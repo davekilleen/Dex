@@ -3426,6 +3426,10 @@ _FOLLOW_UP_RELEASE_TAG = "dist/release/v1.97.37-3dab986"
 _STALE_MANIFEST_BYTES = b"# stale user-side installed-files list from before the hop\n"
 
 
+def _release_version(tag: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in tag.split("/v", 1)[1].split("-", 1)[0].split("."))
+
+
 def _post_split_v18116_vault_with_stale_bookkeeping(tmp_path: Path) -> Path:
     """A finished split already on v1.81.16 whose catalog-bound manifest is stale."""
 
@@ -3663,6 +3667,12 @@ def test_repaired_v18116_vault_plans_the_real_v19737_update(
     )
     follow_commit = _git(remote, "rev-parse", f"{_FOLLOW_UP_RELEASE_TAG}^{{commit}}")
     _git(remote, "branch", "-f", "release", follow_commit)
+    # Delivery takes the highest release tag and requires ``release`` to point at
+    # it. The clone carries every tag published since, so drop the later ones.
+    follow_version = _release_version(_FOLLOW_UP_RELEASE_TAG)
+    for tag in _git(remote, "tag", "--list", "dist/release/v*").splitlines():
+        if _release_version(tag) > follow_version:
+            _git(remote, "tag", "-d", tag)
     monkeypatch.setattr(bridge, "_closest_historic_release", lambda *_args, **_kwargs: None)
     with _real_v18116_lifecycle_service(tmp_path / "after", patch_keep_policy=True) as service:
         planned = service._service.build_inventory_and_plan(vault)
