@@ -179,3 +179,51 @@ def test_generate_config_file_form_works_from_a_fresh_vault_root(tmp_path: Path)
     assert "ModuleNotFoundError" not in result.stderr
     assert "Obsidian config generated" in result.stdout
     _assert_config_written(vault)
+
+
+def test_hiding_dex_folders_changes_no_other_setting(tmp_path: Path) -> None:
+    """Intent: a person whose hide list went with an update gets back that only.
+
+    Run as the after-update message says to run it.
+    """
+    obsidian = tmp_path / ".obsidian"
+    obsidian.mkdir()
+    (obsidian / "app.json").write_text('{"showLineNumber": true}', encoding="utf-8")
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "core.obsidian.generate_obsidian_config",
+            "--hide-dex-folders",
+        ],
+        cwd=REPO_ROOT,
+        env={**os.environ, "VAULT_PATH": str(tmp_path), "PYTHONIOENCODING": "utf-8"},
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+
+    app = json.loads((obsidian / "app.json").read_text(encoding="utf-8"))
+    assert set(app) == {"showLineNumber", "userIgnoreFilters"}
+    assert app["showLineNumber"] is True
+    assert {"core/", "docs/", "packages/"} <= set(app["userIgnoreFilters"])
+    assert not (obsidian / "hotkeys.json").exists()
+
+
+def test_full_config_keeps_the_persons_own_hide_list(tmp_path: Path) -> None:
+    """Intent: Obsidian setup hides Dex's files but never replaces a chosen list."""
+    chosen, fresh = tmp_path / "chosen", tmp_path / "fresh"
+    (chosen / ".obsidian").mkdir(parents=True)
+    (chosen / ".obsidian/app.json").write_text(
+        '{"userIgnoreFilters": ["07-Archives/"]}', encoding="utf-8"
+    )
+    fresh.mkdir()
+
+    generate_obsidian_config.generate_config(chosen)
+    generate_obsidian_config.generate_config(fresh)
+
+    kept = json.loads((chosen / ".obsidian/app.json").read_text(encoding="utf-8"))
+    new = json.loads((fresh / ".obsidian/app.json").read_text(encoding="utf-8"))
+    assert kept["userIgnoreFilters"] == ["07-Archives/"]
+    assert "core/" in new["userIgnoreFilters"]
