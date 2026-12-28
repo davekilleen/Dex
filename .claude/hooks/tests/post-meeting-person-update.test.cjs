@@ -903,3 +903,26 @@ test('an unparseable person page warns by name and is left unchanged', (t) => {
   assert.match(result.stderr, /05-Areas\/People\/Internal\/Alice_Smith\.md/);
   assert.match(result.stderr, /unreadable/);
 });
+
+// DES-6201: turning on Obsidian mode writes links in tables as [[Page\\|Name]].
+test('a person linked inside a table still gets the meeting on their page', (t) => {
+  const vault = createVault(t);
+  const page = path.join(vault, '05-Areas/People/External/Priya_Nair.md');
+  fs.writeFileSync(page, personPage('Priya Nair'));
+  const meeting = path.join(vault, '00-Inbox/Meetings/roadmap.md');
+  fs.writeFileSync(meeting, [
+    '---',
+    'title: Roadmap Review',
+    'date: 2026-07-10',
+    '---',
+    '| Who | Next step |',
+    '|-----|-----------|',
+    '| [[Priya_Nair\\|Priya Nair]] | Send the quote |',
+    '',
+  ].join('\n'));
+
+  const result = runHook(vault, { tool_input: { file_path: meeting } });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(fs.readFileSync(page, 'utf8').includes(ROADMAP_ROW));
+});

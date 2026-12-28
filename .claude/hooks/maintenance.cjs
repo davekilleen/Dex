@@ -82,7 +82,7 @@ function checkBrokenLinks() {
   });
 
   const allMdNames = new Set(mdFiles.map(f => path.basename(f, '.md')));
-  const linkPattern = /\[\[([^\]|#]+?)(?:[|#][^\]]+)?\]\]/g;
+  const linkPattern = /\[\[([^\]|#\\]+?)(?:\\?[|#][^\]]+)?\]\]/g;
 
   // Sample max 100 files for speed
   const sample = mdFiles.slice(0, 100);

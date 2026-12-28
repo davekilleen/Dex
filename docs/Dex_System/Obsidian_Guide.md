@@ -51,7 +51,9 @@ Run `/dex-obsidian-setup` and we'll:
 3. Generate Obsidian config (optional)
 4. Start the sync daemon (optional)
 
-Dex asks before converting. Task titles, task codes, written-out page paths, and
+Dex asks before converting. A person or company name becomes a link when it has a
+page: Priya Nair opens `Priya_Nair.md` and still reads Priya Nair. Task titles, task
+codes, headings, the details at the top of a page, written-out page paths, and
 existing links stay as written. If you want to undo the conversion, use the
 backup reference and restore instructions in the migration result.
 
