@@ -9,6 +9,24 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Dex updates again after Obsidian has saved its settings
+
+On Dex 1.97.37, once Obsidian had saved its settings in your Dex folder, Dex
+refused your yes to every update. The only way through was to move a settings
+file out of the folder by hand.
+
+**What this fixes for you:**
+
+* **The update goes through on its own.** There is no file to move any more.
+* **Your Obsidian settings stay exactly as they were.** Dex updates no longer
+  touch them.
+
+**If you never changed an Obsidian setting:** Dex used to put its own list there,
+so its files stayed out of Obsidian's search and graph. Updating can remove that
+list. If it does, Dex tells you after the update and gives you the one step that
+brings it back. In a new Dex folder, saying yes to the Obsidian settings in
+`/dex-obsidian-setup` hides Dex's files.
+
 ### Obsidian mode links the names you actually write
 
 Turning on Obsidian mode only linked a person or company if your note spelled
