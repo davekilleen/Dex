@@ -202,8 +202,11 @@ def _broken_git(work: Path) -> Path:
     return _download(work / "notes")
 
 
-def _linked_git(work: Path) -> Path:
+def _linked_git(work: Path, as_link: bool = False) -> Path:
     _git(work, "init", "-q", "--separate-git-dir", work / "history", work / "notes")
+    if as_link:
+        (work / "notes" / ".git").unlink()
+        (work / "notes" / ".git").symlink_to(work / "history")
     return _download(work / "notes")
 
 
@@ -250,6 +253,7 @@ def _snapshot(root: Path) -> dict[Path, str | bytes | None]:
         (_checkout_inside_repository, "inside a larger Git repository"),
         (_broken_git, "Git cannot read"),
         (_linked_git, "kept somewhere else"),
+        (lambda work: _linked_git(work, as_link=True), "kept somewhere else"),
         (_copied_install, "unfinished or does not match"),
         (_stopped_after_swap, "unfinished or does not match"),
         (_stopped_before_swap, "unfinished or does not match"),
