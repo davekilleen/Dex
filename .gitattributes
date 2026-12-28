@@ -28,7 +28,6 @@ System/Beta_Communications/** text=auto eol=lf
 # named exactly, with a leading slash, so a file of the user's beside it or
 # with the same name elsewhere is left alone.
 /.cursor/rules/search-routing.mdc text=auto eol=lf
-/.obsidian/app.json               text=auto eol=lf
 /06-Resources/Dex_System/Background_Processing_Guide.md text=auto eol=lf
 /06-Resources/Dex_System/Calendar_Setup.md              text=auto eol=lf
 /06-Resources/Dex_System/Dex_Jobs_to_Be_Done.md         text=auto eol=lf

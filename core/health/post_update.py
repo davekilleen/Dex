@@ -49,6 +49,38 @@ def _proof_record_refresh_needed(vault_root: Path) -> bool:
         return False
 
 
+def _obsidian_hide_list_removed(vault_root: Path, state: dict[str, object]) -> bool:
+    """Notice-only: this update removed an unedited .obsidian/app.json.
+
+    Releases stopped shipping that file, and the update deletes a retired file
+    nobody changed. It is not put back automatically, because an undo refuses
+    when a file the update deleted exists again.
+    """
+    settings = vault_root / ".obsidian/app.json"
+    try:
+        if settings.exists() or not any(settings.parent.iterdir()):
+            return False
+        from core.lifecycle.engine import load_adoption_receipt
+
+        transaction_id = state["ledger_state"]["adopted"]["dex-release"]["tx_id"]
+        receipt = load_adoption_receipt(vault_root, transaction_id)
+        return any(
+            written.path == ".obsidian/app.json" for written in receipt.files_written
+        )
+    except Exception:  # noqa: BLE001 - notice-only; never fail the canary
+        return False
+
+
+OBSIDIAN_HIDE_LIST_NOTICE = (
+    "Obsidian now shows Dex's own files in search and the graph, because this "
+    "update removed Dex's list of what to hide. None of your settings were in "
+    "that file. Once you are happy with this update, quit Obsidian and ask Dex to "
+    "run `python3 -m core.obsidian.generate_obsidian_config --hide-dex-folders` "
+    "to hide them again. Dex cannot undo this update after that unless you "
+    "delete .obsidian/app.json first."
+)
+
+
 def _dex_version(vault_root: Path) -> str | None:
     try:
         document = json.loads((vault_root / "package.json").read_text(encoding="utf-8"))
@@ -87,6 +119,7 @@ def run_canary(vault_root: str | Path) -> dict[str, object]:
         "ok": False,
         "error": None,
         "proof_record_refresh_needed": False,
+        "obsidian_hide_list_removed": False,
     }
     try:
         source_root = str(Path(__file__).resolve().parents[2])
@@ -100,6 +133,7 @@ def run_canary(vault_root: str | Path) -> dict[str, object]:
             raise RuntimeError("lifecycle read operations returned unexpected shapes")
         receipt["ok"] = True
         receipt["proof_record_refresh_needed"] = _proof_record_refresh_needed(root)
+        receipt["obsidian_hide_list_removed"] = _obsidian_hide_list_removed(root, state)
     except Exception as error:  # noqa: BLE001 - the canary's job is to report, not raise
         receipt["error"] = f"{type(error).__name__}: {error}"
     try:
@@ -129,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
             from core.lifecycle.release_anchor import proof_record_refresh_notice
 
             print(proof_record_refresh_notice())
+        if receipt.get("obsidian_hide_list_removed"):
+            print(OBSIDIAN_HIDE_LIST_NOTICE)
         return 0
     print(
         "Post-update check FAILED: this update applied, but Dex's plan/state "

@@ -168,7 +168,7 @@
       "path": ".obsidian",
       "kind": "dir",
       "ownership": "brain",
-      "note": "shipped Obsidian defaults; a user's live workspace state is untracked"
+      "note": "Obsidian's own settings; no release ships any, so updates leave a user's alone"
     },
     {
       "id": "brain-dot-scripts",

@@ -48,7 +48,8 @@ Already using Dex without Obsidian? No problem.
 Run `/dex-obsidian-setup` and we'll:
 1. Enable wiki link formatting
 2. Convert your existing notes (1-2 min for most vaults)
-3. Generate Obsidian config (optional)
+3. Generate Obsidian config, which also hides Dex's own files from Obsidian's
+   search and graph (optional)
 4. Start the sync daemon (optional)
 
 Dex asks before converting. A person or company name becomes a link when it has a
