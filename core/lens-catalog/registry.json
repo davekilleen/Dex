@@ -4754,8 +4754,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/dex-obsidian-setup/SKILL.md",
-        "sha256": "450029453cfb1f28a3c0e07c6f1ef62528473c7e580fb900a36205022172c63c",
-        "byte_size": 5990
+        "sha256": "8325e90cb404446c3e05ec8d9f370525b4320762cfb6902230fc03ab2569a384",
+        "byte_size": 6041
       },
       "value": "Turn on Obsidian mode and migrate the vault to wiki links.",
       "jobs_served": [
