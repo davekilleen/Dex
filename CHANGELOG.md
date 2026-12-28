@@ -73,6 +73,16 @@ every remaining tool broken, even though it had never tried them.
   health check itself.
 
 ### The deep health check works when your Dex folder is reached through a folder shortcut
+### Redoing your setup leaves your analytics choice alone
+
+Running `/reset` or `/change-job` could switch the saved analytics preference on
+when you had never set it, and setup told Dex to record you as opted in again.
+Nothing was sent, because Dex has nowhere to send it yet.
+
+**What this fixes for you:** redoing your setup no longer changes anything about
+analytics. If you turned it off, it stays off.
+
+### Dex can add to a week you started by hand
 
 If your Dex folder — or your home folder above it, such as one kept on a second
 drive — is reached through a shortcut-style linked folder, the deep scan in
