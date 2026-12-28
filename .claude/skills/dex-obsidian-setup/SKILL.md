@@ -24,12 +24,13 @@ Read `System/user-profile.yaml` and check `obsidian_mode` field.
 Say: "This will enable **Obsidian mode** in your Dex vault:
 
 **What changes:**
-- Example: `John_Doe` → `[[John_Doe]]`
-- Plain person and company names in your notes become wiki links
+- Example: John Doe → `[[John_Doe|John Doe]]`, which opens the page and still reads John Doe
+- Plain person and company names in your notes become wiki links when they have a page
 
 **What stays the same:**
 - File structure (PARA folders)
 - Task titles, task codes, and written-out page paths
+- Headings, and the details at the top of a page
 - Existing links
 - All MCP functionality
 

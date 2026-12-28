@@ -9,6 +9,24 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Obsidian mode links the names you actually write
+
+Turning on Obsidian mode only linked a person or company if your note spelled
+the name with an underscore, the way the page's file is named. A note that said
+Priya Nair was left alone, so most folders gained few links or none.
+
+**What this fixes for you:**
+
+* **Names with spaces become links.** Priya Nair now opens that page, and your
+  note still reads Priya Nair. Company names work the same way.
+* **Longer names are not mistaken for shorter ones.** Priya Nair-Smith is not
+  linked to Priya Nair's page.
+* **What Dex reads stays as written.** Headings and the details at the top of a
+  page are left alone, along with your task names.
+
+If you already turned on Obsidian mode, run `/dex-obsidian-setup` again after you
+update to add the missing links.
+
 ### Updates go through after Obsidian has saved your folder
 
 If you use Obsidian, Dex could refuse your yes to an update, however many times

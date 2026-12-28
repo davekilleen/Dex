@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from core.entity_engine.contract import _FIELD_LABELS, parse_entity_page
 from core.mcp.work_server import parse_tasks_file
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -228,3 +229,107 @@ def test_confirmed_migration_finishes_without_keyboard_or_mac_tools(tmp_path: Pa
     assert _git(vault, "show", "HEAD:00-Inbox/Handoff.md").stdout == (
         "Ask Aurora_Health for an update.\n"
     )
+
+
+def test_names_written_with_spaces_link_to_pages_named_with_underscores(tmp_path: Path) -> None:
+    """DES-6201: a note says Priya Nair, her page is Priya_Nair.md, and the two are linked."""
+    vault = tmp_path / "vault"
+    for page in (
+        "05-Areas/People/External/Priya_Nair.md",
+        "05-Areas/People/Internal/Rita Lee.md",
+        "05-Areas/Companies/Aurora.md",
+        "05-Areas/Companies/Aurora_Health.md",
+    ):
+        _write(vault / page, "A page.\n")
+    note = vault / "00-Inbox/Meetings/2026-12-01/renewal.md"
+    _write(note, """\
+Priya Nair's team at Aurora Health met Rita Lee, not Aurora.
+Priya_Nair wrote to Priya Nair-Smith, Mary-Priya Nair and Priya Nair Shah.
+Notes: 00-Inbox/Meetings/2026-12-01 - Aurora Health renewal.md
+
+| Who | Company |
+|-----|---------|
+| Priya Nair | Aurora Health |
+
+After the table, Priya Nair | Aurora Health agreed.
+""")
+    _commit_vault(vault)
+
+    result = _migrate(vault, "--yes")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    migrated = note.read_text(encoding="utf-8")
+    assert migrated == """\
+[[Priya_Nair|Priya Nair]]'s team at [[Aurora_Health|Aurora Health]] met [[Rita Lee]], not [[Aurora]].
+[[Priya_Nair]] wrote to Priya Nair-Smith, Mary-Priya Nair and Priya Nair Shah.
+Notes: 00-Inbox/Meetings/2026-12-01 - Aurora Health renewal.md
+
+| Who | Company |
+|-----|---------|
+| [[Priya_Nair\\|Priya Nair]] | [[Aurora_Health\\|Aurora Health]] |
+
+After the table, [[Priya_Nair|Priya Nair]] | [[Aurora_Health|Aurora Health]] agreed.
+"""
+
+    result = _migrate(vault, "--yes")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert note.read_text(encoding="utf-8") == migrated
+
+
+def test_dex_reads_the_same_details_after_names_are_linked(tmp_path: Path) -> None:
+    """DES-6201: linking spaced names leaves what Dex reads from pages and tasks unchanged."""
+    vault = tmp_path / "vault"
+    people = vault / "05-Areas/People/External"
+    _write(vault / "05-Areas/Companies/Aurora_Health.md", "# Aurora Health\n")
+    current = people / "Priya_Nair.md"
+    _write(current, """\
+---
+type: person
+name: Priya Nair
+company: Aurora Health
+---
+# Priya Nair
+
+<!-- Contacts at Aurora Health -->
+Runs renewals at Aurora Health.
+""")
+    older = people / "Omar_Diaz.md"
+    _write(older, """\
+# Omar Diaz
+
+## Overview
+
+| Field | Value |
+|-------|-------|
+| **Role** | Adviser to Priya Nair |
+| **Company** | Aurora Health |
+
+## Notes
+
+Introduced by Priya Nair.
+""")
+    labelled = people / "Rita_Lee.md"
+    details = "".join(
+        f"| **{label.title()}** | Aurora Health |\n**{label.title()}:** Aurora Health\n" for label in _FIELD_LABELS
+    )
+    _write(labelled, "# Rita Lee\n\n" + details)
+    tasks = vault / "03-Tasks/Tasks.md"
+    task_text = """\
+# Tasks
+
+- [ ] Send the quote to Priya Nair ^task-20261201-001
+  - Pillar: Growth | Source: Aurora Health | Priority: P1
+"""
+    _write(tasks, task_text)
+    _commit_vault(vault)
+    before = [parse_entity_page(page) for page in (current, older)]
+    assert [page["company"] for page in before] == ["Aurora Health", "Aurora Health"]
+
+    result = _migrate(vault, "--yes")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    assert [parse_entity_page(page) for page in (current, older)] == before
+    assert "Runs renewals at [[Aurora_Health|Aurora Health]]." in current.read_text(encoding="utf-8")
+    assert "Introduced by [[Priya_Nair|Priya Nair]]." in older.read_text(encoding="utf-8")
+    assert labelled.read_text(encoding="utf-8") == "# Rita Lee\n\n" + details
+    assert tasks.read_text(encoding="utf-8") == task_text
