@@ -7,6 +7,8 @@ All notable changes to Dex will be documented in this file.
 
 ---
 
+## [1.97.38] — Obsidian mode works from chat, a reset keeps your settings, weekly priorities land in the right place, and Obsidian users on 1.97.37 have a way to get this update (2026-12-28)
+
 ### If you are on 1.97.37 and use Obsidian, do this to get this update
 
 Dex 1.97.37 can refuse your yes to this update, however many times you try.
