@@ -56,10 +56,43 @@ _EXISTING_LINK = re.compile(
     r'|\b[A-Za-z][A-Za-z0-9+.-]{1,30}://[^\s<>\[\]|]+'
 )
 # Dex returns the checkbox text as the task title; adding wiki markup changes it.
-_TASK_LINE = re.compile(r'^[ \t]*-[ \t]*\[[ bBsSxX/]\][^\n]*', re.MULTILINE)
+_TASK_LINE = re.compile(r'^[ \t]*[-*+][ \t]*\[[ bBsSxX/]\][^\n]*', re.MULTILINE)
+# Dex splits a task's detail line on "|", which a link with its own words adds.
+_TASK_DETAIL_LINE = re.compile(
+    r'^[ \t]+-[ \t]*(?:[^|\n]*\|)*?[ \t]*'
+    r'(?:Pillar|Priority|Weekly priority|Due|Source|Project|Goal|Next up)[ \t]*:[^\n]*',
+    re.MULTILINE | re.IGNORECASE,
+)
+# "[[" starts a list in the settings block, so a link there makes it unreadable.
+_FRONTMATTER = re.compile(r'\A\ufeff?---[ \t]*\n.*?^(?:---|\.\.\.)[ \t]*$', re.MULTILINE | re.DOTALL)
+# Dex reads page names and goals from headings, and links can point at a heading.
+_HEADING_LINE = re.compile(r'^ {0,3}#{1,6}[ \t][^\n]*', re.MULTILINE)
+_COMMENT = re.compile(r'<!--.*?-->', re.DOTALL)
+# The details Dex reads from a person or company page. The entity engine owns the
+# list; importing it here would need PyYAML, which a plain python3 may not have.
+_PAGE_DETAIL_LINE = re.compile(
+    r'^[ \t]*(?:\|[ \t]*|[-*][ \t]+)?(?:\*\*)?[ \t]*'
+    r'(?:type|name|role|(?:job[ \t]+)?title|company(?:[ \t]+page)?|organi[sz]ation'
+    r'|works[ \t]+at|emails?|aliases|location|last[ \t]+interaction(?:[ \t]+date)?'
+    r'|i[ \t]+owe[ \t]+(?:date|this(?:[ \t]+by)?)'
+    r'|waiting[ \t]+on[ \t]+(?:date|until|them(?:[ \t]+until)?)'
+    r'|website|domains?|status|stage|industry|tags)'
+    r'[ \t]*(?::?(?:\*\*)?[ \t]*\||(?:\*\*)?[ \t]*:)[^\n]*',
+    re.MULTILINE | re.IGNORECASE,
+)
+_TABLE = re.compile(
+    r'^[^\n]*\n'
+    r'(?=[^\n]*\|)[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$'
+    r'(?:\n(?=[^\n]*\S)[^\n]*)*',
+    re.MULTILINE,
+)
 _TASK_ANCHOR = re.compile(r'\^task-\d{8}-\d{3,}\b')
 _PATH_CHAR = r'[^\s\x00<>\[\]`"\']'
 _MARKDOWN_PATH = re.compile(rf'(?<!{_PATH_CHAR}){_PATH_CHAR}+\.md\b', re.IGNORECASE)
+# A path to a dated note or into a vault folder may hold spaces before its ".md".
+_SPACED_PATH = re.compile(
+    r'(?<![\w-])(?:\d{2}-[A-Z]\w*[\\/]|\d{4}-\d{2}-\d{2} - )[^\n\[\]\0]*?\.md\b'
+)
 _BRACKETED_WORDS = re.compile(r'\[(?P<label>[^\[\]\n]+)\]')
 # The NUL edges keep a name that touches a set-aside span at a word boundary.
 _SET_ASIDE = re.compile('\0SET_ASIDE_(\\d+)\0')
@@ -72,6 +105,11 @@ def _entity_files(directory: Path):
     for entity_file in directory.rglob('*.md'):
         if entity_file.name.casefold() != 'readme.md':
             yield entity_file
+
+
+def _is_entity_page(path: Path) -> bool:
+    """True for a page in the People or Companies folder."""
+    return path.relative_to(BASE_DIR).parts[1:2] in {('People',), ('Companies',)}
 
 
 def _is_migratable_markdown(path: Path) -> bool:
@@ -127,17 +165,73 @@ def _normalize_label(label: str) -> str:
     return ' '.join(label.split()).casefold()
 
 
-def convert_references_in_file(content: str, person_idx: dict, 
-                               project_idx: dict, company_idx: dict) -> Tuple[str, int]:
-    """Convert plain text references to wiki links. Returns (new_content, num_changes)"""
+def _link_targets(person_idx: dict, company_idx: dict) -> Tuple[dict, set]:
+    """Map each way a page's name is written to its file name.
+
+    Also returns the people's names written with spaces.
+    """
+    stems = dict.fromkeys((*person_idx, *company_idx))
+    targets = {stem: stem for stem in stems}
+    for stem in stems:
+        # A page whose own file name has the spaces keeps that name.
+        targets.setdefault(' '.join(stem.replace('_', ' ').split()), stem)
+    targets.pop('', None)
+    spoken_people = {
+        name for name, stem in targets.items() if stem in person_idx and name != stem
+    }
+    return targets, spoken_people
+
+
+def _link_names(content: str, person_idx: dict, company_idx: dict) -> Tuple[str, int]:
+    """Link every page name left in the text. Returns (new_content, num_changes)"""
+    targets, spoken_people = _link_targets(person_idx, company_idx)
+    # Longest first, in one pass, so "Aurora Health" is never linked as "Aurora"
+    # and a new link is never read again.
+    names = sorted((name for name in targets if name in content), key=lambda name: (-len(name), name))
+    if not names:
+        return content, 0
+    tables = [match.span() for match in _TABLE.finditer(content)]
+    hyphenated, next_word = re.compile(r'-\w'), re.compile(r'[ \t]+(\w)')
     changes = 0
-    
-    # Skip fenced blocks, inline code spans and existing links.
+
+    def link(match):
+        nonlocal changes
+        name = match[0]
+        target = targets[name]
+        if target != name:
+            # "Priya Nair-Smith" is someone else.
+            if content[:match.start()].endswith('-') or hyphenated.match(content, match.end()):
+                return name
+            # So is "Priya Nair Smith"; auto-link-people.cjs applies the same rule.
+            following = next_word.match(content, match.end())
+            if name in spoken_people and following and following[1].isupper():
+                return name
+        changes += 1
+        if target == name:
+            return f'[[{name}]]'
+        # An unescaped "|" would end the table cell.
+        in_table = any(start <= match.start() < end for start, end in tables)
+        divider = '\\|' if in_table else '|'
+        return f'[[{target}{divider}{name}]]'
+
+    pattern = rf"(?<!\[\[)\b(?:{'|'.join(map(re.escape, names))})\b(?!\]\])"
+    return re.sub(pattern, link, content), changes
+
+
+def convert_references_in_file(content: str, person_idx: dict,
+                               project_idx: dict, company_idx: dict,
+                               *, entity_page: bool = False) -> Tuple[str, int]:
+    """Convert plain text references to wiki links. Returns (new_content, num_changes)
+
+    entity_page marks a person or company page, whose details Dex reads back.
+    """
+    # Skip the settings block, fenced blocks, inline code spans and existing links.
     spans = []
     def set_aside(match):
         spans.append(match.group(0))
         return f"\0SET_ASIDE_{len(spans)-1}\0"
     
+    content = _FRONTMATTER.sub(set_aside, content)
     content = re.sub(r'```.*?```', set_aside, content, flags=re.DOTALL)
     content = re.sub(
         r'(?P<ticks>`+).*?(?P=ticks)',
@@ -159,8 +253,14 @@ def convert_references_in_file(content: str, person_idx: dict,
             content,
         )
     
+    content = _COMMENT.sub(set_aside, content)
+    content = _HEADING_LINE.sub(set_aside, content)
+    if entity_page:
+        content = _PAGE_DETAIL_LINE.sub(set_aside, content)
     content = _TASK_LINE.sub(set_aside, content)
+    content = _TASK_DETAIL_LINE.sub(set_aside, content)
     content = _TASK_ANCHOR.sub(set_aside, content)
+    content = _SPACED_PATH.sub(set_aside, content)
     # Spaces are ambiguous in prose; actual page names let us protect them
     # without swallowing the surrounding words as part of the path.
     spaced_paths = set()
@@ -174,10 +274,7 @@ def convert_references_in_file(content: str, person_idx: dict,
         content = re.sub(rf'(?<![\w.-])(?:{names})\b', set_aside, content, flags=re.IGNORECASE)
     content = _MARKDOWN_PATH.sub(set_aside, content)
 
-    for name in dict.fromkeys((*person_idx, *company_idx)):
-        pattern = rf'(?<!\[\[)\b({re.escape(name)})\b(?!\]\])'
-        content, count = re.subn(pattern, r'[[\1]]', content)
-        changes += count
+    content, changes = _link_names(content, person_idx, company_idx)
 
     # A link's words can hold a code span, so a restored span is restored in turn.
     def restore(text):
@@ -300,7 +397,8 @@ def migrate_vault(dry_run: bool = False, *, yes: bool = False) -> int:
         try:
             content = md_file.read_text()
             new_content, changes = convert_references_in_file(
-                content, person_idx, project_idx, company_idx
+                content, person_idx, project_idx, company_idx,
+                entity_page=_is_entity_page(md_file),
             )
             
             if changes > 0:

@@ -118,7 +118,7 @@ function attendeeNames(metadata) {
 }
 
 function wikilinkNames(text) {
-  return [...text.matchAll(/\[\[([^\]|#]+)(?:\|[^\]]+)?\]\]/g)]
+  return [...text.matchAll(/\[\[([^\]|#\\]+)(?:\\?\|[^\]]+)?\]\]/g)]
     .map((match) => path.basename(match[1].trim(), '.md'))
     .filter((name) => name.includes('_'));
 }
