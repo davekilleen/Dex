@@ -68,6 +68,15 @@ that had already finished setup.
   it refused, so you can simply run `/reset` or `/change-job` again. Settings you
   do not answer again stay as they are.
 
+### Redoing your setup leaves your analytics choice alone
+
+Running `/reset` or `/change-job` could switch the saved analytics preference on
+when you had never set it, and setup told Dex to record you as opted in again.
+Nothing was sent, because Dex has nowhere to send it yet.
+
+**What this fixes for you:** redoing your setup no longer changes anything about
+analytics. If you turned it off, it stays off.
+
 ### Dex can add to a week you started by hand
 
 If you had typed a priority into your week yourself, asking Dex to add another

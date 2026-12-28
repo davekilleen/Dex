@@ -713,6 +713,11 @@ Want to connect Granola now with `/granola-setup`, then set up manual or automat
 
 **This is shown for ALL new users during onboarding.**
 
+**Skip this whole section during `/reset` or `/change-job`.** Say nothing about
+analytics, and leave `System/usage_log.md` and the `analytics` settings exactly as
+they are. Redoing setup is not a choice about analytics, and must not undo an
+earlier opt-out.
+
 Say: "One last thing: Dex can save a preference to share anonymous feature-usage counts later — things like 'ran /daily-plan' or 'created a task'. Nothing is sent, because no usage relay is configured. Names, notes, and conversations are never part of those counts. Say 'turn off Dex analytics' if you do not want that preference saved."
 
 Then:
