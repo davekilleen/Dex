@@ -915,7 +915,6 @@
 .github/workflows/release.yml
 .github/workflows/windows-install.yml
 .gitignore
-.obsidian/app.json
 .scripts/auto-link-people.cjs
 .scripts/check-anthropic-changelog.cjs
 .scripts/com.dex.changelog-checker.plist
@@ -1514,6 +1513,7 @@ core/tests/test_daily_plans_location.py
 core/tests/test_detect_flaky_tests_gate.py
 core/tests/test_dev_only_leftovers.py
 core/tests/test_dex_277_skill_contract.py
+core/tests/test_dex_improve_plan_path.py
 core/tests/test_dex_improvements_server.py
 core/tests/test_dex_lens_catalog_generation.py
 core/tests/test_dex_produced_release_identity.py
@@ -1707,6 +1707,7 @@ core/tests/test_release_tree_matches_tag.py
 core/tests/test_release_workflows_draft_first.py
 core/tests/test_reminders_eventkit_script.py
 core/tests/test_reminders_host.py
+core/tests/test_replaced_claude_lines.py
 core/tests/test_reroute_people.py
 core/tests/test_reset_carry_forward.py
 core/tests/test_resume_export_safety.py
@@ -1762,6 +1763,7 @@ core/tests/test_update_bridge_historic_compatibility.py
 core/tests/test_update_checker.py
 core/tests/test_update_checker_failure_cause.py
 core/tests/test_update_checker_real_installs.py
+core/tests/test_update_from_1_97_37_obsidian.py
 core/tests/test_update_journey_protocol.py
 core/tests/test_update_rollback_journey.py
 core/tests/test_usage_tracking.py
@@ -1769,6 +1771,7 @@ core/tests/test_user_report_batch_instruction_contract.py
 core/tests/test_vault_folders.py
 core/tests/test_wave3_mature_skill_amendments.py
 core/tests/test_wave3_role_skill_contracts.py
+core/tests/test_web_artifacts_builder_scripts.py
 core/tests/test_week_review_clear_completed_tasks_instruction_contract.py
 core/tests/test_windows_binary_credential_trust_writes.py
 core/tests/test_windows_fresh_install_guide.py
@@ -1806,6 +1809,7 @@ core/update/establish_baseline.py
 core/update/journey-protocol-v1.json
 core/update/journey_protocol.py
 core/update/reanchor_cli.py
+core/update/replaced_claude_lines.py
 core/utils/__init__.py
 core/utils/apple_mail_health.py
 core/utils/automation_ownership.py
