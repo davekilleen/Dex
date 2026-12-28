@@ -2,7 +2,9 @@
 
 import inspect
 import os
+import select
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -345,22 +347,52 @@ def test_a_chosen_folder_is_checked_against_one_download(tmp_path: Path) -> None
     assert (result.returncode, result.stdout) == (0, ""), result.stderr
 
 
+def _run_at_terminal(script: Path, typed: str, cwd: Path, **env: str) -> tuple[int, str]:
+    """Runs a script on a real terminal, which its prompts read from."""
+    import pty  # Its import fails on Windows, which must still collect this file.
+
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.chdir(cwd)
+        os.execvpe("bash", ["bash", str(script)], {**ENV, **env})
+    os.write(terminal, typed.encode())
+    shown = b""
+    while select.select([terminal], [], [], 120)[0]:
+        try:
+            chunk = os.read(terminal, 4096)
+        except OSError:  # Linux reports a closed terminal as an error.
+            break
+        if not chunk:
+            break
+        shown += chunk
+    else:
+        os.kill(pid, signal.SIGKILL)
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), shown.decode(errors="replace")
+
+
 def test_guided_setup_refuses_a_notes_folder_instead_of_asking_again(tmp_path: Path) -> None:
     work = tmp_path / "work"
     work.mkdir()
     folder = _notes(work)
+    official = _official(work)
+    # Outside a checkout, as a downloaded installer is, so setup asks where to go.
+    installer = shutil.copy2(INSTALLER, tmp_path / INSTALLER.name)
+    path = _tools_that_stop_setup(tmp_path)
+    before = _snapshot(work)
 
-    result = _run(
-        "bash",
-        "-c",
-        '. "$1"; dex_read_tty() { REPLY="$CHOSEN"; }; dex_choose_target',
-        "bash",
-        INSTALLER,
-        CHOSEN=str(folder),
+    # Enter at the welcome, then the notes folder at "Where should Dex live?".
+    status, shown = _run_at_terminal(
+        installer,
+        f"\n{folder}\n",
+        cwd=folder,
         HOME=str(tmp_path),
-        DEX_INSTALL_LIB_ONLY="1",
-        **_official(work),
+        PATH=path,
+        CI="",
+        DEX_INSTALL_NONINTERACTIVE="",
+        **official,
     )
 
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "not an untouched copy of Dex" in result.stdout
+    assert status == 1, shown
+    assert "not an untouched copy of Dex" in shown
+    assert "set Dex up in a new empty folder" in shown
+    assert _snapshot(work) == before
