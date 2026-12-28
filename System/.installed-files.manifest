@@ -326,6 +326,7 @@
 .claude/hooks/tests/hook-harness.test.cjs
 .claude/hooks/tests/input-contract.test.cjs
 .claude/hooks/tests/integration-concierge.test.cjs
+.claude/hooks/tests/mcp-scope-advice.test.cjs
 .claude/hooks/tests/meeting-queue-check.test.cjs
 .claude/hooks/tests/post-meeting-person-update.test.cjs
 .claude/hooks/tests/safety-guard-settings.test.cjs
@@ -942,6 +943,7 @@
 .scripts/meeting-intel/__tests__/capture-calendar-identity.test.cjs
 .scripts/meeting-intel/__tests__/company-domains.test.cjs
 .scripts/meeting-intel/__tests__/contacts-state.test.cjs
+.scripts/meeting-intel/__tests__/entity-creation-company.test.cjs
 .scripts/meeting-intel/__tests__/entity-creation.test.cjs
 .scripts/meeting-intel/__tests__/entity-phase.test.cjs
 .scripts/meeting-intel/__tests__/gardener.test.cjs
@@ -1054,6 +1056,7 @@ core/backup/install_backup_job.py
 core/backup/restore_vault.py
 core/capabilities.py
 core/context/__init__.py
+core/context/goal_progress.py
 core/context/person_context.py
 core/context/session_boot.py
 core/customization_migration/__init__.py
@@ -1167,14 +1170,11 @@ core/integrations/connection-manager/presence.cjs
 core/integrations/connection-manager/presence.test.cjs
 core/integrations/connection-manager/token-store.cjs
 core/integrations/detect.py
-core/integrations/google/setup.py
 core/integrations/granola_paths.cjs
 core/integrations/granola_paths.py
 core/integrations/integration-concierge.cjs
-core/integrations/notion/setup.py
 core/integrations/pipedrive/pipedrive_server.py
 core/integrations/post_update_check.py
-core/integrations/slack/setup.py
 core/integrations/task_sync.py
 core/lens-catalog/enriched-registry.json
 core/lens-catalog/registry.json
@@ -1261,10 +1261,15 @@ core/mcp/scripts/check_reminders_permission.py
 core/mcp/scripts/onboarding_entity_offer.cjs
 core/mcp/scripts/reminders_eventkit.py
 core/mcp/session_memory_server.py
+core/mcp/tests/conftest.py
 core/mcp/tests/test_customization_migration_server.py
 core/mcp/tests/test_data_integrity.py
 core/mcp/tests/test_onboarding_entity_offer.py
+core/mcp/tests/test_onboarding_reset_completed_vault.py
 core/mcp/tests/test_onboarding_server.py
+core/mcp/tests/test_onboarding_session_save_failure.py
+core/mcp/tests/test_onboarding_session_survives_failed_save.py
+core/mcp/tests/test_work_server_reply_cap.py
 core/mcp/update_checker.py
 core/mcp/work_server.py
 core/meeting_capture_match.py
@@ -1332,11 +1337,15 @@ core/ritual_intelligence/transcript_reconcile.py
 core/ritual_intelligence/transcript_store.py
 core/runtime/paths.cjs
 core/soft_promise.py
+core/task_page_refs.py
 core/tests/__init__.py
 core/tests/brain-vault-migrator-integration.test.cjs
 core/tests/brain-vault-migrator-unit.test.cjs
 core/tests/byte_mode_helpers.py
+core/tests/ci-process-timing/report.py
+core/tests/ci-process-timing/sitecustomize.py
 core/tests/conftest.py
+core/tests/diff_gate_helpers.py
 core/tests/fixtures/byte-mode/activation.crlf.json
 core/tests/fixtures/byte-mode/event.crlf.json
 core/tests/fixtures/byte-mode/receipt.crlf.json
@@ -1372,7 +1381,9 @@ core/tests/fixtures/entity_pages/render-company.input.json
 core/tests/fixtures/entity_pages/render-person.expected.md
 core/tests/fixtures/entity_pages/render-person.input.json
 core/tests/fixtures/google_workspace_mcp_pair.py
+core/tests/fixtures/google_workspace_mcp_stand_in.py
 core/tests/fixtures/granola/windows-data-dir/Local State
+core/tests/fixtures/npx_tool_tree.py
 core/tests/fixtures/release-catalog-v1.96.2-historic-shape.json
 core/tests/fixtures/release-catalog-v1.96.2-installed-files.manifest
 core/tests/fixtures/release-catalog-v1.96.2-tag-split.json
@@ -1414,7 +1425,11 @@ core/tests/fixtures/vault/System/user-profile-template.yaml
 core/tests/fixtures/vault/System/user-profile.yaml
 core/tests/lifecycle_test_helpers.py
 core/tests/provision-working-week.test.cjs
+core/tests/session_vault.py
 core/tests/support/__init__.py
+core/tests/support/qmd-off/qmd
+core/tests/support/qmd_doctor.py
+core/tests/support/stand_in_program.py
 core/tests/support/vault_builder.py
 core/tests/sync-folder-detector.test.cjs
 core/tests/test_action_dates.py
@@ -1455,6 +1470,7 @@ core/tests/test_calendar_provider_routing_instruction_contract.py
 core/tests/test_calendar_server.py
 core/tests/test_calendar_skill_degradation_instruction_contract.py
 core/tests/test_capabilities.py
+core/tests/test_career_finished_work.py
 core/tests/test_career_promotion_readiness.py
 core/tests/test_chatgpt_work_host.py
 core/tests/test_ci_concurrency_never_cancels_main.py
@@ -1464,6 +1480,7 @@ core/tests/test_commitments_extract.py
 core/tests/test_commitments_skill.py
 core/tests/test_company_domains.py
 core/tests/test_company_index.py
+core/tests/test_company_page_refresh.py
 core/tests/test_confirm_goal_link.py
 core/tests/test_conflict_resolution.py
 core/tests/test_contact_suggest.py
@@ -1509,6 +1526,7 @@ core/tests/test_diff_gate_fetch.py
 core/tests/test_distribution_artifacts.py
 core/tests/test_docs_bridge.py
 core/tests/test_doctor.py
+core/tests/test_doctor_git_on_windows.py
 core/tests/test_doctor_platform_support.py
 core/tests/test_doctor_transition_capsules.py
 core/tests/test_entity_engine.py
@@ -1523,6 +1541,7 @@ core/tests/test_feedback_client_script.py
 core/tests/test_feedback_sweep.py
 core/tests/test_feedback_trigger_routing.py
 core/tests/test_file_lock.py
+core/tests/test_find_tasks_for_page.py
 core/tests/test_first_run_trigger.py
 core/tests/test_fiscal_year_goal_anchors.py
 core/tests/test_fixture_vault.py
@@ -1544,6 +1563,7 @@ core/tests/test_harness_portability.py
 core/tests/test_harness_registry.py
 core/tests/test_harness_safety_gates.py
 core/tests/test_harness_safety_parity.py
+core/tests/test_harness_safety_shell_writes.py
 core/tests/test_harness_session_context.py
 core/tests/test_health_compatibility.py
 core/tests/test_health_doctor_ref.py
@@ -1560,13 +1580,17 @@ core/tests/test_helper_release_install.py
 core/tests/test_helper_universal_build.py
 core/tests/test_historic_fleet_darwin_workflow.py
 core/tests/test_history_hygiene.py
+core/tests/test_hook_doc_drift.py
+core/tests/test_hook_test_delta.py
 core/tests/test_hooks_gitignore.py
 core/tests/test_initiative_kickoff_skill.py
 core/tests/test_install_adoption_python.py
 core/tests/test_install_beginner_flow.py
 core/tests/test_install_convergence.py
+core/tests/test_install_download_keeps_release_bytes.py
 core/tests/test_install_harness_detection.py
 core/tests/test_install_windows.py
+core/tests/test_installed_qmd_stays_unused.py
 core/tests/test_instructed_tools_gate.py
 core/tests/test_instruction_honesty.py
 core/tests/test_integration_credentials.py
@@ -1602,15 +1626,23 @@ core/tests/test_local_git.py
 core/tests/test_macos_privacy_helper.py
 core/tests/test_manifest_lifecycle_paths.py
 core/tests/test_manual_note_match.py
+core/tests/test_mcp_lifecycle_default_command.py
+core/tests/test_mcp_lifecycle_exit.py
 core/tests/test_mcp_lifecycle_forward.py
+core/tests/test_mcp_lifecycle_npx_tools.py
+core/tests/test_mcp_lifecycle_session_records.py
+core/tests/test_mcp_lifecycle_stop.py
+core/tests/test_mcp_lifecycle_stubborn_tool.py
 core/tests/test_mcp_registration_lifecycle.py
 core/tests/test_mcp_servers.py
 core/tests/test_mcp_session_lifecycle.py
 core/tests/test_mcp_stdio_startup.py
+core/tests/test_mcp_tests_alone_spare_home_vault.py
 core/tests/test_mcp_tool_behavior.py
 core/tests/test_meeting_attribution.py
 core/tests/test_meeting_capture_calendar_match.py
 core/tests/test_meeting_closeout_skill.py
+core/tests/test_meeting_context_related_notes.py
 core/tests/test_meeting_prep_calendar_journey.py
 core/tests/test_meeting_record_contract.py
 core/tests/test_meeting_source_instruction_contract.py
@@ -1619,6 +1651,7 @@ core/tests/test_messy_vault_parsers.py
 core/tests/test_no_deprecated_models.py
 core/tests/test_nudge_calendar.py
 core/tests/test_obsidian_preserve_config.py
+core/tests/test_obsidian_setup_chat_journey.py
 core/tests/test_obsidian_sync_installer.py
 core/tests/test_obsidian_wikilink_migration.py
 core/tests/test_onboarding_calendar.py
@@ -1646,9 +1679,13 @@ core/tests/test_provision_parity.py
 core/tests/test_provision_python_selection.py
 core/tests/test_provision_transaction.py
 core/tests/test_python311_dataclass_defaults.py
+core/tests/test_qmd_no_unasked_download.py
 core/tests/test_qmd_query_grep_fallback.py
+core/tests/test_qmd_query_search_results.py
+core/tests/test_qmd_timeout_cleanup.py
 core/tests/test_reanchor_cli.py
 core/tests/test_relationship_radar_skill.py
+core/tests/test_relationship_wikilink_stems.py
 core/tests/test_relationships_feed.py
 core/tests/test_release_anchor.py
 core/tests/test_release_anchor_generation.py
@@ -1662,6 +1699,7 @@ core/tests/test_release_fleet.py
 core/tests/test_release_fleet_acceptance.py
 core/tests/test_release_fleet_executor.py
 core/tests/test_release_fleet_failure_diagnostics.py
+core/tests/test_release_line_ending_rules.py
 core/tests/test_release_notes_sweep.py
 core/tests/test_release_publish_draft_first.py
 core/tests/test_release_tag_uniqueness.py
@@ -1690,13 +1728,22 @@ core/tests/test_skill_delegated_gathering.py
 core/tests/test_skill_disable_guidance.py
 core/tests/test_skill_freshness.py
 core/tests/test_skill_integrity.py
+core/tests/test_skills_create_mcp_setup_passes_startup_check.py
+core/tests/test_skills_google_workspace_setup_registers_and_starts.py
+core/tests/test_skills_instruction_sections_survive_update.py
+core/tests/test_skills_integrate_mcp_setup_registers_and_starts.py
+core/tests/test_skills_npx_connectors_start_through_wrapper.py
+core/tests/test_skills_setup_keys_stay_out_of_the_conversation.py
 core/tests/test_smoke.py
 core/tests/test_smoke_automation.py
+core/tests/test_smoke_journeys_on_windows.py
 core/tests/test_soft_promise_detection.py
 core/tests/test_soft_promise_hook.py
 core/tests/test_split_probe_regression.py
+core/tests/test_stand_in_program_python_path_with_space.py
 core/tests/test_sync_daemon.py
 core/tests/test_task_id_not_reused_after_archive.py
+core/tests/test_task_id_remembered_counter.py
 core/tests/test_task_id_rollover.py
 core/tests/test_task_source_refs.py
 core/tests/test_task_sync.py
@@ -1713,6 +1760,7 @@ core/tests/test_trusted_mcp_safety.py
 core/tests/test_update_anchor_binds_release_manifest_digest.py
 core/tests/test_update_bridge_historic_compatibility.py
 core/tests/test_update_checker.py
+core/tests/test_update_checker_failure_cause.py
 core/tests/test_update_checker_real_installs.py
 core/tests/test_update_journey_protocol.py
 core/tests/test_update_rollback_journey.py
@@ -1723,6 +1771,7 @@ core/tests/test_wave3_mature_skill_amendments.py
 core/tests/test_wave3_role_skill_contracts.py
 core/tests/test_week_review_clear_completed_tasks_instruction_contract.py
 core/tests/test_windows_binary_credential_trust_writes.py
+core/tests/test_windows_fresh_install_guide.py
 core/tests/test_windows_install_workflow.py
 core/tests/test_wispr_auth.py
 core/tests/test_wispr_client.py
@@ -1778,6 +1827,7 @@ core/utils/freshness.py
 core/utils/health_session.py
 core/utils/health_telemetry.py
 core/utils/history_hygiene.py
+core/utils/installed_version.py
 core/utils/integration_credentials.py
 core/utils/launch_agents.py
 core/utils/learning_routing.py
@@ -1813,6 +1863,7 @@ core/utils/tracked_ignored.py
 core/utils/trust_registry.py
 core/utils/update_verifier.py
 core/utils/validators.py
+core/utils/windows_job.py
 core/utils/working_week.py
 core/vault_folders.py
 core/vault_selection.py
@@ -1842,6 +1893,7 @@ docs/assets/dex-hero.gif
 docs/automation-ownership-contract.md
 docs/backup-restore.md
 docs/calendar-performance.md
+docs/changelog-style.md
 docs/credential-remediation.md
 docs/customization-migration-threat-model.md
 docs/dex-doctor-spec.md
@@ -1869,6 +1921,7 @@ docs/release-channels-build-infrastructure.md
 docs/release-fleet-acceptance.md
 docs/solutions/architecture-patterns/trust-engine-and-verification-methodology.md
 docs/solutions/connection-manager-live-account-gate.md
+docs/solutions/managed-runner-github-access.md
 docs/specs/windows-support-and-security.md
 docs/superpowers/plans/2026-07-12-task-sync-bridge.md
 docs/superpowers/plans/2026-07-23-conflict-resolution-ux.md
@@ -1889,6 +1942,7 @@ docs/support/upgrade-platform-matrix.md
 docs/testing-governance.md
 docs/testing-hardening-merge-runbook.md
 docs/transaction-core-design.md
+docs/windows-fresh-install.md
 env.example
 install.ps1
 install.sh
@@ -1935,6 +1989,7 @@ packages/dex-agent-plugin/metadata/harnesses/registry.json
 packages/dex-agent-plugin/plugin.json
 packages/dex-agent-plugin/runtime/core/__init__.py
 packages/dex-agent-plugin/runtime/core/context/__init__.py
+packages/dex-agent-plugin/runtime/core/context/goal_progress.py
 packages/dex-agent-plugin/runtime/core/context/person_context.py
 packages/dex-agent-plugin/runtime/core/context/session_boot.py
 packages/dex-agent-plugin/runtime/core/gates/__init__.py
@@ -2263,6 +2318,7 @@ scripts/check-founder-content.py
 scripts/check-founder-content.sh
 scripts/check-hashed-python-requirements.sh
 scripts/check-instructed-tools.py
+scripts/check-integration-template-state.py
 scripts/check-intel-mac-cp314-wheels.sh
 scripts/check-path-consistency.sh
 scripts/check-path-contract-usage.sh
@@ -2277,6 +2333,7 @@ scripts/check-tau-removal.py
 scripts/check-test-delta.sh
 scripts/check-tracked-ignored.py
 scripts/check_release_assets.py
+scripts/compose-release-gitattributes.py
 scripts/compose-vault-gitignore.py
 scripts/configure-branch-protection.sh
 scripts/connections-consumer-smoke.mjs
@@ -2284,6 +2341,7 @@ scripts/connections-contract-validation.mjs
 scripts/detect-flaky-tests.sh
 scripts/dex_state.py
 scripts/dex_update_bridge.py
+scripts/diff-gate-test-pattern.sh
 scripts/founder-content-allowlist.txt
 scripts/generate-agents-skills.py
 scripts/generate-architecture-inventory.py

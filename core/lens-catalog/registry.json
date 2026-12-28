@@ -4630,8 +4630,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/dex-improve/SKILL.md",
-        "sha256": "af56b1ecc9fcd9b7f65e319959ca8ef09ab7d2672bd9bfe14795ab21697f5394",
-        "byte_size": 11294
+        "sha256": "ea1b3ca372bde08b78bea12a3933153e32f3d84ef4478e67267ea76598e6b698",
+        "byte_size": 11342
       },
       "value": "Workshop one improvement idea into an implementation plan.",
       "jobs_served": [
@@ -4754,8 +4754,8 @@
       "source": {
         "kind": "active-skill",
         "path": ".claude/skills/dex-obsidian-setup/SKILL.md",
-        "sha256": "e90c147f38fb1cc56eb59ae33570d57f9b4396884deb39dbf1e126abdb2ba993",
-        "byte_size": 5865
+        "sha256": "450029453cfb1f28a3c0e07c6f1ef62528473c7e580fb900a36205022172c63c",
+        "byte_size": 5990
       },
       "value": "Turn on Obsidian mode and migrate the vault to wiki links.",
       "jobs_served": [
