@@ -7,6 +7,89 @@ All notable changes to Dex will be documented in this file.
 
 ---
 
+### Obsidian setup keeps your task names and finishes in chat
+
+Turning on Obsidian mode could add stray brackets to task names and file paths,
+and the conversion could stop waiting for a key press in chat.
+
+**What this fixes for you:**
+
+* **Your task names and file paths stay as written.** Plain person and company
+  names in notes still become clickable links.
+* **One confirmation is enough.** Once you say yes in chat, Dex can convert your
+  notes without asking you to press Enter or needing a Mac notification.
+
+### Turning on Obsidian mode no longer breaks the links you already have
+
+Turning on Obsidian mode puts `[[ ]]` around the names of your people, projects
+and companies. It did that inside links too, so a link to someone's page, such
+as a contact on a company page, stopped opening it.
+
+**What this fixes for you:** links you already have open the same note as
+before. Plain names still become links.
+
+Links that an earlier switch to Obsidian mode already broke are not repaired.
+
+### Turning on Obsidian no longer fails on the settings step
+
+The last optional step of `/dex-obsidian-setup` told people to run a command that always failed, so the recommended Obsidian settings were never written.
+
+**What this fixes for you:**
+
+* **The documented command now works from your notes folder.** Follow step 5 as written and Dex writes the Obsidian settings. You do not need a workaround.
+* **The previous one-liner works too.** If you already copied the old command, that also generates the settings now.
+
+### A reset keeps your settings in a folder Dex Desktop made
+
+If Dex Desktop set up your folder, running `/reset` or `/change-job` rebuilt
+your profile from the new answers alone. Settings you were not asked about, such
+as your time zone, working hours and journal choice, went blank, and no copy was
+kept.
+
+**What this fixes for you:** everything you do not answer again now stays as it
+was, and rooms you turned off stay off. The same goes for a meeting tool or
+notes folder you picked while setting up for the first time. Dex takes a
+snapshot of your settings first, checks the result against it, and can put it
+back. If Dex cannot read your saved settings, it stops instead of writing over
+them. Settings an earlier reset already blanked are not brought back.
+
+### Dex can add to a week you started by hand
+
+If you had typed a priority into your week yourself, asking Dex to add another
+one failed, and nothing was saved. Dex expected every priority to carry the
+small label it adds to the ones it writes.
+
+**What this fixes for you:**
+
+* **New priorities are saved next to yours.** Dex leaves your lines as you wrote
+  them and gives the new one the next number.
+* **Numbered notes are left out of the count.** A numbered list elsewhere on the
+  page no longer looks like extra priorities for the week.
+* **Older weeks can be labelled safely.** If you ask Dex to add its labels to
+  priorities you typed, it now finishes, and keeps any goal link or done mark on
+  the same line.
+
+### Your first priority of the week goes where you expect it
+
+A new week page comes with three blank lines, numbered 1 to 3, for your
+priorities. When you asked Dex to add one, it left those lines empty and wrote
+the priority further down, below the dividing line.
+
+**What this fixes for you:**
+
+* **New priorities fill the blank lines in order.** The first goes on line 1,
+  the next on line 2, and so on.
+* **Lines you have filled in yourself stay as you wrote them.** Dex uses the
+  next blank one.
+* **A fourth priority joins the other three.** Once the three lines are full,
+  Dex adds the next one right under them, above the dividing line, and still
+  reminds you that the list is meant to stay at three.
+* **Deleting the blank lines does not move your list.** If you removed the
+  three numbered lines, Dex starts the list again in the same place, above the
+  dividing line.
+
+---
+
 ## [1.97.37] — Calendar and Reminders can ask on your Mac even when you are in VS Code (2026-11-23)
 
 Inside VS Code or the Claude app, the Mac often never asked for Calendar or Reminders permission, so those features looked broken or simply vanished.
