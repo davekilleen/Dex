@@ -20,6 +20,19 @@ looked at anything, and report that the checkup itself had failed.
   once, not once for every check.
 * **Checks get their time to run.** Preparing that copy no longer eats into the
   few seconds each check is allowed.
+### Dex gives back the lines an older update took out of CLAUDE.md
+
+If you had typed your own instructions into the CLAUDE.md file, outside the
+section marked as yours, updating from an older version of Dex could replace the
+file and leave them out. Dex said nothing.
+
+**What this fixes for you:**
+
+* **Dex tells you.** After you update, or the next time you start a session, Dex
+  shows you the lines that went missing. This includes folders that updated a
+  while ago and still have the copy Dex saved.
+* **You decide.** Say yes and Dex adds them to your own instructions, where
+  updates keep them. Say no and it stops asking. The saved copy stays put.
 
 ### Dex updates again after Obsidian has saved its settings
 
