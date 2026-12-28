@@ -143,6 +143,18 @@ def run_canary(vault_root: str | Path) -> dict[str, object]:
     return receipt
 
 
+def _print_replaced_claude_lines(vault_root: Path) -> None:
+    """Say what the update just removed from CLAUDE.md, in the same session."""
+    try:
+        from core.update.replaced_claude_lines import notice
+
+        text = notice(vault_root.resolve())
+        if text:
+            print(text)
+    except Exception:  # noqa: BLE001 - notice-only; never fail the canary
+        return
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         parser = argparse.ArgumentParser(description=__doc__)
@@ -165,12 +177,14 @@ def main(argv: list[str] | None = None) -> int:
             print(proof_record_refresh_notice())
         if receipt.get("obsidian_hide_list_removed"):
             print(OBSIDIAN_HIDE_LIST_NOTICE)
+        _print_replaced_claude_lines(args.vault)
         return 0
     print(
         "Post-update check FAILED: this update applied, but Dex's plan/state "
         f"doors did not open afterwards ({receipt['error']}). Run /dex-doctor now, "
         "before anything else relies on this install."
     )
+    _print_replaced_claude_lines(args.vault)
     return 1
 
 

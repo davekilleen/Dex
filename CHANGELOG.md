@@ -9,6 +9,20 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Dex gives back the lines an older update took out of CLAUDE.md
+
+If you had typed your own instructions into the CLAUDE.md file, outside the
+section marked as yours, updating from an older version of Dex could replace the
+file and leave them out. Dex said nothing.
+
+**What this fixes for you:**
+
+* **Dex tells you.** After you update, or the next time you start a session, Dex
+  shows you the lines that went missing. This includes folders that updated a
+  while ago and still have the copy Dex saved.
+* **You decide.** Say yes and Dex adds them to your own instructions, where
+  updates keep them. Say no and it stops asking. The saved copy stays put.
+
 ### The full checkup finishes on slower Windows computers
 
 On a slow Windows computer, Dex's full checkup could give up before it had
