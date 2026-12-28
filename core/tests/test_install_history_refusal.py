@@ -380,11 +380,12 @@ def test_guided_setup_refuses_a_notes_folder_instead_of_asking_again(tmp_path: P
     path = _tools_that_stop_setup(tmp_path)
     before = _snapshot(work)
 
-    # Enter at the welcome, then the notes folder at "Where should Dex live?".
+    # Enter at the welcome, then the notes folder at the folder question. It starts
+    # outside that folder: setup that never asks takes the folder it started in.
     status, shown = _run_at_terminal(
         installer,
         f"\n{folder}\n",
-        cwd=folder,
+        cwd=work,
         HOME=str(tmp_path),
         PATH=path,
         CI="",
@@ -392,7 +393,8 @@ def test_guided_setup_refuses_a_notes_folder_instead_of_asking_again(tmp_path: P
         **official,
     )
 
-    assert status == 1, shown
-    assert "not an untouched copy of Dex" in shown
-    assert "set Dex up in a new empty folder" in shown
+    _, _, after_question = shown.partition("Where should Dex live?")
+    assert "not an untouched copy of Dex" in after_question, shown
+    assert "set Dex up in a new empty folder" in after_question
+    assert status == 1
     assert _snapshot(work) == before
