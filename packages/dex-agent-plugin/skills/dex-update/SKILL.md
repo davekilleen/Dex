@@ -70,6 +70,11 @@ separate errand: tell the user plainly that the update applied but something
 is wrong underneath, and run `/dex-doctor` now. Never report the update as
 complete while the canary is failing.
 
+One part of that output is an instruction to you, not text to paste: a block
+headed "Lines an update removed from CLAUDE.md". An updater installed before
+1.97.8 replaced the file and took lines the person had written in it. Follow the
+block: tell them, show the lines, and change nothing before they answer.
+
 Newly written `.claude/skills/*/SKILL.md` files are live in this session.
 The host slash list may still omit them until the next session; that does not
 make them unavailable. If the user asks for a skill that now has a SKILL.md
