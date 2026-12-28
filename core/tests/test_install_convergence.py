@@ -49,6 +49,7 @@ def _install_fixture(
     if scenario == "post-split":
         (root / ".git").mkdir()
         (root / ".dex" / "brain.git").mkdir(parents=True)
+        (root / ".dex" / "pre-split-archive.git").mkdir()
         (root / "System" / ".dex").mkdir()
         # What a finished conversion leaves, which setup checks.
         (root / "System" / ".dex" / "migration-v2-state.json").write_text(

@@ -691,12 +691,11 @@ dex_history_is_official() {
     # Git only warns about a ref it cannot read. Keeping the warning among the
     # names makes the comparison below fail on it.
     named=$(git -C "$target" for-each-ref --format='%(objectname)' 2>&1 \
-        && git -C "$target" log -g --all --format=%H 2>&1) || return 1
+        && git -C "$target" rev-list --no-walk --reflog HEAD 2>&1) || return 1
     mirror=$(mktemp -d) || return 2
     if git clone --quiet --bare --filter=tree:0 \
             https://github.com/davekilleen/dex.git "$mirror" >/dev/null 2>&1; then
-        # shellcheck disable=SC2086
-        unknown=$(printf '%s\n' $named | git -C "$mirror" rev-list --max-count=1 --stdin --not --all 2>/dev/null) \
+        unknown=$(printf '%s\n' "$named" | git -C "$mirror" rev-list --max-count=1 --stdin --not --all 2>/dev/null) \
             && [ -z "$unknown" ] && answer=0
     else
         answer=2
@@ -710,6 +709,7 @@ dex_history_is_official() {
 dex_is_converted() {
     local brain="$1/.dex/brain.git" topology="$1/System/.dex/topology.json"
     [ -d "$brain" ] && [ ! -L "$brain" ] && [ ! -L "$1/.dex" ] && [ ! -e "$1/.dex/vault-staging.git" ] \
+        && [ -d "$1/.dex/pre-split-archive.git" ] && [ ! -L "$1/.dex/pre-split-archive.git" ] \
         && grep -q '^  "status": "complete"' "$1/System/.dex/migration-v2-state.json" 2>/dev/null \
         && grep -q '"topology": *"brain-vault-split"' "$topology" 2>/dev/null \
         && grep -q '"vaultGitDir": *"\.git"' "$topology" \
@@ -718,7 +718,7 @@ dex_is_converted() {
         && grep -q '"role": *"vault"' "$1/.git/dex-vault-v2" 2>/dev/null \
         && grep -q '"role": *"brain"' "$brain/dex-brain-v2" 2>/dev/null \
         && git -C "$1" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 \
-        && git --git-dir="$brain" rev-parse -q --verify refs/dex/installed >/dev/null 2>&1
+        && git --git-dir="$brain" rev-parse -q --verify 'refs/dex/installed^{commit}' >/dev/null 2>&1
 }
 
 # Prints why setup must not write into a folder, and fails when it may. Git
@@ -1404,6 +1404,8 @@ if [ "${DEX_INSTALL_LIB_ONLY:-}" = "1" ] || [ "${DEX_SUPPORT_LIB_ONLY:-}" = "1" 
 fi
 
 # install.ps1 asks for this folder check alone, so both installers share one set of rules.
+# It asks only a script that carries the next line: an older one would run setup.
+# Dex history preflight protocol 1
 if [ -n "${DEX_CHECK_TARGET:-}" ]; then
     check_target="$DEX_CHECK_TARGET"
     if command -v cygpath >/dev/null 2>&1; then

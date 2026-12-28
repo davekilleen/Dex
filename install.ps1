@@ -261,12 +261,11 @@ function Get-DexGitBash {
 
 # The rules live in the shell installer alone, so the two installers cannot differ.
 function Stop-DexOnForeignHistory {
-    param([Parameter(Mandatory = $true)][string]$Target)
+    param([Parameter(Mandatory = $true)][string]$Target, [string]$Rules)
     $bash = Get-DexGitBash
-    $rules = if ($PSScriptRoot) { Join-Path $PSScriptRoot "install.sh" }
-    if ($bash -and $rules -and (Test-Path -LiteralPath $rules)) {
+    if ($bash -and $Rules) {
         $env:DEX_CHECK_TARGET = $Target
-        & $bash $rules
+        & $bash $Rules
         $status = $LASTEXITCODE
         $env:DEX_CHECK_TARGET = $null
         if ($status -ne 0) {
@@ -369,10 +368,13 @@ if ($env:DEX_INSTALL_DIR) {
     $env:DEX_INSTALL_DIR = $target
 }
 $bash = Get-DexGitBash
-# The shell installer checks the folder before it writes anything, so a handoff
-# to it needs no check here. Every other route is checked before it starts.
-if (-not ($Root -and $bash -and (Test-Path -LiteralPath (Join-Path $Root "install.sh")))) {
-    Stop-DexOnForeignHistory -Target $target
+# A shell installer that holds the rules checks the folder before it writes, so a
+# handoff to it needs no check here. Every other route is checked before it starts.
+$candidate = if ($PSScriptRoot) { Join-Path $PSScriptRoot "install.sh" }
+$rules = if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf) -and
+    (Select-String -LiteralPath $candidate -SimpleMatch -Quiet '# Dex history preflight protocol 1')) { $candidate }
+if (-not ($bash -and $rules -and $Root -and (Join-Path $Root "install.sh") -eq $rules)) {
+    Stop-DexOnForeignHistory -Target $target -Rules $rules
 }
 if (-not $Root) {
     $Root = Install-DexRepository -Target $target

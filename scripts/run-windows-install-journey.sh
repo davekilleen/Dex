@@ -287,6 +287,26 @@ run_install_ps1_negative() {
       ;;
   esac
   assert_ps1_vault_unsplit_and_unchanged "$dest_unix" "$before_file"
+
+  # A current install.ps1 run on an older download, whose own shell installer
+  # has no history check and must never be reached.
+  local wrapper_win wrapper_unix
+  wrapper_win="$(windows_vault_path install-ps1-wrapper)"
+  wrapper_unix="$(unix_path "$wrapper_win")"
+  mkdir -p "$wrapper_unix"
+  cp ./install.ps1 ./install.sh "$wrapper_unix/"
+  echo 'echo "older installer ran"' > ./install.sh
+  write_folder_listing "$dest_unix" "$before_file"
+  set +e
+  output="$(pwsh -NoProfile -NonInteractive -File "$wrapper_win/install.ps1" </dev/null 2>&1)"
+  status=$?
+  set -e
+  printf '%s\n' "$output"
+  if [ "$status" -ne 1 ] || [[ "$output" != *"$PROVENANCE_REFUSAL"* ]]; then
+    echo "install.ps1 must check an older download's history itself" >&2
+    exit 1
+  fi
+  assert_ps1_vault_unsplit_and_unchanged "$dest_unix" "$before_file"
 }
 
 # A supported folder, set up from PowerShell without a prompt.

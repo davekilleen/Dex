@@ -115,6 +115,15 @@ def _unreadable_ref(work: Path) -> Path:
     return folder
 
 
+def _detached_without_reflog(work: Path) -> Path:
+    """A commit that only a detached HEAD names, in a folder that kept no reflog."""
+    folder = _clone(work)
+    _git(folder, "switch", "-q", "--detach")
+    _commit(folder)
+    shutil.rmtree(folder / ".git" / "logs")
+    return folder
+
+
 def _stale_tracking_ref(work: Path) -> Path:
     folder = _notes(work)
     _git(folder, "remote", "add", "origin", OFFICIAL)
@@ -172,6 +181,13 @@ def _copied_install(work: Path, vault: Path) -> Path:
     return folder
 
 
+def _restored_without_archive(work: Path, vault: Path) -> Path:
+    """A converted folder restored without the history kept from before the split."""
+    folder = _converted(work, vault)
+    shutil.rmtree(folder / ".dex" / "pre-split-archive.git")
+    return folder
+
+
 def _zip_rerun(work: Path) -> Path:
     """A ZIP download set up once: a journal and no Git history."""
     folder = _download(work / "zip")
@@ -212,8 +228,11 @@ def _check(folder: Path, work: Path) -> subprocess.CompletedProcess[str]:
     return _run("bash", INSTALLER, DEX_CHECK_TARGET=str(folder), **_official(work))
 
 
-def _snapshot(root: Path) -> dict[Path, bytes | None]:
-    return {path: path.read_bytes() if path.is_file() else None for path in root.rglob("*")}
+def _snapshot(root: Path) -> dict[Path, str | bytes | None]:
+    return {
+        path: os.readlink(path) if path.is_symlink() else path.read_bytes() if path.is_file() else None
+        for path in root.rglob("*")
+    }
 
 
 @pytest.mark.parametrize(
@@ -224,6 +243,8 @@ def _snapshot(root: Path) -> dict[Path, bytes | None]:
         (_own_tag, "not an untouched copy of Dex"),
         (_own_commit_reset, "not an untouched copy of Dex"),
         (_unreadable_ref, "not an untouched copy of Dex"),
+        (_detached_without_reflog, "not an untouched copy of Dex"),
+        (_restored_without_archive, "unfinished or does not match"),
         (_stale_tracking_ref, "not an untouched copy of Dex"),
         (_inside_repository, "inside a larger Git repository"),
         (_checkout_inside_repository, "inside a larger Git repository"),
