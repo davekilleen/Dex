@@ -1,3 +1,0 @@
-#!/bin/sh
-# Stands in for an installed qmd during tests; core/tests/session_vault.py says why.
-exit 1

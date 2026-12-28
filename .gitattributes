@@ -1,7 +1,3 @@
-# scripts/compose-release-gitattributes.py writes the lines between the two
-# "release rules" markers as a release's whole .gitattributes. Everything
-# after the closing marker serves Dex's own development and never ships.
-# >>> release rules
 # Line endings (issue #256): Dex verifies the exact bytes of its own files
 # against the release. The installed-files manifest is bound to the release
 # catalog, catalog items declare per-file payload hashes (.claude/skills/**),
@@ -66,53 +62,3 @@ System/Beta_Communications/** text=auto eol=lf
 .agents/skills/*-custom/** -text
 core/mcp-custom/** -text
 core/mcp-premium/** -text
-# <<< release rules
-
-# Portable skill trees are byte-for-byte generated mirrors. Some canonical
-# Markdown deliberately uses two trailing spaces for a hard line break, and a
-# few vendored scripts preserve upstream whitespace. Keep `git diff --check`
-# useful for authored code without rewriting those owned source bytes here.
-.agents/skills/** whitespace=-trailing-space
-packages/dex-agent-plugin/skills/** whitespace=-trailing-space
-
-# Every change adds its entry at the top of the changelog, so git keeps both
-# sides instead of reporting a conflict. The leading slash leaves a user's own
-# CHANGELOG.md files alone. Limits: docs/changelog-style.md.
-/CHANGELOG.md merge=union
-
-# This fixture's CRLF bytes are the point of its test — never convert it.
-core/tests/fixtures/entity_pages/09-crlf.md -text
-
-# Exclude dev-only files from git archive (ZIP downloads)
-# Mirrors .distignore — keep both in sync
-
-.logs/                export-ignore
-extensions/tau-mirror/ export-ignore
-.github/               export-ignore
-.ci/                    export-ignore
-pyproject.toml          export-ignore
-requirements-dev.txt    export-ignore
-vitest.config.mjs       export-ignore
-.husky/                 export-ignore
-core/tests/             export-ignore
-core/mcp/tests/         export-ignore
-core/migrations/tests/  export-ignore
-core/integrations/connection-manager/*.test.cjs export-ignore
-core/integrations/connection-manager/hardening.child.cjs export-ignore
-.claude/hooks/tests/    export-ignore
-.scripts/meeting-intel/__tests__/ export-ignore
-CONTRIBUTING.md         export-ignore
-DISTRIBUTION_READY.md   export-ignore
-/scripts/               export-ignore
-.claude/skills/dex-orient/ export-ignore
-.ao-issue.md            export-ignore
-.distignore             export-ignore
-.codex/                 export-ignore
-.obsidianignore         export-ignore
-_import/                export-ignore
-bun.lock                export-ignore
-memory/                 export-ignore
-
-# The historical catalog blob contained a NUL sentinel. Force the one cleanup
-# diff to remain reviewable as text; subsequent blobs are ordinary UTF-8.
-core/integrations/connection-manager/catalog.cjs diff
