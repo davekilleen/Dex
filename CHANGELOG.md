@@ -7,7 +7,7 @@ All notable changes to Dex will be documented in this file.
 
 ---
 
-## Unreleased
+## [1.97.39] — Obsidian mode links names written with spaces, updates go through after Obsidian saves its settings, lost CLAUDE.md lines come back, and many repairs (2026-12-28)
 
 ### Dex gives back the lines an older update took out of CLAUDE.md
 
