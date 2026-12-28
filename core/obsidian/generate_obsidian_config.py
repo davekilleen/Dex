@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate Obsidian config optimized for Dex"""
+import argparse
 import sys
 from pathlib import Path
 
@@ -8,6 +9,39 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.obsidian.preserve_config import write_obsidian_json
+
+# No release may ship .obsidian/app.json. Dex 1.97.37 refuses every update that
+# carries it once Obsidian has saved the file, so the list lives here instead.
+DEX_FOLDERS_TO_HIDE = [
+    "core/",
+    "docs/",
+    "packages/",
+    "extensions/",
+    "scripts/",
+    "mcp-servers/",
+    "node_modules/",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "DISTRIBUTION_READY.md",
+    "LICENSE",
+    "package.json",
+    "package-lock.json",
+    "pyproject.toml",
+    "requirements.txt",
+    "install.sh",
+    "env.example",
+]
+
+
+def hide_dex_folders(vault_path: Path) -> None:
+    """Add only the list of Dex's own files, for a folder that lost it."""
+    backup = write_obsidian_json(
+        vault_path / ".obsidian" / "app.json",
+        {"userIgnoreFilters": DEX_FOLDERS_TO_HIDE},
+    )
+    print("✅ Obsidian will hide Dex's own files. Settings you already had are kept.")
+    if backup is not None:
+        print(f"   - Backup saved: {backup.name}")
 
 
 def generate_config(vault_path: Path):
@@ -25,6 +59,7 @@ def generate_config(vault_path: Path):
     write(
         "app.json",
         {
+            "userIgnoreFilters": DEX_FOLDERS_TO_HIDE,
             "alwaysUpdateLinks": True,
             "newLinkFormat": "shortest",
             "useMarkdownLinks": False,
@@ -116,5 +151,15 @@ def generate_config(vault_path: Path):
 
 if __name__ == '__main__':
     import os
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--hide-dex-folders",
+        action="store_true",
+        help="only hide Dex's own files in Obsidian; change no other setting",
+    )
+    args = parser.parse_args()
     vault_path = Path(os.environ.get('VAULT_PATH', Path.cwd()))
-    generate_config(vault_path)
+    if args.hide_dex_folders:
+        hide_dex_folders(vault_path)
+    else:
+        generate_config(vault_path)

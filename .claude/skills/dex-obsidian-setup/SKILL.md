@@ -73,6 +73,7 @@ Update `System/user-profile.yaml` to set `obsidian_mode: true`:
 
 Ask: "Want me to generate an Obsidian configuration optimized for Dex? This includes:
 - Recommended settings (wiki link format, auto-update links)
+- Dex's own files hidden from search and the graph
 - Hotkeys for common actions (Cmd+G for graph view)
 - Workspace layout (file explorer + backlinks)
 

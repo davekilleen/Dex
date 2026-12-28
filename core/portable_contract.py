@@ -159,7 +159,7 @@ RULES: tuple[Rule, ...] = (
     _r("brain-agents", ".agents", "dir", "brain"),
     _r("brain-cursor", ".cursor", "dir", "brain"),
     _r("brain-obsidian", ".obsidian", "dir", "brain",
-       "shipped Obsidian defaults; a user's live workspace state is untracked"),
+       "Obsidian's own settings; no release ships any, so updates leave a user's alone"),
     _r("brain-github", ".github", "dir", "brain"),
     _r("brain-ci", ".ci", "dir", "brain",
        "CI shard-balance data; dev-only, stripped from releases via .distignore"),
