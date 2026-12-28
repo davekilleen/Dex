@@ -133,3 +133,41 @@ def test_bundle_gives_only_parcel_the_parser_version_it_can_read(
     after = json.loads((tmp_path / "package.json").read_text(encoding="utf-8"))
     assert after.get("pnpm", {}).get("overrides") == package_after
     assert (tmp_path / ".pnpmfile.cjs").read_text(encoding="utf-8") == OWN_HOOK
+
+
+EARLIER_PARCELRC = """{
+  "extends": "@parcel/config-default",
+  "resolvers": ["parcel-resolver-tspaths", "..."]
+}
+"""
+OWN_PARCELRC = '{ "extends": "@parcel/config-default" }\n'
+
+
+# Intent: the finished page showed every imported picture as broken.
+@pytest.mark.parametrize("existing", [None, EARLIER_PARCELRC], ids=["new-project", "config-from-an-earlier-version"])
+def test_bundle_installs_and_configures_what_puts_images_in_the_page(tmp_path: Path, existing: str | None) -> None:
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "index.html").write_text(VITE_INDEX, encoding="utf-8")
+    if existing:
+        (tmp_path / ".parcelrc").write_text(existing, encoding="utf-8")
+
+    calls = _run("bundle-artifact.sh", cwd=tmp_path)
+
+    config = json.loads((tmp_path / ".parcelrc").read_text(encoding="utf-8"))
+    images = "*.{png,jpg,jpeg,webp,gif,avif,svg}"
+    assert config["transformers"][images] == ["...", "@parcel/transformer-inline-string"]
+    assert config["optimizers"][images] == ["...", "@parcel/optimizer-data-url"]
+    # pnpm hides packages the project did not add itself, so Parcel cannot load any other.
+    installed = next(call for call in calls if call[0] == "add")
+    pipelines = [config["resolvers"], *config["transformers"].values(), *config["optimizers"].values()]
+    assert {plugin for pipeline in pipelines for plugin in pipeline} - {"..."} <= set(installed)
+
+
+def test_bundle_keeps_a_parcel_config_the_project_wrote(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "index.html").write_text(VITE_INDEX, encoding="utf-8")
+    (tmp_path / ".parcelrc").write_text(OWN_PARCELRC, encoding="utf-8")
+
+    _run("bundle-artifact.sh", cwd=tmp_path)
+
+    assert (tmp_path / ".parcelrc").read_text(encoding="utf-8") == OWN_PARCELRC
