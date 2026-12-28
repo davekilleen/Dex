@@ -49,15 +49,33 @@ echo "📦 Installing bundling dependencies..."
 # pnpm 12 exits non-zero over Parcel's skipped build scripts, which the prebuilt
 # binaries make unnecessary.
 pnpm add -D --config.strict-dep-builds=false \
-  parcel @parcel/config-default parcel-resolver-tspaths html-inline
+  parcel @parcel/config-default parcel-resolver-tspaths html-inline \
+  @parcel/transformer-inline-string @parcel/optimizer-data-url
 
-# Create Parcel config with tspaths resolver
-if [ ! -f ".parcelrc" ]; then
-  echo "🔧 Creating Parcel configuration with path alias support..."
+# Parcel's own config turns an imported image into an empty object, and its
+# "url:" form points at a file the single page does not carry, so images go into
+# the page as data URLs. The "bundle-text:" and "data-url:" lines keep the image
+# rule off those two forms: it would encode the first and encode the second twice.
+# EARLIER_PARCELRC is what this script used to write. A project that still has it
+# unchanged gets the new config; any other .parcelrc is the project's own.
+EARLIER_PARCELRC='{
+  "extends": "@parcel/config-default",
+  "resolvers": ["parcel-resolver-tspaths", "..."]
+}'
+if [ ! -f ".parcelrc" ] || [ "$(cat .parcelrc)" = "$EARLIER_PARCELRC" ]; then
+  echo "🔧 Creating Parcel configuration with path alias and image support..."
   cat > .parcelrc << 'EOF'
 {
   "extends": "@parcel/config-default",
-  "resolvers": ["parcel-resolver-tspaths", "..."]
+  "resolvers": ["parcel-resolver-tspaths", "..."],
+  "transformers": {
+    "*.{png,jpg,jpeg,webp,gif,avif,svg}": ["...", "@parcel/transformer-inline-string"]
+  },
+  "optimizers": {
+    "bundle-text:*.svg": [],
+    "data-url:*.{png,jpg,jpeg,webp,gif,avif,svg}": ["@parcel/optimizer-data-url"],
+    "*.{png,jpg,jpeg,webp,gif,avif,svg}": ["...", "@parcel/optimizer-data-url"]
+  }
 }
 EOF
 fi

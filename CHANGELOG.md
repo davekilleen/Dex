@@ -9,6 +9,17 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Your pictures show up in the pages Dex builds
+
+When Dex built an interactive page that used pictures saved with the page's own
+files, every one of them appeared as a broken picture.
+
+**What this fixes for you:**
+
+* **Pictures are there when you open the page.** Photos, logos and drawings are
+  now stored inside the finished page, so they also show when you share it as a
+  single file.
+
 ### Interactive pages and improvement plans finish without a hitch
 
 Asking Dex to build an interactive page could end with nothing to open, and
