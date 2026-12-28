@@ -7,6 +7,26 @@ All notable changes to Dex will be documented in this file.
 
 ---
 
+## Unreleased
+
+### Setup no longer adds Dex to a folder with its own Git history
+
+If you set Dex up in a notes folder that you already back up with Git, setup
+copied its files in, failed near the end, and left them mixed into your backup.
+
+**What this fixes for you:**
+
+* **Setup stops before it starts.** In a folder with its own Git history, or
+  inside a larger Git repository, Dex says why and changes nothing.
+* **You are told what to do instead.** Set Dex up in a new empty folder.
+
+A new install and `/dex-update` work as before. The installer now also stops in
+a Dex download that has your own commits in it, or an unfinished setup. It needs
+a connection to check a downloaded copy against the official one. A folder where
+setup already stopped partway is not repaired by this change.
+
+---
+
 ## [1.97.39] — Obsidian mode links names written with spaces, updates go through after Obsidian saves its settings, lost CLAUDE.md lines come back, and many repairs (2026-12-28)
 
 ### Dex gives back the lines an older update took out of CLAUDE.md

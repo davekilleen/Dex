@@ -3,10 +3,10 @@
 # Git Bash on windows-latest. Each subcommand isolates its clone.
 set -euo pipefail
 
-PROVENANCE_REFUSAL='Dex could not prove that the local release branch contains only official release history'
+PROVENANCE_REFUSAL='This folder has Git history that is not an untouched copy of Dex'
 
 usage() {
-  echo "usage: $0 {install-cygwin-stub|install-msys-journey|install-ps1-negative|beginner-helpers}" >&2
+  echo "usage: $0 {install-cygwin-stub|install-msys-journey|install-ps1-negative|install-ps1-supported|beginner-helpers}" >&2
   exit 2
 }
 
@@ -45,7 +45,7 @@ ensure_official_release_ref() {
   if ! git -C "$dest" remote | grep -qx official; then
     git -C "$dest" remote add official https://github.com/davekilleen/Dex.git
   fi
-  # A shallow PR checkout has no origin/release. Fetch the full official
+  # A clone of the PR checkout has no origin/release. Fetch the full official
   # release branch (not depth-1: P8 walks parents and reports a broken link).
   # --update-shallow lets a shallow clone receive those parent objects.
   # Never copy a release ref from the CI workspace: a leg must not pass
@@ -65,6 +65,21 @@ clone_into() {
   mkdir -p "$(dirname "$dest_unix")"
   git clone --local --no-hardlinks "$GITHUB_WORKSPACE" "$dest_unix"
   ensure_official_release_ref "$dest_unix"
+  # Setup checks a folder's commits against the official download. A PR commit is
+  # in no official one, so Git itself is told to serve a stand-in that holds it.
+  local download="$dest_unix.download.git"
+  rm -rf "$download"
+  git clone --quiet --bare "$dest_unix" "$download"
+  # A bare clone of the stand-in copies only branches and tags.
+  git -C "$download" fetch --quiet --update-shallow "$dest_unix" \
+    '+refs/heads/*:refs/heads/fixture/heads/*' '+refs/remotes/*:refs/heads/fixture/remotes/*'
+  git -C "$download" update-ref refs/heads/under-test "$(git -C "$dest_unix" rev-parse HEAD)"
+  if command -v cygpath >/dev/null 2>&1; then
+    download="$(cygpath -m "$download")"
+  fi
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0="url.$download.insteadOf"
+  export GIT_CONFIG_VALUE_0=https://github.com/davekilleen/dex.git
 }
 
 # Official releases ship a generated catalog bound to that tree. A PR
@@ -107,103 +122,41 @@ run_install_sh() {
   OSTYPE="$ostype_value" bash ./install.sh </dev/null
 }
 
-write_tracked_listing() {
+# Everything in the folder, its Git data included: files, folders and links.
+write_folder_listing() {
   local root="$1"
   local out="$2"
   ROOT="$root" OUT="$out" python - <<'PY'
 from pathlib import Path
 import hashlib
 import os
-import subprocess
 
 root = Path(os.environ["ROOT"])
-out = Path(os.environ["OUT"])
-names = subprocess.check_output(
-    ["git", "-C", str(root), "ls-files", "-z"],
-    stderr=subprocess.STDOUT,
-).split(b"\0")
 lines = []
-for raw in names:
-    if not raw:
-        continue
-    rel = raw.decode("utf-8")
-    path = root / rel
-    if not path.is_file() or path.is_symlink():
-        continue
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    lines.append(f"{digest} {rel}")
-out.write_text("\n".join(sorted(lines)) + "\n", encoding="utf-8")
+for base, folders, files in os.walk(root):
+    for name in folders + files:
+        path = Path(base) / name
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            lines.append(f"link:{os.readlink(path)} {rel}")
+        elif path.is_dir():
+            lines.append(f"folder {rel}")
+        else:
+            lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()} {rel}")
+Path(os.environ["OUT"]).write_text("\n".join(sorted(lines)) + "\n", encoding="utf-8")
 PY
 }
 
+# install.ps1 refuses before it writes: nothing added, changed or removed.
 assert_ps1_vault_unsplit_and_unchanged() {
   local root="$1"
   local before="$2"
-  ROOT="$root" BEFORE="$before" python - <<'PY'
-from pathlib import Path
-import hashlib
-import os
-import subprocess
-import sys
-
-root = Path(os.environ["ROOT"])
-before = {}
-for line in Path(os.environ["BEFORE"]).read_text(encoding="utf-8").splitlines():
-    digest, rel = line.split(" ", 1)
-    before[rel] = digest
-
-# A completed or started split rewrites Git layout. Any of these means the
-# unofficial checkout was treated as installable.
-split_markers = (
-    Path(".dex/brain.git"),
-    Path("System/.dex/topology.json"),
-    Path(".dex/pre-split-archive.git"),
-)
-for marker in split_markers:
-    if (root / marker).exists():
-        print(f"vault split artifact present: {marker.as_posix()}", file=sys.stderr)
-        sys.exit(1)
-
-git_dir = root / ".git"
-if not git_dir.is_dir():
-    print("vault .git is no longer a directory; split may have started", file=sys.stderr)
-    sys.exit(1)
-
-# install.ps1 may rewrite dest-absolute path constants before the migrator
-# refuses. Every other tracked file must stay byte-for-byte identical.
-allowed_rewrite = {"core/paths.json"}
-changed = []
-for rel, digest in before.items():
-    path = root / rel
-    if not path.is_file():
-        changed.append(f"removed {rel}")
-        continue
-    now = hashlib.sha256(path.read_bytes()).hexdigest()
-    if now != digest and rel not in allowed_rewrite:
-        changed.append(f"changed {rel}")
-
-after_names = subprocess.check_output(
-    ["git", "-C", str(root), "ls-files", "-z"],
-).split(b"\0")
-for raw in after_names:
-    if not raw:
-        continue
-    rel = raw.decode("utf-8")
-    if rel in before or rel in allowed_rewrite:
-        continue
-    path = root / rel
-    if path.is_file() and not path.is_symlink():
-        changed.append(f"added tracked {rel}")
-
-if changed:
-    print(
-        "vault tracked files changed; expected byte-for-byte original files after provenance refusal:",
-        file=sys.stderr,
-    )
-    print("\n".join(changed), file=sys.stderr)
-    sys.exit(1)
-print("vault_unsplit_and_preexisting_bytes_unchanged=yes")
-PY
+  write_folder_listing "$root" "$before.after"
+  if ! diff "$before" "$before.after" >&2; then
+    echo "the folder changed; expected it untouched after the refusal" >&2
+    return 1
+  fi
+  echo "vault_unsplit_and_preexisting_bytes_unchanged=yes"
 }
 
 run_beginner_helpers() {
@@ -274,12 +227,15 @@ run_install_ps1_negative() {
   dest_unix="$(unix_path "$dest_win")"
   echo "vault_path_windows=$dest_win"
   echo "vault_path_unix=$dest_unix"
-  # Shallow PR clone only. Do not fetch official/release: this leg must
-  # prove install.ps1 refuses unofficial history and leaves the vault unsplit.
+  # Do not fetch official/release: this leg must prove install.ps1 refuses
+  # history it cannot show is official, and leaves the folder as it was.
   rm -rf "$dest_unix"
   mkdir -p "$(dirname "$dest_unix")"
   git clone --local --no-hardlinks "$GITHUB_WORKSPACE" "$dest_unix"
   cd "$dest_unix"
+  # On a push to main the checkout is an official commit, so add one that is not.
+  git -c user.name=fixture -c user.email=fixture@example.com \
+    commit --quiet --allow-empty -m "fixture: in no official history"
   if [ ! -f ./install.ps1 ]; then
     echo "install.ps1 is missing from this checkout. The PowerShell install path cannot be exercised until that file lands." >&2
     exit 1
@@ -289,19 +245,19 @@ run_install_ps1_negative() {
     exit 1
   fi
   before_file="$(unix_path "$(python -c "import os; from pathlib import Path; print(Path(os.environ['RUNNER_TEMP']) / 'install-ps1-before.txt')")")"
-  write_tracked_listing "$dest_unix" "$before_file"
+  write_folder_listing "$dest_unix" "$before_file"
   set +e
   output="$(pwsh -NoProfile -NonInteractive -File ./install.ps1 </dev/null 2>&1)"
   status=$?
   set -e
   printf '%s\n' "$output"
   echo "install_ps1_exit=$status"
-  if [ "$status" -eq 0 ]; then
-    echo "install.ps1 succeeded; this shallow PR checkout must refuse" >&2
+  if [ "$status" -ne 1 ]; then
+    echo "setup must exit 1: a checkout with no official history is refused" >&2
     exit 1
   fi
   case "$output" in
-    *"$PROVENANCE_REFUSAL"*)
+    *"$PROVENANCE_REFUSAL"*"set Dex up in a new empty folder"*)
       ;;
     *)
       echo "install.ps1 failed without the provenance refusal message" >&2
@@ -309,6 +265,64 @@ run_install_ps1_negative() {
       ;;
   esac
   assert_ps1_vault_unsplit_and_unchanged "$dest_unix" "$before_file"
+
+  # A setting that names another folder is refused before either is touched.
+  local elsewhere_win
+  elsewhere_win="$(windows_vault_path install-ps1-elsewhere)"
+  rm -rf "$(unix_path "$elsewhere_win")"
+  set +e
+  output="$(DEX_INSTALL_DIR="$elsewhere_win" pwsh -NoProfile -NonInteractive -File ./install.ps1 </dev/null 2>&1)"
+  status=$?
+  set -e
+  printf '%s\n' "$output"
+  if [ "$status" -ne 1 ] || [ -e "$(unix_path "$elsewhere_win")" ]; then
+    echo "setup must refuse a DEX_INSTALL_DIR other than its own folder" >&2
+    exit 1
+  fi
+  case "$output" in
+    *"DEX_INSTALL_DIR names a different folder"*) ;;
+    *)
+      echo "install.ps1 failed without naming DEX_INSTALL_DIR" >&2
+      exit 1
+      ;;
+  esac
+  assert_ps1_vault_unsplit_and_unchanged "$dest_unix" "$before_file"
+
+  # A current install.ps1 run on an older download, whose own shell installer
+  # has no history check and must never be reached.
+  local wrapper_win wrapper_unix
+  wrapper_win="$(windows_vault_path install-ps1-wrapper)"
+  wrapper_unix="$(unix_path "$wrapper_win")"
+  mkdir -p "$wrapper_unix"
+  cp ./install.ps1 ./install.sh "$wrapper_unix/"
+  echo 'echo "older installer ran"' > ./install.sh
+  write_folder_listing "$dest_unix" "$before_file"
+  set +e
+  output="$(pwsh -NoProfile -NonInteractive -File "$wrapper_win/install.ps1" </dev/null 2>&1)"
+  status=$?
+  set -e
+  printf '%s\n' "$output"
+  if [ "$status" -ne 1 ] || [[ "$output" != *"$PROVENANCE_REFUSAL"* ]]; then
+    echo "install.ps1 must check an older download's history itself" >&2
+    exit 1
+  fi
+  assert_ps1_vault_unsplit_and_unchanged "$dest_unix" "$before_file"
+}
+
+# A supported folder, set up from PowerShell without a prompt.
+run_install_ps1_supported() {
+  local dest_win dest_unix
+  dest_win="$(windows_vault_path install-ps1-supported)"
+  dest_unix="$(unix_path "$dest_win")"
+  echo "vault_path_windows=$dest_win"
+  clone_into "$dest_unix"
+  cd "$dest_unix"
+  pwsh -NoProfile -NonInteractive -File ./install.ps1 </dev/null
+  if [ ! -f System/.dex/topology.json ]; then
+    echo "setup from PowerShell did not finish the brain/vault split" >&2
+    exit 1
+  fi
+  echo "install_ps1_supported=yes"
 }
 
 cmd="${1:-}"
@@ -338,6 +352,9 @@ case "$cmd" in
     run_install_sh msys
     ensure_generated_catalog "$DEST_WIN"
     run_lifecycle_journey "$DEST_WIN" "$DEST_UNIX"
+    ;;
+  install-ps1-supported)
+    run_install_ps1_supported
     ;;
   install-ps1-negative)
     run_install_ps1_negative
