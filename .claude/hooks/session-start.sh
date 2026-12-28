@@ -88,6 +88,13 @@ if [[ ! -f "$ONBOARDING_MARKER" ]]; then
     echo ""
 fi
 
+# An updater from before 1.97.8 drops lines typed into CLAUDE.md, and it is the
+# one that runs the update, so the next session is where the new release can say
+# so. Not gated on onboarding: an unfinished setup can lose lines too.
+if [[ -f "$CLAUDE_DIR/core/update/replaced_claude_lines.py" && ${#DEX_PYTHON_CMD[@]} -gt 0 ]]; then
+    "${DEX_PYTHON_CMD[@]}" "$CLAUDE_DIR/core/update/replaced_claude_lines.py" --vault "$CLAUDE_DIR" 2>/dev/null || true
+fi
+
 # SELF-LEARNING: Run background checks inline (fallback if Launch Agents not installed)
 # These are fast checks with interval throttling - only run when needed
 if [[ -f "$ONBOARDING_MARKER" ]]; then
