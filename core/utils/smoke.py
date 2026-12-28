@@ -1412,8 +1412,10 @@ def _authorize_internal(vault: Path, marker: Path | None) -> None:
         raise PermissionError("internal smoke run marker did not authenticate")
 
 
-def _internal_release_root(marker: Path, supplied: Path | None) -> Path:
-    expected = marker.parent / "release"
+def _internal_release_root(supplied: Path | None) -> Path:
+    # A child only ever reads the snapshot beside the runner copy it is running
+    # from, so an argument cannot point it at other code.
+    expected = RUNNER_ROOT.parent / "release"
     candidate = supplied or expected
     if candidate.is_symlink() or candidate.resolve() != expected.resolve():
         raise PermissionError("internal smoke release root escaped the run directory")
@@ -1942,6 +1944,8 @@ def _run_smoke_journeys(
     repository: Path,
     temporary_parent: Path,
     runner_root: Path,
+    release_root: Path | None,
+    release_ref: str | None,
     journey_definitions: Sequence[JourneyDefinition],
     global_timeout_seconds: float,
     started: float,
@@ -1974,109 +1978,92 @@ def _run_smoke_journeys(
                 home = temporary_root / "home"
                 home.mkdir()
                 marker, run_token = _create_run_marker(temporary_root)
-                release_destination = temporary_root / "release"
-                snapshot_budget = min(
+                env = _clean_environment(
+                    vault,
+                    home,
+                    runner_root,
+                    temporary_root,
+                    run_token,
+                    source_root=source,
+                )
+                preparation_budget = min(
                     definition.timeout_seconds - (time.monotonic() - journey_started),
                     global_timeout_seconds - (time.monotonic() - started),
                 )
-                release_ref, _release_reason = _materialize_release_core(
-                    repository,
-                    release_destination,
-                    timeout_seconds=max(0.05, snapshot_budget),
-                )
-                release_root = release_destination if release_ref is not None else None
-                if release_root is not None:
-                    _set_runtime_tree_writable(release_root, writable=False)
-                try:
-                    env = _clean_environment(
-                        vault,
-                        home,
-                        runner_root,
-                        temporary_root,
-                        run_token,
-                        source_root=source,
+                if preparation_budget <= 0:
+                    result = {
+                        "verdict": "UNKNOWN",
+                        "detail": "journey timed out during preparation",
+                    }
+                    harness_failed = True
+                else:
+                    prepared, preparation_failed = _run_json_process(
+                        _preparation_command(
+                            definition.id,
+                            source,
+                            vault,
+                            repository,
+                            runner_root,
+                            release_root,
+                            release_ref,
+                            marker,
+                        ),
+                        cwd=temporary_root,
+                        env=env,
+                        timeout_seconds=preparation_budget,
+                        label="journey preparation",
                     )
-                    preparation_budget = min(
-                        definition.timeout_seconds - (time.monotonic() - journey_started),
-                        global_timeout_seconds - (time.monotonic() - started),
-                    )
-                    if preparation_budget <= 0:
-                        result = {
-                            "verdict": "UNKNOWN",
-                            "detail": "journey timed out during preparation",
-                        }
-                        harness_failed = True
+                    harness_failed = harness_failed or preparation_failed
+                    if preparation_failed or prepared["verdict"] != "OK":
+                        result = prepared
                     else:
-                        prepared, preparation_failed = _run_json_process(
-                            _preparation_command(
-                                definition.id,
-                                source,
-                                vault,
-                                repository,
-                                runner_root,
-                                release_root,
-                                release_ref,
-                                marker,
-                            ),
-                            cwd=temporary_root,
-                            env=env,
-                            timeout_seconds=preparation_budget,
-                            label="journey preparation",
+                        process_budget = min(
+                            definition.timeout_seconds - (time.monotonic() - journey_started),
+                            global_timeout_seconds - (time.monotonic() - started),
                         )
-                        harness_failed = harness_failed or preparation_failed
-                        if preparation_failed or prepared["verdict"] != "OK":
-                            result = prepared
+                        if process_budget <= 0:
+                            result = {
+                                "verdict": "UNKNOWN",
+                                "detail": "journey timed out during preparation",
+                            }
+                            harness_failed = True
                         else:
-                            process_budget = min(
-                                definition.timeout_seconds - (time.monotonic() - journey_started),
-                                global_timeout_seconds - (time.monotonic() - started),
-                            )
-                            if process_budget <= 0:
-                                result = {
-                                    "verdict": "UNKNOWN",
-                                    "detail": "journey timed out during preparation",
-                                }
-                                harness_failed = True
-                            else:
-                                journey_env: Mapping[str, str] = env
-                                if definition.id == "mcp_startup":
-                                    # Hold back the outer budgets of journeys after mcp_startup plus
-                                    # child teardown time so a slow computer gets UNKNOWN instead of
-                                    # hitting the outer kill timer and failing the smoke harness.
-                                    trailing_budget = sum(
-                                        later.timeout_seconds
-                                        for later in journey_definitions[journey_index + 1 :]
-                                    )
-                                    available_for_mcp = min(
-                                        process_budget,
-                                        global_timeout_seconds
-                                        - trailing_budget
-                                        - (time.monotonic() - started),
-                                    )
-                                    handshake_budget = min(
-                                        MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS,
-                                        max(
-                                            0.0,
-                                            available_for_mcp - MCP_STARTUP_CLEANUP_MARGIN_SECONDS,
-                                        ),
-                                    )
-                                    journey_env = {
-                                        **env,
-                                        MCP_STARTUP_BUDGET_ENV: f"{handshake_budget:.6f}",
-                                    }
-                                result, failed = _run_journey_process(
-                                    definition,
-                                    runner_root=runner_root,
-                                    release_root=release_root,
-                                    cwd=temporary_root,
-                                    marker=marker,
-                                    env=journey_env,
-                                    timeout_seconds=process_budget,
+                            journey_env: Mapping[str, str] = env
+                            if definition.id == "mcp_startup":
+                                # Hold back the outer budgets of journeys after mcp_startup plus
+                                # child teardown time so a slow computer gets UNKNOWN instead of
+                                # hitting the outer kill timer and failing the smoke harness.
+                                trailing_budget = sum(
+                                    later.timeout_seconds
+                                    for later in journey_definitions[journey_index + 1 :]
                                 )
-                                harness_failed = harness_failed or failed
-                finally:
-                    if release_root is not None:
-                        _set_runtime_tree_writable(release_root, writable=True)
+                                available_for_mcp = min(
+                                    process_budget,
+                                    global_timeout_seconds
+                                    - trailing_budget
+                                    - (time.monotonic() - started),
+                                )
+                                handshake_budget = min(
+                                    MCP_STARTUP_HANDSHAKE_BUDGET_SECONDS,
+                                    max(
+                                        0.0,
+                                        available_for_mcp - MCP_STARTUP_CLEANUP_MARGIN_SECONDS,
+                                    ),
+                                )
+                                journey_env = {
+                                    **env,
+                                    MCP_STARTUP_BUDGET_ENV: f"{handshake_budget:.6f}",
+                                }
+                            result, failed = _run_journey_process(
+                                definition,
+                                runner_root=runner_root,
+                                release_root=release_root,
+                                cwd=temporary_root,
+                                marker=marker,
+                                env=journey_env,
+                                timeout_seconds=process_budget,
+                            )
+                            harness_failed = harness_failed or failed
         except Exception as exc:
             result = {"verdict": "UNKNOWN", "detail": f"journey harness failed: {_one_line(exc)}"}
             harness_failed = True
@@ -2114,18 +2101,36 @@ def run_smoke(
             dir=temporary_parent,
         ) as temporary:
             runner_root = _materialize_installed_runner(Path(temporary))
+            release_destination = runner_root.parent / "release"
+            release_ref: str | None = None
             try:
                 _set_runtime_tree_writable(runner_root, writable=False)
+                # One snapshot for the whole run, taken before any journey's clock
+                # starts. Unpacking it per journey took 3 to 17 seconds each on a
+                # slow Windows machine, inside limits as short as 5 seconds.
+                release_ref, _release_reason = _materialize_release_core(
+                    repository,
+                    release_destination,
+                    timeout_seconds=max(
+                        0.05, global_timeout_seconds - (time.monotonic() - started)
+                    ),
+                )
+                if release_ref is not None:
+                    _set_runtime_tree_writable(release_destination, writable=False)
                 results, harness_failed = _run_smoke_journeys(
                     source=source,
                     repository=repository,
                     temporary_parent=temporary_parent,
                     runner_root=runner_root,
+                    release_root=release_destination if release_ref is not None else None,
+                    release_ref=release_ref,
                     journey_definitions=journey_definitions,
                     global_timeout_seconds=global_timeout_seconds,
                     started=started,
                 )
             finally:
+                if release_ref is not None:
+                    _set_runtime_tree_writable(release_destination, writable=True)
                 _set_runtime_tree_writable(runner_root, writable=True)
     except Exception as exc:
         return _harness_failure_run(journey_definitions, exc)
@@ -3487,7 +3492,7 @@ def main(
             _authorize_internal(args.vault_root, args.run_marker)
             _block_python_network()
             repository = (args.repo_root or Path(__file__).resolve().parents[2]).resolve()
-            release_root = _internal_release_root(args.run_marker, args.release_root)
+            release_root = _internal_release_root(args.release_root)
             _prepare_vault(
                 args._prepare,
                 args.source_root.resolve(),
@@ -3515,7 +3520,7 @@ def main(
             vault = Path(os.environ["VAULT_PATH"]).resolve()
             _authorize_internal(vault, args.run_marker)
             _block_python_network()
-            release_root = _internal_release_root(args.run_marker, args.release_root)
+            release_root = _internal_release_root(args.release_root)
             result = INTERNAL_JOURNEYS[args._journey](vault, release_root)
         except Exception as exc:
             mapped = _internal_failure_result(exc)
