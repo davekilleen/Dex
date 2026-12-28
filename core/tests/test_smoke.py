@@ -644,7 +644,9 @@ def test_run_smoke_caps_mcp_startup_budget_so_later_journeys_finish_cleanly(
         return original_journey_command(journey_id, *args)
 
     clock = SimpleNamespace(**vars(time))
-    clock.monotonic = lambda: time.monotonic() + delay
+    # Only the injected delay spends the shared budget. With the real clock a slow
+    # runner's own setup time used up what the later journeys need.
+    clock.monotonic = lambda: 1000.0 + delay
     monkeypatch.setattr(smoke, "time", clock)
     monkeypatch.setattr(smoke, "_journey_command", slow_earlier_journey)
 
