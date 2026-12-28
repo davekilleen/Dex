@@ -109,8 +109,7 @@ def _entity_files(directory: Path):
 
 def _is_entity_page(path: Path) -> bool:
     """True for a page in the People or Companies folder."""
-    areas = BASE_DIR / '05-Areas'
-    return any(areas / folder in path.parents for folder in ('People', 'Companies'))
+    return path.relative_to(BASE_DIR).parts[1:2] in {('People',), ('Companies',)}
 
 
 def _is_migratable_markdown(path: Path) -> bool:
