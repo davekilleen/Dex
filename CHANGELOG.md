@@ -9,6 +9,19 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### Interactive pages and improvement plans finish without a hitch
+
+Asking Dex to build an interactive page could end with nothing to open, and
+saving a plan from `/dex-improve` started with a failed attempt.
+
+**What this fixes for you:**
+
+* **Interactive pages get built.** A recent change in one of the tools Dex uses
+  stopped the last step. Dex now uses a version that works.
+* **Improvement plans save the first time.** `/dex-improve` puts them in your
+  Dex System folder under Resources, instead of trying a new folder that Dex
+  itself does not allow.
+
 ### Obsidian setup keeps your task names and finishes in chat
 
 Turning on Obsidian mode could add stray brackets to task names and file paths,

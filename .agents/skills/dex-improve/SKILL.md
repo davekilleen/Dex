@@ -127,7 +127,7 @@ Loop between Research → Expand → Refine until requirements are solid.
 When requirements are firm:
 
 1. Generate the plan document (see template below)
-2. Save to `plans/dex-improvement-[slug].md`
+2. Save to `06-Resources/Dex_System/plans/dex-improvement-[slug].md`
 3. Add any new patterns to `06-Resources/Learnings/`
 4. Add viable future ideas to backlog
 
@@ -260,7 +260,7 @@ Ranked by impact vs. effort:
 
 ## Plan Output Template
 
-Create at: `plans/dex-improvement-[slug].md`
+Create at: `06-Resources/Dex_System/plans/dex-improvement-[slug].md`
 
 ```markdown
 # Dex Improvement: [Title]

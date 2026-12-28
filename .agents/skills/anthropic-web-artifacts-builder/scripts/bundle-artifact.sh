@@ -18,7 +18,11 @@ fi
 
 # Install bundling dependencies
 echo "📦 Installing bundling dependencies..."
-pnpm add -D parcel @parcel/config-default parcel-resolver-tspaths html-inline
+# Parcel 2.16.4 stops with "Undefined dialect json" on newer @lezer/lr releases.
+# pnpm 12 exits non-zero over Parcel's skipped build scripts, which the prebuilt
+# binaries make unnecessary.
+pnpm add -D --config.strict-dep-builds=false \
+  parcel @parcel/config-default parcel-resolver-tspaths html-inline @lezer/lr@1.4.2
 
 # Create Parcel config with tspaths resolver
 if [ ! -f ".parcelrc" ]; then
