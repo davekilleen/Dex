@@ -7,6 +7,24 @@ All notable changes to Dex will be documented in this file.
 
 ---
 
+### Updates go through after Obsidian has saved your folder
+
+If you use Obsidian, Dex could refuse your yes to an update, however many times
+you tried. Nothing was changed, but you could not get the new version.
+
+**What this fixes for you:**
+
+* **Your approval is accepted.** The safety copy of your Obsidian settings now
+  keeps the same name between the moment Dex shows you the update and the moment
+  you say yes.
+* **Untouched settings are left alone.** If Obsidian only changed how the file is
+  laid out, Dex no longer rewrites it or makes a copy.
+
+This helps from the update after the one that brings it, because each update is
+run by the version you already have.
+
+Thanks to @chrisjackson-coding for finding and fixing this.
+
 ### Obsidian setup keeps your task names and finishes in chat
 
 Turning on Obsidian mode could add stray brackets to task names and file paths,
