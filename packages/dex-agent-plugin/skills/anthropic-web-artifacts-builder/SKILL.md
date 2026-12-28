@@ -44,6 +44,14 @@ This creates a fully configured project with:
 
 To build the artifact, edit the generated files. See **Common Development Tasks** below for guidance.
 
+**Local images**: keep them under `src/` and import them, so the bundle carries them inside the page:
+```tsx
+import photo from './assets/photo.png'  // also jpg, jpeg, webp, gif, avif, svg
+
+<img src={photo} alt="..." />
+```
+`url('./assets/photo.png')` in a CSS file works too. Images in `public/`, paths written as plain text (`src="/photo.png"` in a component) and `new URL('./photo.png', import.meta.url)` do not show in the finished page. If the project has its own `.parcelrc`, import as `'data-url:./assets/photo.png'`.
+
 ### Step 3: Bundle to Single HTML File
 
 To bundle the React app into a single HTML artifact:
@@ -56,8 +64,8 @@ This creates `bundle.html` - a self-contained artifact with all JavaScript, CSS,
 **Requirements**: Your project must have an `index.html` in the root directory.
 
 **What the script does**:
-- Installs bundling dependencies (parcel, @parcel/config-default, parcel-resolver-tspaths, html-inline, and the @lezer/lr version Parcel needs)
-- Creates `.parcelrc` config with path alias support
+- Installs bundling dependencies (parcel, @parcel/config-default, parcel-resolver-tspaths, html-inline, two Parcel plugins that put images in the page, and the @lezer/lr version Parcel needs)
+- Creates `.parcelrc` config with path alias and image support
 - Builds with Parcel (no source maps)
 - Inlines all assets into single HTML using html-inline
 
