@@ -17,20 +17,27 @@ if [ ! -f "index.html" ]; then
 fi
 
 # Parcel 2.16.4 stops with "Undefined dialect json" on newer @lezer/lr releases.
-# Parcel gets it through another package, so adding it to this project would not
-# change the copy Parcel loads. This hook does, and pnpm 9 and 12 both read it;
-# each reads "overrides" from a different file.
-if [ ! -f ".pnpmfile.cjs" ]; then
-  cat > .pnpmfile.cjs << 'EOF'
-module.exports = {
-  hooks: {
-    readPackage(pkg) {
-      if (pkg.dependencies?.["@lezer/lr"]) pkg.dependencies["@lezer/lr"] = "1.4.2";
-      return pkg;
-    },
-  },
-};
-EOF
+# Parcel gets it through @mischnic/json-sourcemap, so adding it to this project
+# would not change the copy Parcel loads, and overriding it everywhere would
+# downgrade code editors that need a newer one.
+PARCEL_PARSER="@mischnic/json-sourcemap>@lezer/lr"
+PNPM_MAJOR=$(pnpm --version | cut -d. -f1)
+WORKSPACE_OVERRIDES=""
+if [ "$PNPM_MAJOR" -ge 10 ]; then
+  WORKSPACE_OVERRIDES=$(pnpm config get --json overrides)
+fi
+# pnpm 11 stopped reading overrides from package.json. pnpm 10 reads both files,
+# but any overrides in package.json hide all of those in pnpm-workspace.yaml.
+if [ "$PNPM_MAJOR" -ge 11 ] ||
+  { [ -n "$WORKSPACE_OVERRIDES" ] && [ "$(npm pkg get pnpm.overrides)" = "{}" ]; }; then
+  # Setting one key fails on pnpm 10 and 11, and setting the whole map replaces
+  # it, so the project's own overrides go back in with the new one.
+  pnpm config set --location=project --json overrides "$(
+    node -p 'JSON.stringify({ ...JSON.parse(process.argv[1] || "{}"), [process.argv[2]]: "1.4.2" })' \
+      "$WORKSPACE_OVERRIDES" "$PARCEL_PARSER"
+  )"
+else
+  npm pkg set "pnpm.overrides[$PARCEL_PARSER]=1.4.2"
 fi
 
 # Install bundling dependencies
