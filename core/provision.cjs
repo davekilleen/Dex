@@ -497,6 +497,9 @@ function carryForwardProfile(existing, template, overlay) {
   // week is never overwritten from the template (mirrors the adopt path).
   delete gapDefaults.entity_creation;
   delete gapDefaults.working_week;
+  // The template ships analytics switched on. Filling it here would turn it on
+  // for someone who was only redoing their setup.
+  delete gapDefaults.analytics;
   deepFillMissing(profile, gapDefaults);
   return profile;
 }
