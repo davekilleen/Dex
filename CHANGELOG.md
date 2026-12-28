@@ -7,7 +7,7 @@ All notable changes to Dex will be documented in this file.
 
 ---
 
-## Unreleased
+## [1.97.39] — Obsidian mode links names written with spaces, updates go through after Obsidian saves its settings, lost CLAUDE.md lines come back, and many repairs (2026-12-28)
 
 ### Dex gives back the lines an older update took out of CLAUDE.md
 
@@ -70,6 +70,23 @@ Priya Nair was left alone, so most folders gained few links or none.
 
 If you already turned on Obsidian mode, run `/dex-obsidian-setup` again after you
 update to add the missing links.
+
+**Running setup again does not repair a page that 1.97.38 already changed.** It
+could add `[[ ]]` marks to the block of details at the very top of a company
+page, a person page or a meeting note, and Dex may then be unable to read those
+details. Dex saved a copy of your notes before converting, so the block can
+usually be put back. Paste this to Dex:
+
+> When Obsidian mode was turned on, [[ ]] marks may have been added to the block
+> of details at the very top of some of my pages. Find those pages. Compare only
+> that top block with the same block in every saved copy called "Backup before
+> Obsidian migration", including the oldest one. If the added marks are the only
+> difference from a saved copy, put that saved block back and change nothing else
+> on the page. Otherwise leave the page alone and tell me. Show me the list and
+> wait for my yes before changing anything.
+
+Dex leaves a page alone if you have changed its block since, or if it has no
+saved copy. Marks further down a page, such as in a heading, stay as they are.
 
 ### Your pictures show up in the pages Dex builds
 
