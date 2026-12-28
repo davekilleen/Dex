@@ -52,6 +52,7 @@ so its files stayed out of Obsidian's search and graph. Updating can remove that
 list. If it does, Dex tells you after the update and gives you the one step that
 brings it back. In a new Dex folder, saying yes to the Obsidian settings in
 `/dex-obsidian-setup` hides Dex's files.
+
 ### Setup no longer adds Dex to a folder with its own Git history
 
 If you set Dex up in a notes folder that you already back up with Git, setup
