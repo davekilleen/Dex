@@ -7,6 +7,23 @@ All notable changes to Dex will be documented in this file.
 
 ---
 
+### If you are on 1.97.37 and use Obsidian, do this to get this update
+
+Dex 1.97.37 can refuse your yes to this update, however many times you try.
+Nothing changes when it does. The fix below only helps from the next update, so
+for this one:
+
+1. Quit Obsidian.
+2. In your Dex folder, open the hidden `.obsidian` folder (on a Mac, press
+   Command+Shift+period in Finder to see it). Move the file `app.json` out of
+   your Dex folder, for example to the Desktop.
+3. Run `/dex-update` and approve it. Keep Obsidian closed.
+4. Move `app.json` back into `.obsidian`, replacing the new one.
+5. Open Obsidian.
+
+This update adds no new setting to that file, so putting your own back loses
+nothing.
+
 ### Updates go through after Obsidian has saved your folder
 
 If you use Obsidian, Dex could refuse your yes to an update, however many times
