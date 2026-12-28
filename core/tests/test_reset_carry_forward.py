@@ -352,6 +352,28 @@ def test_reset_keeps_one_changed_default_without_a_marker(
     assert profile["role"] == "Chief Product Officer"
 
 
+@pytest.mark.parametrize("has_marker", (False, True))
+def test_reset_does_not_turn_analytics_on_for_someone_who_never_chose(
+    tmp_path: Path, has_marker: bool
+) -> None:
+    """Release 1.97.38: redoing setup must not switch an unset preference on."""
+    unset = {key: value for key, value in POPULATED_PROFILE.items() if key != "analytics"}
+    vault, overlay = _prepare_completed_vault(tmp_path)
+    (vault / "System/user-profile.yaml").write_text(
+        yaml.safe_dump(unset, sort_keys=False), encoding="utf-8"
+    )
+    if not has_marker:
+        (vault / "System/.onboarding-complete").unlink()
+
+    summary = _run_provision(vault, "--onboard", "--profile", str(overlay))
+
+    assert summary["profile_plan"]["mode"] == "merge"
+    profile = yaml.safe_load(
+        (vault / "System/user-profile.yaml").read_text(encoding="utf-8")
+    )
+    assert "analytics" not in profile
+
+
 @pytest.mark.parametrize("blank_template_copy", (False, True))
 def test_first_time_setup_is_built_from_the_answers_alone(
     tmp_path: Path, blank_template_copy: bool
