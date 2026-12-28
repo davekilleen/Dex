@@ -50,8 +50,15 @@ def _install_fixture(
         (root / ".git").mkdir()
         (root / ".dex" / "brain.git").mkdir(parents=True)
         (root / "System" / ".dex").mkdir()
-        (root / "System" / ".dex" / "topology.json").write_text("{}\n", encoding="utf-8")
-        # The role markers a finished conversion leaves, which setup checks.
+        # What a finished conversion leaves, which setup checks.
+        (root / "System" / ".dex" / "migration-v2-state.json").write_text(
+            '{\n  "status": "complete"\n}\n', encoding="utf-8"
+        )
+        (root / "System" / ".dex" / "topology.json").write_text(
+            '{"topology": "brain-vault-split", "vaultGitDir": ".git", "brainGitDir": ".dex/brain.git",'
+            ' "environment": {"DEX_VAULT": "/notes"}}\n',
+            encoding="utf-8",
+        )
         (root / ".git" / "dex-vault-v2").write_text('{\n  "role": "vault"\n}\n', encoding="utf-8")
         (root / ".dex" / "brain.git" / "dex-brain-v2").write_text('{\n  "role": "brain"\n}\n', encoding="utf-8")
 

@@ -178,6 +178,9 @@ def test_runs_real_install_paths_and_engine_suites() -> None:
     assert ps1["shell"] == "bash"
     assert "install-ps1-negative" in ps1["run"]
     assert ps1["continue-on-error"] is True
+    supported = steps["install.ps1 in PowerShell, supported folder"]
+    assert "install-ps1-supported" in supported["run"]
+    assert '[ "$INSTALL_PS1_SUPPORTED" != "success" ]' in steps["Windows install verdict"]["run"]
     beginner = steps["beginner helper contract"]
     assert "beginner-helpers" in beginner["run"]
     assert beginner["continue-on-error"] is True

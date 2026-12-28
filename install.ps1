@@ -274,16 +274,29 @@ function Stop-DexOnForeignHistory {
         }
         return
     }
-    # Without those rules, accept only a folder with no Git history in or above it.
+    # Without those rules, accept only a folder with no Git history in or above
+    # it, no trace of a conversion, and no link that hides where it really is.
+    $found = $null
+    foreach ($trace in @("System\.dex\topology.json", ".dex\brain.git", ".dex\pre-split-archive.git", ".dex\vault-staging.git")) {
+        if (Test-Path -LiteralPath (Join-Path $Target $trace)) {
+            $found = Join-Path $Target $trace
+        }
+    }
     $dir = [IO.Path]::GetFullPath($Target)
     while ($dir) {
         if (Test-Path -LiteralPath (Join-Path $dir ".git")) {
-            Write-Host "Dex did not set anything up, and nothing was changed."
-            Write-Host "There is Git history at $dir that Dex cannot check from here."
-            Write-Host "Instead, set Dex up in a new empty folder that is not inside a Git repository."
-            exit 1
+            $found = Join-Path $dir ".git"
+        }
+        if ((Test-Path -LiteralPath $dir) -and (Get-Item -LiteralPath $dir -Force).LinkType) {
+            $found = $dir
         }
         $dir = Split-Path -Parent $dir
+    }
+    if ($found) {
+        Write-Host "Dex did not set anything up, and nothing was changed."
+        Write-Host "Dex cannot check $found from here."
+        Write-Host "Instead, set Dex up in a new empty folder that is not inside a Git repository."
+        exit 1
     }
 }
 
@@ -344,21 +357,27 @@ if (-not $target) {
     $target = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Dex"
 }
 # The Git Bash handoff follows DEX_INSTALL_DIR, so it may not name another folder.
-if ($env:DEX_INSTALL_DIR -and [IO.Path]::GetFullPath($env:DEX_INSTALL_DIR).TrimEnd('\') -ne $target.TrimEnd('\')) {
-    Write-Host "Dex did not set anything up, and nothing was changed."
-    Write-Host "DEX_INSTALL_DIR names a different folder from ${target}."
-    Write-Host "Clear that setting, or run the installer from Git Bash."
-    exit 1
+if ($env:DEX_INSTALL_DIR) {
+    # Read against PowerShell's folder, which .NET does not follow.
+    $named = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:DEX_INSTALL_DIR)
+    if ($named.TrimEnd('\') -ne $target.TrimEnd('\')) {
+        Write-Host "Dex did not set anything up, and nothing was changed."
+        Write-Host "DEX_INSTALL_DIR names a different folder from ${target}."
+        Write-Host "Clear that setting, or run the installer from Git Bash."
+        exit 1
+    }
+    $env:DEX_INSTALL_DIR = $target
 }
-# Before anything is downloaded, logged or changed.
-Stop-DexOnForeignHistory -Target $target
+$bash = Get-DexGitBash
+# The shell installer checks the folder before it writes anything, so a handoff
+# to it needs no check here. Every other route is checked before it starts.
+if (-not ($Root -and $bash -and (Test-Path -LiteralPath (Join-Path $Root "install.sh")))) {
+    Stop-DexOnForeignHistory -Target $target
+}
 if (-not $Root) {
     $Root = Install-DexRepository -Target $target
 }
-
 Set-Location -LiteralPath $Root
-Initialize-DexInstallLog -Root $Root
-Write-DexInstallLog "starting install"
 
 $python = Resolve-DexPython
 if (-not $python) {
@@ -377,27 +396,30 @@ if (-not $python) {
 }
 $PythonCmd = $python.Command
 $env:DEX_INSTALL_PYTHON = $PythonCmd
-if (-not $env:DEX_INSTALL_LOG) {
-    $env:DEX_INSTALL_LOG = $script:InstallLog
-}
-if ((Invoke-DexSupportPythonProbe -Root $Root -PythonCmd $PythonCmd) -ne 0) {
-    Show-DexLoggedFailure "This computer is not a supported Dex setup"
-    exit 1
-}
 
-$bash = Get-DexGitBash
+# Nothing is logged before this handoff: the shell installer may still refuse.
 $installSh = Join-Path $Root "install.sh"
 if ($bash -and (Test-Path -LiteralPath $installSh)) {
     Write-Host "Setting up Dex..."
     Write-Host ""
     Write-Host "[OK] Python $($python.Version) — continuing with the shared installer"
-    Write-DexInstallLog "handing off to install.sh DEX_INSTALL_PYTHON=$PythonCmd bash=$bash"
+    Write-Host "[..] handing off to install.sh with DEX_INSTALL_PYTHON=$PythonCmd"
     & $bash $installSh @script:DexInstallArgs
     $handoffStatus = $LASTEXITCODE
     if ($null -eq $handoffStatus) {
         exit 1
     }
     exit $handoffStatus
+}
+
+Initialize-DexInstallLog -Root $Root
+Write-DexInstallLog "starting install"
+if (-not $env:DEX_INSTALL_LOG) {
+    $env:DEX_INSTALL_LOG = $script:InstallLog
+}
+if ((Invoke-DexSupportPythonProbe -Root $Root -PythonCmd $PythonCmd) -ne 0) {
+    Show-DexLoggedFailure "This computer is not a supported Dex setup"
+    exit 1
 }
 
 Write-Host "Setting up Dex..."

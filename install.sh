@@ -682,16 +682,22 @@ dex_in_larger_repository() {
     done
 }
 
-# Untouched: the official download holds every commit. The folder's own remotes
-# and tracking refs can be rewritten, so they prove nothing. Exit 2: no download.
+# Untouched: the official download holds every commit the folder's refs and
+# reflogs name. Nothing the folder or DEX_INSTALL_REPO says about where Dex
+# comes from counts. Exit 2: no download.
 dex_history_is_official() {
-    local target="$1" mirror head commit answer=0
-    head=$(git -C "$target" rev-parse HEAD 2>/dev/null) || return 1
+    local target="$1" mirror named unknown answer=1
+    git -C "$target" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 || return 1
+    # Git only warns about a ref it cannot read. Keeping the warning among the
+    # names makes the comparison below fail on it.
+    named=$(git -C "$target" for-each-ref --format='%(objectname)' 2>&1 \
+        && git -C "$target" log -g --all --format=%H 2>&1) || return 1
     mirror=$(mktemp -d) || return 2
-    if git clone --quiet --bare --filter=tree:0 "$(dex_repo_url)" "$mirror" >/dev/null 2>&1; then
-        for commit in $head $(git -C "$target" for-each-ref --format='%(objectname)' refs/heads refs/stash); do
-            [ -n "$(git -C "$mirror" for-each-ref --count=1 --contains "$commit" 2>/dev/null)" ] || answer=1
-        done
+    if git clone --quiet --bare --filter=tree:0 \
+            https://github.com/davekilleen/dex.git "$mirror" >/dev/null 2>&1; then
+        # shellcheck disable=SC2086
+        unknown=$(printf '%s\n' $named | git -C "$mirror" rev-list --max-count=1 --stdin --not --all 2>/dev/null) \
+            && [ -z "$unknown" ] && answer=0
     else
         answer=2
     fi
@@ -699,18 +705,30 @@ dex_history_is_official() {
     return "$answer"
 }
 
-# A finished conversion: the person's Git and Dex's release store both say so.
+# A finished conversion. The migrator writes the markers and the layout record
+# part way through; only its journal says it reached the end.
 dex_is_converted() {
-    grep -q '"role": *"vault"' "$1/.git/dex-vault-v2" 2>/dev/null \
-        && grep -q '"role": *"brain"' "$1/.dex/brain.git/dex-brain-v2" 2>/dev/null \
-        && [ -f "$1/System/.dex/topology.json" ] \
-        && git --git-dir="$1/.dex/brain.git" rev-parse -q --verify refs/dex/installed >/dev/null 2>&1
+    local brain="$1/.dex/brain.git" topology="$1/System/.dex/topology.json"
+    [ -d "$brain" ] && [ ! -L "$brain" ] && [ ! -L "$1/.dex" ] && [ ! -e "$1/.dex/vault-staging.git" ] \
+        && grep -q '^  "status": "complete"' "$1/System/.dex/migration-v2-state.json" 2>/dev/null \
+        && grep -q '"topology": *"brain-vault-split"' "$topology" 2>/dev/null \
+        && grep -q '"vaultGitDir": *"\.git"' "$topology" \
+        && grep -q '"brainGitDir": *"\.dex/brain\.git"' "$topology" \
+        && grep -q '"DEX_VAULT": *"' "$topology" \
+        && grep -q '"role": *"vault"' "$1/.git/dex-vault-v2" 2>/dev/null \
+        && grep -q '"role": *"brain"' "$brain/dex-brain-v2" 2>/dev/null \
+        && git -C "$1" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 \
+        && git --git-dir="$brain" rev-parse -q --verify refs/dex/installed >/dev/null 2>&1
 }
 
 # Prints why setup must not write into a folder, and fails when it may. Git
 # history that is not provably Dex's may be the person's own backup.
 dex_history_refusal() {
     local target="$1" git_dir="$1/.git" conversion="" answer=0
+    local journal="$1/System/.dex/migration-v2-state.json"
+    # An inherited setting must not point these reads at another repository.
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_NAMESPACE \
+        GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
     # A partial clone must not download objects just because it was looked at.
     local -x GIT_NO_LAZY_FETCH=1
     if dex_in_larger_repository "$target"; then
@@ -731,7 +749,8 @@ dex_history_refusal() {
     # Anything but ".git" means Git skipped this folder's .git as broken.
     elif [ "$(git -C "$target" rev-parse --git-dir 2>/dev/null)" != ".git" ]; then
         echo "has a .git folder that Git cannot read"
-    elif [ -n "$conversion" ]; then
+    # A ZIP download's rerun leaves a journal too, so it counts only beside Git.
+    elif [ -n "$conversion" ] || [ -e "$journal" ] || [ -e "$journal.previous" ]; then
         dex_is_converted "$target" && return 1
         echo "has a Dex conversion that is unfinished or does not match its history"
     else
@@ -744,10 +763,13 @@ dex_history_refusal() {
     fi
 }
 
-# Stops setup, with nothing changed, unless it may write into the folder.
+# Stops setup, with nothing changed, unless it may write into the folder. The
+# guided chooser and the main flow both ask; one download answers both.
+DEX_HISTORY_CHECKED=""
 dex_stop_on_history() {
     local problem
-    problem=$(dex_history_refusal "$1") || return 0
+    [ "$1" != "$DEX_HISTORY_CHECKED" ] || return 0
+    problem=$(dex_history_refusal "$1") || { DEX_HISTORY_CHECKED="$1"; return 0; }
     # The failure trap would copy a log into the folder.
     trap - EXIT
     echo "Dex did not set anything up, and nothing was changed."

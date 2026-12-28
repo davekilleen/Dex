@@ -1,5 +1,6 @@
 """Intent: setup stops, with nothing changed, in a folder whose Git history is not provably Dex's."""
 
+import inspect
 import os
 import shutil
 import subprocess
@@ -7,23 +8,30 @@ from pathlib import Path
 
 import pytest
 
-INSTALLER = Path(__file__).resolve().parents[2] / ("install" + ".sh")
+REPO = Path(__file__).resolve().parents[2]
+INSTALLER = REPO / "install.sh"
+OFFICIAL = "https://github.com/davekilleen/dex.git"
+MIGRATOR = "core/migrations/v1-to-v2-brain-vault-split.cjs"
 ENV = {
     **{key: value for key, value in os.environ.items() if not key.startswith(("GIT_", "DEX_"))},
     **{f"GIT_{who}_{what}": "dex@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")},
     "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    # No test may reach the network. Tests that need the official address rewrite it.
+    "GIT_ALLOW_PROTOCOL": "file",
     "DEX_INSTALL_NONINTERACTIVE": "1",
 }
 
 
-def _run(*command: object, **env: str) -> subprocess.CompletedProcess[str]:
+def _run(*command: object, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(part) for part in command],
+        cwd=cwd,
         env={**ENV, **env},
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
 
 
@@ -57,6 +65,13 @@ def _release(work: Path) -> Path:
     return release
 
 
+def _official(work: Path) -> dict[str, str]:
+    """Git settings that serve the official address from the stand-in release."""
+    config = work.parent / "gitconfig"
+    config.write_text(f'[url "{_release(work).as_uri()}"]\n\tinsteadOf = {OFFICIAL}\n', encoding="utf-8")
+    return {"GIT_CONFIG_GLOBAL": str(config)}
+
+
 def _clone(work: Path, *options: str) -> Path:
     _git(work, "clone", "-q", *options, _release(work).as_uri(), work / "Dex")
     return work / "Dex"
@@ -77,9 +92,32 @@ def _own_branch(work: Path) -> Path:
     return folder
 
 
+def _own_tag(work: Path) -> Path:
+    """A commit that only a local tag still names."""
+    folder = _own_branch(work)
+    _git(folder, "tag", "-am", "kept", "kept", "mine")
+    _git(folder, "branch", "-qD", "mine")
+    _git(folder, "reflog", "expire", "--expire=now", "--all")
+    return folder
+
+
+def _own_commit_reset(work: Path) -> Path:
+    """Committed, then reset: only the reflog still names the commit."""
+    folder = _clone(work)
+    _commit(folder)
+    _git(folder, "reset", "-q", "--hard", "HEAD~1")
+    return folder
+
+
+def _unreadable_ref(work: Path) -> Path:
+    folder = _clone(work)
+    (folder / ".git" / "refs" / "heads" / "mine").write_text("not a commit\n", encoding="utf-8")
+    return folder
+
+
 def _stale_tracking_ref(work: Path) -> Path:
     folder = _notes(work)
-    _git(folder, "remote", "add", "origin", "https://github.com/davekilleen/dex.git")
+    _git(folder, "remote", "add", "origin", OFFICIAL)
     _git(folder, "update-ref", "refs/remotes/origin/release", "HEAD")
     return folder
 
@@ -94,10 +132,52 @@ def _checkout_inside_repository(work: Path) -> Path:
     return _clone(work)
 
 
-def _copied_install(work: Path) -> Path:
+@pytest.fixture(scope="module")
+def made_vault(tmp_path_factory) -> Path:
+    """An aged, unconverted Dex folder, as the migrator's own tests build it."""
+    made = _run("bash", REPO / "scripts" / "make-aged-vault-fixture.sh", TMPDIR=str(tmp_path_factory.mktemp("aged")))
+    assert made.returncode == 0, made.stderr
+    return Path(made.stdout.rsplit("Fixture ready: ", 1)[1].strip())
+
+
+def _migrated(vault: Path, work: Path, **env: str) -> Path:
+    folder = work / "Dex"
+    shutil.copytree(vault, folder, symlinks=True)
+    result = _run("node", folder / MIGRATOR, "--auto", cwd=folder, **env)
+    assert result.returncode == (75 if env else 0), result.stdout + result.stderr
+    return folder
+
+
+def _converted(work: Path, vault: Path) -> Path:
+    return _migrated(vault, work)
+
+
+def _stopped_after_swap(work: Path, vault: Path) -> Path:
+    return _migrated(vault, work, DEX_MIGRATION_STOP_AFTER="P5")
+
+
+def _stopped_before_swap(work: Path) -> Path:
+    """An official download where a conversion began and left only its journal."""
+    folder = _clone(work)
+    journal = folder / "System" / ".dex" / "migration-v2-state.json"
+    journal.parent.mkdir(parents=True)
+    journal.write_text('{\n  "status": "phase-complete"\n}\n', encoding="utf-8")
+    return folder
+
+
+def _copied_install(work: Path, vault: Path) -> Path:
     """A converted folder's files, under a Git history the person started."""
-    folder = _converted(work)
+    folder = _converted(work, vault)
     (folder / ".git" / "dex-vault-v2").unlink()
+    return folder
+
+
+def _zip_rerun(work: Path) -> Path:
+    """A ZIP download set up once: a journal and no Git history."""
+    folder = _download(work / "zip")
+    journal = folder / "System" / ".dex" / "migration-v2-state.json"
+    journal.parent.mkdir(parents=True)
+    journal.write_text('{\n  "status": "starting"\n}\n', encoding="utf-8")
     return folder
 
 
@@ -111,24 +191,25 @@ def _linked_git(work: Path) -> Path:
     return _download(work / "notes")
 
 
-def _converted(work: Path) -> Path:
-    folder = _notes(work)
-    brain = folder / ".dex" / "brain.git"
-    brain.mkdir(parents=True)
-    _git(brain, "init", "-q", "--bare")
-    _git(folder, "push", "-q", brain, "HEAD:refs/dex/installed")
-    for marker, role in ((folder / ".git" / "dex-vault-v2", "vault"), (brain / "dex-brain-v2", "brain")):
-        marker.write_text(f'{{\n  "role": "{role}"\n}}\n', encoding="utf-8")
-    (folder / "System" / ".dex").mkdir(parents=True)
-    (folder / "System" / ".dex" / "topology.json").write_text("{}\n", encoding="utf-8")
-    return folder
+def _build(build, work: Path, request) -> Path:
+    if "vault" in inspect.signature(build).parameters:
+        return build(work, request.getfixturevalue("made_vault"))
+    return build(work)
 
 
-def _check(tmp_path: Path, folder: Path) -> subprocess.CompletedProcess[str]:
+def _tools_that_stop_setup(tmp_path: Path) -> str:
+    """A PATH on which a setup that got past the check ends at its first tool."""
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    for name in ("node", "npm", "npx", "python", "python3", "pip", "pip3", "curl"):
+        (stubs / name).write_text("#!/bin/sh\nexit 97\n", encoding="utf-8")
+        (stubs / name).chmod(0o755)
+    return f"{stubs}{os.pathsep}{ENV['PATH']}"
+
+
+def _check(folder: Path, work: Path) -> subprocess.CompletedProcess[str]:
     """The folder check alone, as the PowerShell installer asks for it."""
-    return _run(
-        "bash", INSTALLER, DEX_CHECK_TARGET=str(folder), DEX_INSTALL_REPO=str(_release(tmp_path / "work"))
-    )
+    return _run("bash", INSTALLER, DEX_CHECK_TARGET=str(folder), **_official(work))
 
 
 def _snapshot(root: Path) -> dict[Path, bytes | None]:
@@ -140,23 +221,36 @@ def _snapshot(root: Path) -> dict[Path, bytes | None]:
     [
         (_notes, "not an untouched copy of Dex"),
         (_own_branch, "not an untouched copy of Dex"),
+        (_own_tag, "not an untouched copy of Dex"),
+        (_own_commit_reset, "not an untouched copy of Dex"),
+        (_unreadable_ref, "not an untouched copy of Dex"),
         (_stale_tracking_ref, "not an untouched copy of Dex"),
         (_inside_repository, "inside a larger Git repository"),
         (_checkout_inside_repository, "inside a larger Git repository"),
         (_broken_git, "Git cannot read"),
         (_linked_git, "kept somewhere else"),
         (_copied_install, "unfinished or does not match"),
+        (_stopped_after_swap, "unfinished or does not match"),
+        (_stopped_before_swap, "unfinished or does not match"),
     ],
 )
-def test_setup_stops_with_nothing_changed(tmp_path: Path, build, reason: str) -> None:
+def test_setup_stops_with_nothing_changed(tmp_path: Path, request, build, reason: str) -> None:
     work = tmp_path / "work"
     work.mkdir()
-    folder = build(work)
-    release = _release(work)
+    folder = _build(build, work, request)
+    official = _official(work)
+    path = _tools_that_stop_setup(tmp_path)
     before = _snapshot(work)
 
+    # Run from inside the folder, as someone who downloaded Dex there would.
     result = _run(
-        "bash", INSTALLER, HOME=str(tmp_path), DEX_INSTALL_DIR=str(folder), DEX_INSTALL_REPO=str(release)
+        "bash",
+        INSTALLER,
+        cwd=folder if folder.is_dir() else work,
+        HOME=str(tmp_path),
+        PATH=path,
+        DEX_INSTALL_DIR=str(folder),
+        **official,
     )
 
     assert result.returncode == 1, result.stdout + result.stderr
@@ -172,20 +266,58 @@ def test_setup_stops_with_nothing_changed(tmp_path: Path, build, reason: str) ->
         lambda work: _clone(work, "--filter=blob:none", "--no-checkout"),
         _converted,
         lambda work: _download(work / "zip"),
+        _zip_rerun,
         lambda work: work / "new",
     ],
-    ids=["downloaded release", "partial clone", "converted install", "ZIP download", "new folder"],
+    ids=["downloaded release", "partial clone", "converted install", "ZIP download", "ZIP rerun", "new folder"],
 )
-def test_setup_accepts_folders_it_already_supported(tmp_path: Path, build) -> None:
+def test_setup_accepts_folders_it_already_supported(tmp_path: Path, request, build) -> None:
     work = tmp_path / "work"
     work.mkdir()
-    folder = build(work)
+    folder = _build(build, work, request)
+    _official(work)
     before = _snapshot(work)
 
-    result = _check(tmp_path, folder)
+    result = _check(folder, work)
 
     assert (result.returncode, result.stdout) == (0, ""), result.stderr
     assert _snapshot(work) == before
+
+
+def test_another_download_address_does_not_make_its_history_official(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    fork = _clone(work)
+    _commit(fork)
+    _git(work, "clone", "-q", fork.as_uri(), work / "from-fork")
+
+    result = _run(
+        "bash", INSTALLER, DEX_CHECK_TARGET=str(work / "from-fork"), DEX_INSTALL_REPO=fork.as_uri(), **_official(work)
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "not an untouched copy of Dex" in result.stdout
+
+
+def test_a_chosen_folder_is_checked_against_one_download(tmp_path: Path) -> None:
+    """The guided chooser and the main flow both ask about the same folder."""
+    work = tmp_path / "work"
+    work.mkdir()
+    folder = _clone(work)
+
+    result = _run(
+        "bash",
+        "-c",
+        '. "$1"; dex_stop_on_history "$2"; mv "$3" "$3.gone"; dex_stop_on_history "$2"',
+        "bash",
+        INSTALLER,
+        folder,
+        _release(work),
+        DEX_INSTALL_LIB_ONLY="1",
+        **_official(work),
+    )
+
+    assert (result.returncode, result.stdout) == (0, ""), result.stderr
 
 
 def test_guided_setup_refuses_a_notes_folder_instead_of_asking_again(tmp_path: Path) -> None:
@@ -202,7 +334,7 @@ def test_guided_setup_refuses_a_notes_folder_instead_of_asking_again(tmp_path: P
         CHOSEN=str(folder),
         HOME=str(tmp_path),
         DEX_INSTALL_LIB_ONLY="1",
-        DEX_INSTALL_REPO=str(_release(work)),
+        **_official(work),
     )
 
     assert result.returncode == 1, result.stdout + result.stderr

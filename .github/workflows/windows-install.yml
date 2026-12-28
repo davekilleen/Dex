@@ -165,6 +165,16 @@ jobs:
           GH_TOKEN: ""
         run: bash scripts/run-windows-install-journey.sh install-ps1-negative
 
+      - name: install.ps1 in PowerShell, supported folder
+        id: install-ps1-supported
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 12
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: bash scripts/run-windows-install-journey.sh install-ps1-supported
+
       - name: beginner helper contract
         id: beginner-helpers
         continue-on-error: true
@@ -184,6 +194,7 @@ jobs:
           INSTALL_CYGWIN: ${{ steps.install-cygwin.outcome }}
           INSTALL_MSYS: ${{ steps.install-msys.outcome }}
           INSTALL_PS1: ${{ steps.install-ps1.outcome }}
+          INSTALL_PS1_SUPPORTED: ${{ steps.install-ps1-supported.outcome }}
           BEGINNER_HELPERS: ${{ steps.beginner-helpers.outcome }}
         run: |
           set -euo pipefail
@@ -199,12 +210,14 @@ jobs:
             echo "| install.sh OSTYPE=cygwin + Store stub | ${INSTALL_CYGWIN} |"
             echo "| install.sh OSTYPE=msys + activate/adopt/rewind/CRLF | ${INSTALL_MSYS} |"
             echo "| install.ps1 (PowerShell, provenance refusal) | ${INSTALL_PS1} |"
+            echo "| install.ps1 (PowerShell, supported folder) | ${INSTALL_PS1_SUPPORTED} |"
             echo "| beginner helper contract | ${BEGINNER_HELPERS} |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "engine312=${ENGINE312} engine313=${ENGINE313} cygwin=${INSTALL_CYGWIN} msys=${INSTALL_MSYS} ps1=${INSTALL_PS1} beginner=${BEGINNER_HELPERS}"
+          echo "engine312=${ENGINE312} engine313=${ENGINE313} cygwin=${INSTALL_CYGWIN} msys=${INSTALL_MSYS} ps1=${INSTALL_PS1} ps1-supported=${INSTALL_PS1_SUPPORTED} beginner=${BEGINNER_HELPERS}"
           if [ "$ENGINE312" != "success" ] || [ "$ENGINE313" != "success" ] \
             || [ "$INSTALL_CYGWIN" != "success" ] || [ "$INSTALL_MSYS" != "success" ] \
-            || [ "$INSTALL_PS1" != "success" ] || [ "$BEGINNER_HELPERS" != "success" ]; then
+            || [ "$INSTALL_PS1" != "success" ] || [ "$INSTALL_PS1_SUPPORTED" != "success" ] \
+            || [ "$BEGINNER_HELPERS" != "success" ]; then
             echo "One or more Windows legs failed." >&2
             exit 1
           fi
