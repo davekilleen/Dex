@@ -242,6 +242,7 @@ def test_names_written_with_spaces_link_to_pages_named_with_underscores(tmp_path
     ):
         _write(vault / page, "A page.\n")
     note = vault / "00-Inbox/Meetings/2026-12-01/renewal.md"
+    # The closing rule's dash must not count as a dash before the first name.
     _write(note, """\
 Priya Nair's team at Aurora Health met Rita Lee, not Aurora.
 Priya_Nair wrote to Priya Nair-Smith, Mary-Priya Nair and Priya Nair Shah.
@@ -252,7 +253,8 @@ Notes: 00-Inbox/Meetings/2026-12-01 - Aurora Health renewal.md
 | Priya Nair | Aurora Health |
 
 After the table, Priya Nair | Aurora Health agreed.
-""")
+
+---""")
     _commit_vault(vault)
 
     result = _migrate(vault, "--yes")
@@ -269,7 +271,8 @@ Notes: 00-Inbox/Meetings/2026-12-01 - Aurora Health renewal.md
 | [[Priya_Nair\\|Priya Nair]] | [[Aurora_Health\\|Aurora Health]] |
 
 After the table, [[Priya_Nair|Priya Nair]] | [[Aurora_Health|Aurora Health]] agreed.
-"""
+
+---"""
 
     result = _migrate(vault, "--yes")
     assert result.returncode == 0, result.stdout + result.stderr

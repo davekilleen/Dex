@@ -200,7 +200,7 @@ def _link_names(content: str, person_idx: dict, company_idx: dict) -> Tuple[str,
         target = targets[name]
         if target != name:
             # "Priya Nair-Smith" is someone else.
-            if content.startswith('-', match.start() - 1) or hyphenated.match(content, match.end()):
+            if content[:match.start()].endswith('-') or hyphenated.match(content, match.end()):
                 return name
             # So is "Priya Nair Smith"; auto-link-people.cjs applies the same rule.
             following = next_word.match(content, match.end())
