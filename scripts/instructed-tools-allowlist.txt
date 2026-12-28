@@ -55,3 +55,6 @@ get_events
 # feature_status is a RESPONSE FIELD returned by MCP tools (v1.33.0 contract),
 # not a tool name. Instructed in CLAUDE.md so Claude renders off/broken/unknown correctly.
 feature_status
+
+# url is the CSS function the web-artifacts skill shows for images, not an MCP tool.
+url
