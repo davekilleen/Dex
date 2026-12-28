@@ -9,6 +9,18 @@ All notable changes to Dex will be documented in this file.
 
 ## Unreleased
 
+### The full checkup finishes on slower Windows computers
+
+On a slow Windows computer, Dex's full checkup could give up before it had
+looked at anything, and report that the checkup itself had failed.
+
+**What this fixes for you:**
+
+* **Less waiting inside the checkup.** It now prepares its working copy of Dex
+  once, not once for every check.
+* **Checks get their time to run.** Preparing that copy no longer eats into the
+  few seconds each check is allowed.
+
 ### Dex updates again after Obsidian has saved its settings
 
 On Dex 1.97.37, once Obsidian had saved its settings in your Dex folder, Dex
