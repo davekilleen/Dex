@@ -47,6 +47,9 @@ def brain(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The private product store a split folder holds: published releases only."""
     store = tmp_path_factory.mktemp("brain") / "brain.git"
     _git("init", "--bare", "--quiet", str(store))
+    # A fetch starts background maintenance, whose lock file can vanish while a
+    # test is copying this store.
+    _git(f"--git-dir={store}", "config", "maintenance.auto", "false")
     for release in (GUARDED, NEW):
         _git(f"--git-dir={store}", "fetch", "--quiet", "--no-tags", str(REPO), release)
         _git(f"--git-dir={store}", "update-ref", f"refs/tags/{release}", "FETCH_HEAD")
