@@ -100,6 +100,14 @@ OWN_HOOK = "module.exports = { hooks: { readPackage: (pkg) => pkg } };\n"
         pytest.param("11.29.1", None, "", None, PARSER, id="pnpm-11"),
         pytest.param("12.31.0", None, "null", None, PARSER, id="pnpm-12"),
         pytest.param("12.31.0", None, json.dumps(OWN), None, OWN | PARSER, id="pnpm-12-own-workspace-override"),
+        pytest.param(
+            "12.31.0",
+            None,
+            json.dumps({"rules": OWN, "unused": "ignore"}),
+            None,
+            {"rules": OWN | PARSER, "unused": "ignore"},
+            id="pnpm-12-own-grouped-overrides",
+        ),
     ],
 )
 def test_bundle_gives_only_parcel_the_parser_version_it_can_read(

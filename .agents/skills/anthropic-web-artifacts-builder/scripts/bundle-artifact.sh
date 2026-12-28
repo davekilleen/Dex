@@ -32,9 +32,13 @@ if [ "$PNPM_MAJOR" -ge 11 ] ||
   { [ -n "$WORKSPACE_OVERRIDES" ] && [ "$(npm pkg get pnpm.overrides)" = "{}" ]; }; then
   # Setting one key fails on pnpm 10 and 11, and setting the whole map replaces
   # it, so the project's own overrides go back in with the new one.
+  # pnpm 12 also takes them grouped under "rules", and then refuses any beside it.
   pnpm config set --location=project --json overrides "$(
-    node -p 'JSON.stringify({ ...JSON.parse(process.argv[1] || "{}"), [process.argv[2]]: "1.4.2" })' \
-      "$WORKSPACE_OVERRIDES" "$PARCEL_PARSER"
+    node -p '
+      const own = JSON.parse(process.argv[1] || "{}") ?? {};
+      (own.rules instanceof Object ? own.rules : own)[process.argv[2]] = "1.4.2";
+      JSON.stringify(own);
+    ' "$WORKSPACE_OVERRIDES" "$PARCEL_PARSER"
   )"
 else
   npm pkg set "pnpm.overrides[$PARCEL_PARSER]=1.4.2"
