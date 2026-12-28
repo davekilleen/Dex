@@ -205,7 +205,7 @@ def test_journey_script_covers_store_stub_spaced_path_and_both_ostypes() -> None
     assert "beginner-helpers" in source
     assert "pwsh -NoProfile -NonInteractive -File ./install.ps1" in source
     assert (
-        "Dex could not prove that the local release branch contains only official release history"
+        "This folder has Git history that is not an untouched copy of Dex"
         in source
     )
     subprocess.run(["bash", "-n", str(JOURNEY_SCRIPT)], check=True)

@@ -667,6 +667,69 @@ dex_remote_is_official() {
     return 1
 }
 
+# A .git in any folder above the one setup writes to.
+dex_in_larger_repository() {
+    local dir="$1"
+    if [ -d "$dir" ]; then
+        dir=$(dirname "$(cd -P "$dir" && pwd)")
+    else
+        while [ ! -d "$dir" ]; do dir=$(dirname "$dir"); done
+        dir=$(cd -P "$dir" && pwd)
+    fi
+    while [ ! -e "$dir/.git" ]; do
+        [ "$dir" != "$(dirname "$dir")" ] || return 1
+        dir=$(dirname "$dir")
+    done
+}
+
+# Prints why setup must not write into a folder, and fails when it may. Git
+# history that is not provably Dex's may be the person's own backup.
+dex_history_refusal() {
+    local target="$1" git_dir="$1/.git" remote
+    local official=()
+    if [ ! -e "$git_dir" ] && [ ! -L "$git_dir" ]; then
+        dex_in_larger_repository "$target" || return 1
+        echo "is inside a larger Git repository"
+        return 0
+    fi
+    if [ -L "$git_dir" ] || [ ! -d "$git_dir" ]; then
+        echo "has a .git that points to a Git history kept somewhere else"
+        return 0
+    fi
+    if ! git --version >/dev/null 2>&1; then
+        echo "has Git history, and Git is not working here to check whose it is"
+        return 0
+    fi
+    # An install Dex has converted, or was converting when it stopped.
+    local converted=""
+    if [ -f "$target/System/.dex/topology.json" ] || [ -d "$target/.dex/pre-split-archive.git" ] \
+        || [ -d "$target/.dex/vault-staging.git" ]; then
+        converted=1
+    fi
+    # Anything but ".git" means Git skipped this folder's .git as broken.
+    if [ "$(git -C "$target" rev-parse --git-dir 2>/dev/null)" != ".git" ]; then
+        if [ -n "$converted" ] && ! dex_in_larger_repository "$target"; then
+            return 1
+        fi
+        echo "has a .git folder that Git cannot read"
+        return 0
+    fi
+    if [ -n "$converted" ] || [ -f "$git_dir/dex-vault-v2" ]; then
+        return 1
+    fi
+    for remote in $(git -C "$target" remote 2>/dev/null); do
+        if dex_remote_is_official "$(git -C "$target" config --get "remote.$remote.url")"; then
+            official+=("--remotes=$remote")
+        fi
+    done
+    # Untouched: neither HEAD nor any branch holds a commit the official history lacks.
+    if [ "${#official[@]}" -gt 0 ] && git -C "$target" cat-file -e HEAD:core/provision.cjs 2>/dev/null \
+        && [ "$(git -C "$target" rev-list --count HEAD --branches --not "${official[@]}" 2>/dev/null)" = "0" ]; then
+        return 1
+    fi
+    echo "has Git history that is not an untouched copy of Dex"
+}
+
 # Branch-test clones use --single-branch, so they have no official release
 # history yet. Fetch that remote-tracking ref only — do not check it out.
 # The brain/vault safety check still requires official GitHub history.
@@ -1309,6 +1372,18 @@ if dex_is_interactive; then
 fi
 
 dex_resolve_install_target
+
+# Before anything is downloaded, logged or changed.
+if history_problem=$(dex_history_refusal "$DEX_TARGET"); then
+    # The failure trap would copy a log into the folder.
+    trap - EXIT
+    echo "Dex did not set anything up, and nothing was changed."
+    echo "This folder $history_problem:"
+    echo "  $(dex_display_path "$DEX_TARGET")"
+    echo "Setting Dex up here could put Dex's files into that history, or change it."
+    echo "Instead, set Dex up in a new empty folder that is not inside a Git repository."
+    exit 1
+fi
 
 if dex_is_branch_test; then
     echo "Isolated install folder: $(dex_display_path "$DEX_TARGET")"

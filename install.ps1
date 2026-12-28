@@ -16,6 +16,86 @@ function Get-DexInstallRoot {
     return $null
 }
 
+function Test-DexInLargerRepository {
+    param([Parameter(Mandatory = $true)][string]$Target)
+    # A .git in any folder above the one setup writes to.
+    $dir = Split-Path -Parent ([IO.Path]::GetFullPath($Target))
+    while ($dir) {
+        if (Test-Path -LiteralPath (Join-Path $dir ".git")) {
+            return $true
+        }
+        $dir = Split-Path -Parent $dir
+    }
+    return $false
+}
+
+# Why setup must not write into a folder, or $null when it may. Git history that
+# is not provably Dex's may be the person's own backup.
+function Get-DexHistoryRefusal {
+    param([Parameter(Mandatory = $true)][string]$Target)
+    # Git reports a missing answer on stderr, which "Stop" would turn into a crash.
+    $ErrorActionPreference = "Continue"
+    $gitDir = Join-Path $Target ".git"
+    if (-not (Test-Path -LiteralPath $gitDir)) {
+        if (Test-DexInLargerRepository -Target $Target) {
+            return "is inside a larger Git repository"
+        }
+        return $null
+    }
+    $entry = Get-Item -LiteralPath $gitDir -Force
+    if (-not $entry.PSIsContainer -or $entry.LinkType) {
+        return "has a .git that points to a Git history kept somewhere else"
+    }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        return "has Git history, and Git is not installed to check whose it is"
+    }
+    # An install Dex has converted, or was converting when it stopped.
+    $converted = $false
+    foreach ($evidence in @("System\.dex\topology.json", ".dex\pre-split-archive.git", ".dex\vault-staging.git")) {
+        if (Test-Path -LiteralPath (Join-Path $Target $evidence)) {
+            $converted = $true
+        }
+    }
+    # Anything but ".git" means Git skipped this folder's .git as broken.
+    if ((& git -C $Target rev-parse --git-dir 2>$null) -ne ".git") {
+        if ($converted -and -not (Test-DexInLargerRepository -Target $Target)) {
+            return $null
+        }
+        return "has a .git folder that Git cannot read"
+    }
+    if ($converted -or (Test-Path -LiteralPath (Join-Path $gitDir "dex-vault-v2"))) {
+        return $null
+    }
+    $official = @()
+    foreach ($remote in @(& git -C $Target remote 2>$null)) {
+        if ((& git -C $Target config --get "remote.$remote.url") -match "github\.com[/:]davekilleen/dex") {
+            $official += "--remotes=$remote"
+        }
+    }
+    # Untouched: neither HEAD nor any branch holds a commit the official history lacks.
+    if ($official.Count -gt 0) {
+        & git -C $Target cat-file -e HEAD:core/provision.cjs 2>$null
+        if ($LASTEXITCODE -eq 0 -and (& git -C $Target rev-list --count HEAD --branches --not @official 2>$null) -eq "0") {
+            return $null
+        }
+    }
+    return "has Git history that is not an untouched copy of Dex"
+}
+
+function Stop-DexOnForeignHistory {
+    param([Parameter(Mandatory = $true)][string]$Target)
+    $problem = Get-DexHistoryRefusal -Target $Target
+    if (-not $problem) {
+        return
+    }
+    Write-Host "Dex did not set anything up, and nothing was changed."
+    Write-Host "This folder ${problem}:"
+    Write-Host "  $Target"
+    Write-Host "Setting Dex up here could put Dex's files into that history, or change it."
+    Write-Host "Instead, set Dex up in a new empty folder that is not inside a Git repository."
+    exit 1
+}
+
 function Get-DexInstallLogPath {
     param([Parameter(Mandatory = $true)][string]$Root)
     if ($env:DEX_INSTALL_LOG) {
@@ -311,8 +391,12 @@ if (-not $env:CI -and -not $env:DEX_INSTALL_NONINTERACTIVE) {
 $script:DexInstallArgs = @($args)
 
 $Root = Get-DexInstallRoot
-if (-not $Root) {
+# Before anything is downloaded, logged or changed.
+if ($Root) {
+    Stop-DexOnForeignHistory -Target $Root
+} else {
     $defaultTarget = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Dex"
+    Stop-DexOnForeignHistory -Target $defaultTarget
     $Root = Install-DexRepository -Target $defaultTarget
 }
 

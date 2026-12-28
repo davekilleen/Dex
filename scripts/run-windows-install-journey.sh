@@ -3,7 +3,7 @@
 # Git Bash on windows-latest. Each subcommand isolates its clone.
 set -euo pipefail
 
-PROVENANCE_REFUSAL='Dex could not prove that the local release branch contains only official release history'
+PROVENANCE_REFUSAL='This folder has Git history that is not an untouched copy of Dex'
 
 usage() {
   echo "usage: $0 {install-cygwin-stub|install-msys-journey|install-ps1-negative|beginner-helpers}" >&2
@@ -65,6 +65,9 @@ clone_into() {
   mkdir -p "$(dirname "$dest_unix")"
   git clone --local --no-hardlinks "$GITHUB_WORKSPACE" "$dest_unix"
   ensure_official_release_ref "$dest_unix"
+  # Setup accepts only an untouched Dex checkout, and a PR commit is in no
+  # official branch yet, so this clone records it as one to stand for a release.
+  git -C "$dest_unix" update-ref refs/remotes/official/under-test HEAD
 }
 
 # Official releases ship a generated catalog bound to that tree. A PR
