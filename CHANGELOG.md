@@ -27,23 +27,6 @@ Priya Nair was left alone, so most folders gained few links or none.
 If you already turned on Obsidian mode, run `/dex-obsidian-setup` again after you
 update to add the missing links.
 
-### Updates go through after Obsidian has saved your folder
-
-If you use Obsidian, Dex could refuse your yes to an update, however many times
-you tried. Nothing was changed, but you could not get the new version.
-
-**What this fixes for you:**
-
-* **Your approval is accepted.** The safety copy of your Obsidian settings now
-  keeps the same name between the moment Dex shows you the update and the moment
-  you say yes.
-* **Untouched settings are left alone.** If Obsidian only changed how the file is
-  laid out, Dex no longer rewrites it or makes a copy.
-
-This helps from the update after the one that brings it, because each update is
-run by the version you already have.
-
-Thanks to @chrisjackson-coding for finding and fixing this.
 ### Your pictures show up in the pages Dex builds
 
 When Dex built an interactive page that used pictures saved with the page's own
@@ -67,29 +50,6 @@ saving a plan from `/dex-improve` started with a failed attempt.
 * **Improvement plans save the first time.** `/dex-improve` puts them in your
   Dex System folder under Resources, instead of trying a new folder that Dex
   itself does not allow.
-
-### Obsidian setup keeps your task names and finishes in chat
-
-Turning on Obsidian mode could add stray brackets to task names and file paths,
-and the conversion could stop waiting for a key press in chat.
-
-**What this fixes for you:**
-
-* **Your task names and file paths stay as written.** Plain person and company
-  names in notes still become clickable links.
-* **One confirmation is enough.** Once you say yes in chat, Dex can convert your
-  notes without asking you to press Enter or needing a Mac notification.
-
-### Turning on Obsidian mode no longer breaks the links you already have
-
-Turning on Obsidian mode puts `[[ ]]` around the names of your people, projects
-and companies. It did that inside links too, so a link to someone's page, such
-as a contact on a company page, stopped opening it.
-
-**What this fixes for you:** links you already have open the same note as
-before. Plain names still become links.
-
-Links that an earlier switch to Obsidian mode already broke are not repaired.
 
 ### Dex installs on Windows with the standard Git settings
 
@@ -304,6 +264,7 @@ Dex's two ways of adding a tool also disagreed about where the tool belonged.
 
 If you pasted a key into a chat before, you can cancel it where you got it and
 make a new one.
+
 ### A way out when Dex on Windows will not finish installing
 
 The Windows install command could not finish. With its standard settings, Git
@@ -382,6 +343,7 @@ goal's ID was "not a goal ID" when the ID was fine and only needed moving.
   their goal ID in the wrong place, and how many have a different kind of
   marker that is not a goal ID. As before, it leaves those headings as you
   wrote them.
+
 ### Dex reads what success looks like when you write it as a list
 
 Under a numbered quarter goal, you could say what success looks like as a short
@@ -395,6 +357,7 @@ read it as part of the sentence.
   suggests which goal a weekly priority belongs to.
 * **A success sentence stays just that sentence.** The impact rating or notes
   listed under it no longer get mixed in and sway which goal Dex suggests.
+
 ### Google Workspace starts after you set it up
 
 When you connected Gmail, Google Calendar and Docs with
@@ -497,6 +460,7 @@ new one saved beside it, while Dex said the update was installed.
 
 Updating on Windows is in preview. If Dex on Windows cannot check for updates,
 it needs a fresh copy to get this fix.
+
 ### Ready-made tools you add show up and start
 
 When you asked Dex to add a ready-made tool with `/integrate-mcp`, its steps
@@ -520,24 +484,6 @@ installed some tools' add-ons where they could not be found again.
 
 If you added a tool this way before and it never showed up, ask Dex to add it
 again with `/integrate-mcp`.
-### Your first priority of the week goes where you expect it
-
-A new week page comes with three blank lines, numbered 1 to 3, for your
-priorities. When you asked Dex to add one, it left those lines empty and wrote
-the priority further down, below the dividing line.
-
-**What this fixes for you:**
-
-* **New priorities fill the blank lines in order.** The first goes on line 1,
-  the next on line 2, and so on.
-* **Lines you have filled in yourself stay as you wrote them.** Dex uses the
-  next blank one.
-* **A fourth priority joins the other three.** Once the three lines are full,
-  Dex adds the next one right under them, above the dividing line, and still
-  reminds you that the list is meant to stay at three.
-* **Deleting the blank lines does not move your list.** If you removed the
-  three numbered lines, Dex starts the list again in the same place, above the
-  dividing line.
 
 ### A full disk no longer makes setup start over
 
@@ -555,21 +501,6 @@ and setup began again from the first question.
   again, give that answer once more and Dex continues from there.
 * **This covers first-time setup, `/reset` and `/change-job`.**
 
-### Dex can add to a week you started by hand
-
-If you had typed a priority into your week yourself, asking Dex to add another
-one failed, and nothing was saved. Dex expected every priority to carry the
-small label it adds to the ones it writes.
-
-**What this fixes for you:**
-
-* **New priorities are saved next to yours.** Dex leaves your lines as you wrote
-  them and gives the new one the next number.
-* **Numbered notes are left out of the count.** A numbered list elsewhere on the
-  page no longer looks like extra priorities for the week.
-* **Older weeks can be labelled safely.** If you ask Dex to add its labels to
-  priorities you typed, it now finishes, and keeps any goal link or done mark on
-  the same line.
 ### Career tools read a ladder saved as a simple list
 
 If you gave career setup your next level's expectations as a plain list, it
@@ -661,6 +592,7 @@ turns down.
 
 If a tool you built earlier never started, ask Dex to connect it again the way
 `/create-mcp` now does.
+
 ### A square bracket in a meeting title no longer breaks its link
 
 When you process a meeting, Dex adds a line to each attendee's page that links
@@ -707,21 +639,6 @@ opened nothing.
 * **Older lines are put right too**, the next time Dex adds a meeting to that
   page. Until then the page stays as it is.
 * **A line whose note has been moved or deleted is left alone.**
-
-### Redoing your setup no longer stops at the last step
-
-If you asked Dex to redo your setup, or told it you had changed jobs, it asked
-every question and then refused to save. It told you to confirm where Dex should
-work first, even though you had just done that. This happened in every folder
-that had already finished setup.
-
-**What this fixes for you:**
-
-* **A reset or a job change now finishes.** Dex remembers where you said it
-  should work and saves your new answers.
-* **Nothing was lost while it was stuck.** Dex changed none of your settings when
-  it refused, so you can simply run `/reset` or `/change-job` again. Settings you
-  do not answer again stay as they are.
 
 ### Tools you build keep their own list of add-ons
 
@@ -857,20 +774,6 @@ only that one.
 beside your other goals, with their own ID, success line and ticked
 milestones. Dex reads them without changing your page. It does not save a
 progress percentage to a bulleted goal, and now says so if you ask.
-
-### A reset keeps your settings in a folder Dex Desktop made
-
-If Dex Desktop set up your folder, running `/reset` or `/change-job` rebuilt
-your profile from the new answers alone. Settings you were not asked about, such
-as your time zone, working hours and journal choice, went blank, and no copy was
-kept.
-
-**What this fixes for you:** everything you do not answer again now stays as it
-was, and rooms you turned off stay off. The same goes for a meeting tool or
-notes folder you picked while setting up for the first time. Dex takes a
-snapshot of your settings first, checks the result against it, and can put it
-back. If Dex cannot read your saved settings, it stops instead of writing over
-them. Settings an earlier reset already blanked are not brought back.
 
 ### Searching no longer starts a hidden 1.2 GB download
 
@@ -1197,15 +1100,6 @@ Claude could already be stopped from making folders in places like your SSH keys
 * **Folder names with spaces work in Google Drive.** Claude can make a folder such as `My Drive/New Folder` in your Google Drive when the name is quoted.
 * **Commands Dex can't read are stopped, not guessed.** If a command writes somewhere Dex can't work out (a loop, a variable, a wrapped command such as `sudo`, or an installer piped into a shell), Claude is asked to use a plain command instead.
 
-### Turning on Obsidian no longer fails on the settings step
-
-The last optional step of `/dex-obsidian-setup` told people to run a command that always failed, so the recommended Obsidian settings were never written.
-
-**What this fixes for you:**
-
-* **The documented command now works from your notes folder.** Follow step 5 as written and Dex writes the Obsidian settings. You do not need a workaround.
-* **The previous one-liner works too.** If you already copied the old command, that also generates the settings now.
-
 ### Person links in your relationship list now open the real person page
 
 Dex was writing those links with a space in the name, but person pages use an underscore, so clicking one in Obsidian opened a new empty note instead of the page Dex already had.
@@ -1247,6 +1141,151 @@ you installed. A skill file changed after setup is still refused, and
 installing a released Dex works as before.
 
 ---
+
+## [1.97.38] — Obsidian mode works from chat, a reset keeps your settings, weekly priorities land in the right place, and Obsidian users on 1.97.37 have a way to get this update (2026-12-28)
+
+### If you are on 1.97.37 and use Obsidian, do this to get this update
+
+Dex 1.97.37 can refuse your yes to this update, however many times you try.
+Nothing changes when it does. The fix below only helps from the next update, so
+for this one:
+
+1. Quit Obsidian.
+2. In your Dex folder, open the hidden `.obsidian` folder (on a Mac, press
+   Command+Shift+period in Finder to see it). Move the file `app.json` out of
+   your Dex folder, for example to the Desktop.
+3. Run `/dex-update` and approve it. Keep Obsidian closed.
+4. Move `app.json` back into `.obsidian`, replacing the new one.
+5. Open Obsidian.
+
+This update adds no new setting to that file, so putting your own back loses
+nothing.
+
+### Updates go through after Obsidian has saved your folder
+
+If you use Obsidian, Dex could refuse your yes to an update, however many times
+you tried. Nothing was changed, but you could not get the new version.
+
+**What this fixes for you:**
+
+* **Your approval is accepted.** The safety copy of your Obsidian settings now
+  keeps the same name between the moment Dex shows you the update and the moment
+  you say yes.
+* **Untouched settings are left alone.** If Obsidian only changed how the file is
+  laid out, Dex no longer rewrites it or makes a copy.
+
+This helps from the update after the one that brings it, because each update is
+run by the version you already have.
+
+Thanks to @chrisjackson-coding for finding and fixing this.
+
+### Obsidian setup keeps your task names and finishes in chat
+
+Turning on Obsidian mode could add stray brackets to task names and file paths,
+and the conversion could stop waiting for a key press in chat.
+
+**What this fixes for you:**
+
+* **Your task names and file paths stay as written.** Plain person and company
+  names in notes still become clickable links.
+* **One confirmation is enough.** Once you say yes in chat, Dex can convert your
+  notes without asking you to press Enter or needing a Mac notification.
+
+### Turning on Obsidian mode no longer breaks the links you already have
+
+Turning on Obsidian mode puts `[[ ]]` around the names of your people, projects
+and companies. It did that inside links too, so a link to someone's page, such
+as a contact on a company page, stopped opening it.
+
+**What this fixes for you:** links you already have open the same note as
+before. Plain names still become links.
+
+Links that an earlier switch to Obsidian mode already broke are not repaired.
+
+### Turning on Obsidian no longer fails on the settings step
+
+The last optional step of `/dex-obsidian-setup` told people to run a command that always failed, so the recommended Obsidian settings were never written.
+
+**What this fixes for you:**
+
+* **The documented command now works from your notes folder.** Follow step 5 as written and Dex writes the Obsidian settings. You do not need a workaround.
+* **The previous one-liner works too.** If you already copied the old command, that also generates the settings now.
+
+### A reset keeps your settings in a folder Dex Desktop made
+
+If Dex Desktop set up your folder, running `/reset` or `/change-job` rebuilt
+your profile from the new answers alone. Settings you were not asked about, such
+as your time zone, working hours and journal choice, went blank, and no copy was
+kept.
+
+**What this fixes for you:** everything you do not answer again now stays as it
+was, and rooms you turned off stay off. The same goes for a meeting tool or
+notes folder you picked while setting up for the first time. Dex takes a
+snapshot of your settings first, checks the result against it, and can put it
+back. If Dex cannot read your saved settings, it stops instead of writing over
+them. Settings an earlier reset already blanked are not brought back.
+
+### Redoing your setup no longer stops at the last step
+
+If you asked Dex to redo your setup, or told it you had changed jobs, it asked
+every question and then refused to save. It told you to confirm where Dex should
+work first, even though you had just done that. This happened in every folder
+that had already finished setup.
+
+**What this fixes for you:**
+
+* **A reset or a job change now finishes.** Dex remembers where you said it
+  should work and saves your new answers.
+* **Nothing was lost while it was stuck.** Dex changed none of your settings when
+  it refused, so you can simply run `/reset` or `/change-job` again. Settings you
+  do not answer again stay as they are.
+
+### Redoing your setup leaves your analytics choice alone
+
+Running `/reset` or `/change-job` could switch the saved analytics preference on
+when you had never set it, and setup told Dex to record you as opted in again.
+Nothing was sent, because Dex has nowhere to send it yet.
+
+**What this fixes for you:** redoing your setup no longer changes anything about
+analytics. If you turned it off, it stays off.
+
+### Dex can add to a week you started by hand
+
+If you had typed a priority into your week yourself, asking Dex to add another
+one failed, and nothing was saved. Dex expected every priority to carry the
+small label it adds to the ones it writes.
+
+**What this fixes for you:**
+
+* **New priorities are saved next to yours.** Dex leaves your lines as you wrote
+  them and gives the new one the next number.
+* **Numbered notes are left out of the count.** A numbered list elsewhere on the
+  page no longer looks like extra priorities for the week.
+* **Older weeks can be labelled safely.** If you ask Dex to add its labels to
+  priorities you typed, it now finishes, and keeps any goal link or done mark on
+  the same line.
+
+### Your first priority of the week goes where you expect it
+
+A new week page comes with three blank lines, numbered 1 to 3, for your
+priorities. When you asked Dex to add one, it left those lines empty and wrote
+the priority further down, below the dividing line.
+
+**What this fixes for you:**
+
+* **New priorities fill the blank lines in order.** The first goes on line 1,
+  the next on line 2, and so on.
+* **Lines you have filled in yourself stay as you wrote them.** Dex uses the
+  next blank one.
+* **A fourth priority joins the other three.** Once the three lines are full,
+  Dex adds the next one right under them, above the dividing line, and still
+  reminds you that the list is meant to stay at three.
+* **Deleting the blank lines does not move your list.** If you removed the
+  three numbered lines, Dex starts the list again in the same place, above the
+  dividing line.
+
+---
+
 ## [1.97.37] — Calendar and Reminders can ask on your Mac even when you are in VS Code (2026-11-23)
 
 Inside VS Code or the Claude app, the Mac often never asked for Calendar or Reminders permission, so those features looked broken or simply vanished.
