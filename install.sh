@@ -682,52 +682,80 @@ dex_in_larger_repository() {
     done
 }
 
+# Untouched: the official download holds every commit. The folder's own remotes
+# and tracking refs can be rewritten, so they prove nothing. Exit 2: no download.
+dex_history_is_official() {
+    local target="$1" mirror head commit answer=0
+    head=$(git -C "$target" rev-parse HEAD 2>/dev/null) || return 1
+    mirror=$(mktemp -d) || return 2
+    if git clone --quiet --bare --filter=tree:0 "$(dex_repo_url)" "$mirror" >/dev/null 2>&1; then
+        for commit in $head $(git -C "$target" for-each-ref --format='%(objectname)' refs/heads refs/stash); do
+            [ -n "$(git -C "$mirror" for-each-ref --count=1 --contains "$commit" 2>/dev/null)" ] || answer=1
+        done
+    else
+        answer=2
+    fi
+    rm -rf "$mirror"
+    return "$answer"
+}
+
+# A finished conversion: the person's Git and Dex's release store both say so.
+dex_is_converted() {
+    grep -q '"role": *"vault"' "$1/.git/dex-vault-v2" 2>/dev/null \
+        && grep -q '"role": *"brain"' "$1/.dex/brain.git/dex-brain-v2" 2>/dev/null \
+        && [ -f "$1/System/.dex/topology.json" ] \
+        && git --git-dir="$1/.dex/brain.git" rev-parse -q --verify refs/dex/installed >/dev/null 2>&1
+}
+
 # Prints why setup must not write into a folder, and fails when it may. Git
 # history that is not provably Dex's may be the person's own backup.
 dex_history_refusal() {
-    local target="$1" git_dir="$1/.git" remote
-    local official=()
-    if [ ! -e "$git_dir" ] && [ ! -L "$git_dir" ]; then
-        dex_in_larger_repository "$target" || return 1
+    local target="$1" git_dir="$1/.git" conversion="" answer=0
+    # A partial clone must not download objects just because it was looked at.
+    local -x GIT_NO_LAZY_FETCH=1
+    if dex_in_larger_repository "$target"; then
         echo "is inside a larger Git repository"
         return 0
     fi
-    if [ -L "$git_dir" ] || [ ! -d "$git_dir" ]; then
+    if [ -f "$target/System/.dex/topology.json" ] || [ -e "$target/.dex/brain.git" ] \
+        || [ -e "$target/.dex/pre-split-archive.git" ] || [ -e "$target/.dex/vault-staging.git" ]; then
+        conversion=1
+    fi
+    if [ ! -e "$git_dir" ] && [ ! -L "$git_dir" ]; then
+        [ -n "$conversion" ] || return 1
+        echo "has a Dex install whose Git history is missing"
+    elif [ -L "$git_dir" ] || [ ! -d "$git_dir" ]; then
         echo "has a .git that points to a Git history kept somewhere else"
-        return 0
-    fi
-    if ! git --version >/dev/null 2>&1; then
+    elif ! git --version >/dev/null 2>&1; then
         echo "has Git history, and Git is not working here to check whose it is"
-        return 0
-    fi
-    # An install Dex has converted, or was converting when it stopped.
-    local converted=""
-    if [ -f "$target/System/.dex/topology.json" ] || [ -d "$target/.dex/pre-split-archive.git" ] \
-        || [ -d "$target/.dex/vault-staging.git" ]; then
-        converted=1
-    fi
     # Anything but ".git" means Git skipped this folder's .git as broken.
-    if [ "$(git -C "$target" rev-parse --git-dir 2>/dev/null)" != ".git" ]; then
-        if [ -n "$converted" ] && ! dex_in_larger_repository "$target"; then
-            return 1
-        fi
+    elif [ "$(git -C "$target" rev-parse --git-dir 2>/dev/null)" != ".git" ]; then
         echo "has a .git folder that Git cannot read"
-        return 0
+    elif [ -n "$conversion" ]; then
+        dex_is_converted "$target" && return 1
+        echo "has a Dex conversion that is unfinished or does not match its history"
+    else
+        dex_history_is_official "$target" || answer=$?
+        case "$answer" in
+            0) return 1 ;;
+            2) echo "has Git history, and Dex could not reach the official download to check it" ;;
+            *) echo "has Git history that is not an untouched copy of Dex" ;;
+        esac
     fi
-    if [ -n "$converted" ] || [ -f "$git_dir/dex-vault-v2" ]; then
-        return 1
-    fi
-    for remote in $(git -C "$target" remote 2>/dev/null); do
-        if dex_remote_is_official "$(git -C "$target" config --get "remote.$remote.url")"; then
-            official+=("--remotes=$remote")
-        fi
-    done
-    # Untouched: neither HEAD nor any branch holds a commit the official history lacks.
-    if [ "${#official[@]}" -gt 0 ] && git -C "$target" cat-file -e HEAD:core/provision.cjs 2>/dev/null \
-        && [ "$(git -C "$target" rev-list --count HEAD --branches --not "${official[@]}" 2>/dev/null)" = "0" ]; then
-        return 1
-    fi
-    echo "has Git history that is not an untouched copy of Dex"
+}
+
+# Stops setup, with nothing changed, unless it may write into the folder.
+dex_stop_on_history() {
+    local problem
+    problem=$(dex_history_refusal "$1") || return 0
+    # The failure trap would copy a log into the folder.
+    trap - EXIT
+    echo "Dex did not set anything up, and nothing was changed."
+    echo "This folder $problem:"
+    echo "  $(dex_display_path "$1")"
+    echo "Setting Dex up here could put Dex's files into that history, or change it."
+    echo "Instead, set Dex up in a new empty folder that is not inside a Git repository."
+    exit 1
 }
 
 # Branch-test clones use --single-branch, so they have no official release
@@ -940,6 +968,8 @@ dex_choose_target() {
             echo ""
             reply="$suggested"
         fi
+        # Before the picker takes it for a folder with other files, or for Dex.
+        dex_stop_on_history "$reply"
         if ! dex_warn_cloud_folder "$reply"; then
             suggested=$(dex_default_target)
             echo ""
@@ -1351,6 +1381,16 @@ if [ "${DEX_INSTALL_LIB_ONLY:-}" = "1" ] || [ "${DEX_SUPPORT_LIB_ONLY:-}" = "1" 
     return 0 2>/dev/null || exit 0
 fi
 
+# install.ps1 asks for this folder check alone, so both installers share one set of rules.
+if [ -n "${DEX_CHECK_TARGET:-}" ]; then
+    check_target="$DEX_CHECK_TARGET"
+    if command -v cygpath >/dev/null 2>&1; then
+        check_target=$(cygpath -u "$check_target")
+    fi
+    dex_stop_on_history "$check_target"
+    exit 0
+fi
+
 # Native Windows CI (windows-install-journey) sets CI=true and closes stdin.
 # Never wait for a keypress on that path.
 if [ -n "${CI:-}" ] && [ -z "${DEX_INSTALL_NONINTERACTIVE:-}" ]; then
@@ -1374,16 +1414,7 @@ fi
 dex_resolve_install_target
 
 # Before anything is downloaded, logged or changed.
-if history_problem=$(dex_history_refusal "$DEX_TARGET"); then
-    # The failure trap would copy a log into the folder.
-    trap - EXIT
-    echo "Dex did not set anything up, and nothing was changed."
-    echo "This folder $history_problem:"
-    echo "  $(dex_display_path "$DEX_TARGET")"
-    echo "Setting Dex up here could put Dex's files into that history, or change it."
-    echo "Instead, set Dex up in a new empty folder that is not inside a Git repository."
-    exit 1
-fi
+dex_stop_on_history "$DEX_TARGET"
 
 if dex_is_branch_test; then
     echo "Isolated install folder: $(dex_display_path "$DEX_TARGET")"

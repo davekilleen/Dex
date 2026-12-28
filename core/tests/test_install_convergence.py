@@ -51,6 +51,9 @@ def _install_fixture(
         (root / ".dex" / "brain.git").mkdir(parents=True)
         (root / "System" / ".dex").mkdir()
         (root / "System" / ".dex" / "topology.json").write_text("{}\n", encoding="utf-8")
+        # The role markers a finished conversion leaves, which setup checks.
+        (root / ".git" / "dex-vault-v2").write_text('{\n  "role": "vault"\n}\n', encoding="utf-8")
+        (root / ".dex" / "brain.git" / "dex-brain-v2").write_text('{\n  "role": "brain"\n}\n', encoding="utf-8")
 
     shim_dir = tmp_path / "bin"
     shim_dir.mkdir()
@@ -58,6 +61,7 @@ def _install_fixture(
         shim_dir / "git",
         """#!/bin/sh
 if [ "$1" = "--version" ]; then echo "git version 2.50.0"; fi
+if [ "$4" = "--git-dir" ]; then echo ".git"; fi
 exit 0
 """,
     )

@@ -45,7 +45,7 @@ ensure_official_release_ref() {
   if ! git -C "$dest" remote | grep -qx official; then
     git -C "$dest" remote add official https://github.com/davekilleen/Dex.git
   fi
-  # A shallow PR checkout has no origin/release. Fetch the full official
+  # A clone of the PR checkout has no origin/release. Fetch the full official
   # release branch (not depth-1: P8 walks parents and reports a broken link).
   # --update-shallow lets a shallow clone receive those parent objects.
   # Never copy a release ref from the CI workspace: a leg must not pass
@@ -65,9 +65,13 @@ clone_into() {
   mkdir -p "$(dirname "$dest_unix")"
   git clone --local --no-hardlinks "$GITHUB_WORKSPACE" "$dest_unix"
   ensure_official_release_ref "$dest_unix"
-  # Setup accepts only an untouched Dex checkout, and a PR commit is in no
-  # official branch yet, so this clone records it as one to stand for a release.
-  git -C "$dest_unix" update-ref refs/remotes/official/under-test HEAD
+  # Setup checks a folder's commits against the download. A PR commit is in no
+  # official one, so these legs declare a stand-in download that holds it.
+  local download="$dest_unix.download.git"
+  rm -rf "$download"
+  git clone --quiet --bare "$dest_unix" "$download"
+  git -C "$download" update-ref refs/heads/under-test "$(git -C "$dest_unix" rev-parse HEAD)"
+  export DEX_INSTALL_REPO="$download"
 }
 
 # Official releases ship a generated catalog bound to that tree. A PR
@@ -110,27 +114,22 @@ run_install_sh() {
   OSTYPE="$ostype_value" bash ./install.sh </dev/null
 }
 
-write_tracked_listing() {
+# Every file, tracked or not, plus the Git files that hold the folder's settings.
+write_folder_listing() {
   local root="$1"
   local out="$2"
   ROOT="$root" OUT="$out" python - <<'PY'
 from pathlib import Path
 import hashlib
 import os
-import subprocess
 
 root = Path(os.environ["ROOT"])
 out = Path(os.environ["OUT"])
-names = subprocess.check_output(
-    ["git", "-C", str(root), "ls-files", "-z"],
-    stderr=subprocess.STDOUT,
-).split(b"\0")
 lines = []
-for raw in names:
-    if not raw:
+for path in root.rglob("*"):
+    rel = path.relative_to(root).as_posix()
+    if rel.startswith(".git/") and rel not in {".git/config", ".git/info/exclude"}:
         continue
-    rel = raw.decode("utf-8")
-    path = root / rel
     if not path.is_file() or path.is_symlink():
         continue
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -142,6 +141,7 @@ PY
 assert_ps1_vault_unsplit_and_unchanged() {
   local root="$1"
   local before="$2"
+  write_folder_listing "$root" "$before.after"
   ROOT="$root" BEFORE="$before" python - <<'PY'
 from pathlib import Path
 import hashlib
@@ -172,37 +172,18 @@ if not git_dir.is_dir():
     print("vault .git is no longer a directory; split may have started", file=sys.stderr)
     sys.exit(1)
 
-# install.ps1 may rewrite dest-absolute path constants before the migrator
-# refuses. Every other tracked file must stay byte-for-byte identical.
-allowed_rewrite = {"core/paths.json"}
-changed = []
-for rel, digest in before.items():
-    path = root / rel
-    if not path.is_file():
-        changed.append(f"removed {rel}")
-        continue
-    now = hashlib.sha256(path.read_bytes()).hexdigest()
-    if now != digest and rel not in allowed_rewrite:
-        changed.append(f"changed {rel}")
-
-after_names = subprocess.check_output(
-    ["git", "-C", str(root), "ls-files", "-z"],
-).split(b"\0")
-for raw in after_names:
-    if not raw:
-        continue
-    rel = raw.decode("utf-8")
-    if rel in before or rel in allowed_rewrite:
-        continue
-    path = root / rel
-    if path.is_file() and not path.is_symlink():
-        changed.append(f"added tracked {rel}")
+# install.ps1 refuses before it writes: no file added, changed or removed.
+after_path = Path(os.environ["BEFORE"] + ".after")
+after = {}
+for line in after_path.read_text(encoding="utf-8").splitlines():
+    digest, rel = line.split(" ", 1)
+    after[rel] = digest
+changed = [f"added {rel}" for rel in sorted(after.keys() - before.keys())]
+changed += [f"removed {rel}" for rel in sorted(before.keys() - after.keys())]
+changed += [f"changed {rel}" for rel in sorted(before.keys() & after.keys()) if before[rel] != after[rel]]
 
 if changed:
-    print(
-        "vault tracked files changed; expected byte-for-byte original files after provenance refusal:",
-        file=sys.stderr,
-    )
+    print("the folder changed; expected it untouched after the refusal:", file=sys.stderr)
     print("\n".join(changed), file=sys.stderr)
     sys.exit(1)
 print("vault_unsplit_and_preexisting_bytes_unchanged=yes")
@@ -277,8 +258,8 @@ run_install_ps1_negative() {
   dest_unix="$(unix_path "$dest_win")"
   echo "vault_path_windows=$dest_win"
   echo "vault_path_unix=$dest_unix"
-  # Shallow PR clone only. Do not fetch official/release: this leg must
-  # prove install.ps1 refuses unofficial history and leaves the vault unsplit.
+  # Do not fetch official/release: this leg must prove install.ps1 refuses
+  # history it cannot show is official, and leaves the folder as it was.
   rm -rf "$dest_unix"
   mkdir -p "$(dirname "$dest_unix")"
   git clone --local --no-hardlinks "$GITHUB_WORKSPACE" "$dest_unix"
@@ -292,22 +273,44 @@ run_install_ps1_negative() {
     exit 1
   fi
   before_file="$(unix_path "$(python -c "import os; from pathlib import Path; print(Path(os.environ['RUNNER_TEMP']) / 'install-ps1-before.txt')")")"
-  write_tracked_listing "$dest_unix" "$before_file"
+  write_folder_listing "$dest_unix" "$before_file"
   set +e
   output="$(pwsh -NoProfile -NonInteractive -File ./install.ps1 </dev/null 2>&1)"
   status=$?
   set -e
   printf '%s\n' "$output"
   echo "install_ps1_exit=$status"
-  if [ "$status" -eq 0 ]; then
-    echo "install.ps1 succeeded; this shallow PR checkout must refuse" >&2
+  if [ "$status" -ne 1 ]; then
+    echo "setup must exit 1: a checkout with no official history is refused" >&2
     exit 1
   fi
   case "$output" in
-    *"$PROVENANCE_REFUSAL"*)
+    *"$PROVENANCE_REFUSAL"*"set Dex up in a new empty folder"*)
       ;;
     *)
       echo "install.ps1 failed without the provenance refusal message" >&2
+      exit 1
+      ;;
+  esac
+  assert_ps1_vault_unsplit_and_unchanged "$dest_unix" "$before_file"
+
+  # The handoff installs into DEX_INSTALL_DIR, which the check did not look at.
+  local elsewhere_win
+  elsewhere_win="$(windows_vault_path install-ps1-elsewhere)"
+  rm -rf "$(unix_path "$elsewhere_win")"
+  set +e
+  output="$(DEX_INSTALL_DIR="$elsewhere_win" pwsh -NoProfile -NonInteractive -File ./install.ps1 </dev/null 2>&1)"
+  status=$?
+  set -e
+  printf '%s\n' "$output"
+  if [ "$status" -ne 1 ] || [ -e "$(unix_path "$elsewhere_win")" ]; then
+    echo "setup must refuse a DEX_INSTALL_DIR other than its own folder" >&2
+    exit 1
+  fi
+  case "$output" in
+    *"DEX_INSTALL_DIR names a different folder"*) ;;
+    *)
+      echo "install.ps1 failed without naming DEX_INSTALL_DIR" >&2
       exit 1
       ;;
   esac

@@ -64,8 +64,9 @@ copied its files in, failed near the end, and left them mixed into your backup.
 * **You are told what to do instead.** Set Dex up in a new empty folder.
 
 A new install and `/dex-update` work as before. The installer now also stops in
-an older Dex download that has your own commits in it; use `/dex-update` there.
-A folder where setup already stopped partway is not repaired by this change.
+a Dex download that has your own commits in it, or an unfinished setup. It needs
+a connection to check a downloaded copy against the official one. A folder where
+setup already stopped partway is not repaired by this change.
 
 ### Obsidian mode links the names you actually write
 
