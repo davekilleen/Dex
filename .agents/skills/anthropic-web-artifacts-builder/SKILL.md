@@ -56,7 +56,7 @@ This creates `bundle.html` - a self-contained artifact with all JavaScript, CSS,
 **Requirements**: Your project must have an `index.html` in the root directory.
 
 **What the script does**:
-- Installs bundling dependencies (parcel, @parcel/config-default, parcel-resolver-tspaths, html-inline)
+- Installs bundling dependencies (parcel, @parcel/config-default, parcel-resolver-tspaths, html-inline, and the @lezer/lr version Parcel needs)
 - Creates `.parcelrc` config with path alias support
 - Builds with Parcel (no source maps)
 - Inlines all assets into single HTML using html-inline
