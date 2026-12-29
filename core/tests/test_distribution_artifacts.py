@@ -327,10 +327,10 @@ def test_repository_tracks_no_runtime_logs() -> None:
     assert result.stdout.splitlines() == []
 
 
-def _clone_repo(tmp_path: Path, name: str) -> Path:
+def _clone_repo(tmp_path: Path, name: str, *clone_options: str, source: Path = REPO_ROOT) -> Path:
     clone = tmp_path / name
     subprocess.run(
-        ["git", "clone", "--local", "--no-hardlinks", "--quiet", str(REPO_ROOT), str(clone)],
+        ["git", "clone", "--local", "--no-hardlinks", "--quiet", *clone_options, str(source), str(clone)],
         check=True,
     )
     subprocess.run(["git", "config", "user.name", "Dex Tests"], cwd=clone, check=True)
@@ -1114,7 +1114,17 @@ def test_raw_vault_bundle_rejects_dirty_protocol_inputs_not_in_source_commit(
 
 
 def test_release_script_synchronizes_all_bumped_version_metadata(tmp_path: Path) -> None:
-    clone = _clone_repo(tmp_path, "release-script-profile")
+    # A release can tag the next version before the tested branch records it, and
+    # release.sh refuses to recreate a tag. Run against an upstream in that state,
+    # so the copy it tags must leave upstream tags behind.
+    upstream = _clone_repo(tmp_path, "release-script-upstream")
+    # Derive the expected bump from the current version rather than hardcoding it —
+    # a hardcoded number breaks this test on every release cut.
+    before = _git_json(upstream, "HEAD:package.json")["version"]
+    major, minor, patch = (int(part) for part in before.split("."))
+    bumped = f"{major}.{minor}.{patch + 1}"
+    subprocess.run(["git", "tag", "--force", "--no-sign", f"v{bumped}"], cwd=upstream, check=True)
+    clone = _clone_repo(tmp_path, "release-script-profile", "--no-tags", source=upstream)
     _sync_release_inputs(clone)
     for relative_path in (
         "scripts/release.sh",
@@ -1132,12 +1142,6 @@ def test_release_script_synchronizes_all_bumped_version_metadata(tmp_path: Path)
         cwd=clone,
         check=True,
     )
-
-    # Derive the expected bump from the clone's current version rather than
-    # hardcoding it — a hardcoded number breaks this test on every release cut.
-    before = _git_json(clone, "HEAD:package.json")["version"]
-    major, minor, patch = (int(part) for part in before.split("."))
-    bumped = f"{major}.{minor}.{patch + 1}"
 
     result = subprocess.run(
         ["bash", "scripts/release.sh", "patch"],
