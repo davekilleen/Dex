@@ -10,8 +10,10 @@ from __future__ import annotations
 import importlib.util
 import re
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -20,6 +22,7 @@ CI_WORKFLOW_PATH = REPO_ROOT / ".github/workflows/ci.yml"
 PROTECTION_SCRIPT = REPO_ROOT / "scripts/configure-branch-protection.sh"
 JOURNEY_SCRIPT = REPO_ROOT / "scripts/run-windows-install-journey.sh"
 LIFECYCLE_SCRIPT = REPO_ROOT / "scripts/run-windows-lifecycle-journey.py"
+SCOPE_SCRIPT = REPO_ROOT / "scripts/windows-install-scope.py"
 PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 REQUIRED_CI_JOBS = ("quality", "tests", "portable-plugin-platforms")
 ENGINE_TEST_FILES = (
@@ -59,11 +62,12 @@ def test_workflow_is_separate_from_required_dex_ci() -> None:
     ci = _load(CI_WORKFLOW_PATH)
 
     assert workflow["name"] == "Windows install"
-    assert set(workflow["jobs"]) == {"windows-install-journey"}
+    assert set(workflow["jobs"]) == {"windows-install-scope", "windows-install-journey"}
     for job_name in REQUIRED_CI_JOBS:
         assert job_name in ci["jobs"]
         assert job_name not in workflow["jobs"]
     assert "windows-install" not in ci["jobs"]
+    assert "windows-install-scope" not in ci["jobs"]
     assert "windows-install-journey" not in ci["jobs"]
 
 
@@ -134,18 +138,26 @@ def test_token_is_read_only_and_checkout_cannot_push() -> None:
         for line in source.splitlines()
     )
 
-    checkout = next(
-        step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")
-    )
-    assert checkout["with"]["persist-credentials"] is False
-    assert checkout["with"]["fetch-depth"] == 1
+    for job_name, job_def in workflow["jobs"].items():
+        checkout = next(
+            step
+            for step in job_def["steps"]
+            if str(step.get("uses", "")).startswith("actions/checkout@")
+        )
+        assert checkout["with"]["persist-credentials"] is False, job_name
+        if job_name == "windows-install-journey":
+            assert checkout["with"]["fetch-depth"] == 1
+        elif job_name == "windows-install-scope":
+            assert checkout["with"]["fetch-depth"] == 0
 
 
 def test_actions_are_sha_pinned() -> None:
-    for step in _journey_job()["steps"]:
-        uses = step.get("uses")
-        if uses:
-            assert PINNED_ACTION.fullmatch(uses), uses
+    workflow = _load(WORKFLOW_PATH)
+    for job_def in workflow["jobs"].values():
+        for step in job_def["steps"]:
+            uses = step.get("uses")
+            if uses:
+                assert PINNED_ACTION.fullmatch(uses), uses
 
 
 def test_setup_python_covers_312_and_313() -> None:
@@ -270,3 +282,130 @@ def test_header_says_the_job_must_become_required_later() -> None:
     assert "Do NOT add `windows-install-journey` to branch protection" in source
     assert "portable-plugin-platforms" in source
     assert "windows-install-journey" in source
+
+
+def _decide_scope(tmp_path: Path, event: str, *paths: str) -> subprocess.CompletedProcess[str]:
+    changed = tmp_path / "changed-files.txt"
+    changed.write_text("\n".join(paths) + ("\n" if paths else ""), encoding="utf-8")
+    return subprocess.run(
+        [
+            sys.executable,
+            str(SCOPE_SCRIPT),
+            "--event-name",
+            event,
+            "--changed-files",
+            str(changed),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_scope_job_gates_pull_requests_and_fails_open_for_main_dispatch_and_errors() -> None:
+    workflow = _load(WORKFLOW_PATH)
+    scope = workflow["jobs"]["windows-install-scope"]
+    journey = workflow["jobs"]["windows-install-journey"]
+
+    assert scope["runs-on"] == "ubuntu-latest"
+    assert "pull_request" in scope["if"]
+    decide = next(step for step in scope["steps"] if step.get("id") == "decide")
+    assert "python3 scripts/windows-install-scope.py" in decide["run"]
+    assert 'DECISION="should_run=true"' in decide["run"]
+
+    needs = journey["needs"]
+    needs_list = [needs] if isinstance(needs, str) else list(needs)
+    assert "windows-install-scope" in needs_list
+    condition = journey["if"]
+    assert "!cancelled()" in condition
+    assert "github.event_name != 'pull_request'" in condition
+    assert "needs.windows-install-scope.result != 'success'" in condition
+    assert "needs.windows-install-scope.outputs.should_run != 'false'" in condition
+
+
+def test_pr_972_one_file_change_skips_windows_install(tmp_path: Path) -> None:
+    result = _decide_scope(tmp_path, "pull_request", "core/tests/test_distribution_artifacts.py")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "should_run=false\n"
+
+
+@pytest.mark.parametrize(
+    "paths",
+    (
+        ("install.sh",),
+        ("install.ps1",),
+        ("scripts/run-windows-install-journey.sh",),
+        ("scripts/run-windows-lifecycle-journey.py",),
+        ("scripts/windows-install-scope.py",),
+        (".github/workflows/windows-install.yml",),
+        ("core/tests/test_transaction_core.py",),
+        ("core/tests/test_windows_install_workflow.py",),
+        ("core/tests/conftest.py",),
+        ("core/tests/test_distribution_artifacts.py", "install.sh"),
+    ),
+)
+def test_installer_and_other_changes_run_windows_install_in_full(
+    tmp_path: Path, paths: tuple[str, ...]
+) -> None:
+    result = _decide_scope(tmp_path, "pull_request", *paths)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "should_run=true\n"
+
+
+def test_push_dispatch_and_uncertain_changes_run_windows_install_in_full(tmp_path: Path) -> None:
+    for event, paths in (
+        ("push", ("core/tests/test_distribution_artifacts.py",)),
+        ("workflow_dispatch", ()),
+        ("pull_request", ()),
+        ("pull_request", ("../install.sh",)),
+        ("pull_request", ("/etc/passwd",)),
+        ("pull_request", (r"core\tests\test_distribution_artifacts.py",)),
+        ("schedule", ("core/tests/test_distribution_artifacts.py",)),
+    ):
+        result = _decide_scope(tmp_path, event, *paths)
+        assert result.returncode == 0, (event, paths, result.stderr)
+        assert result.stdout == "should_run=true\n", (event, paths, result.stdout)
+
+    missing = subprocess.run(
+        [
+            sys.executable,
+            str(SCOPE_SCRIPT),
+            "--event-name",
+            "pull_request",
+            "--changed-files",
+            str(tmp_path / "does-not-exist.txt"),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert missing.returncode == 0, missing.stderr
+    assert missing.stdout == "should_run=true\n"
+
+
+def test_skippable_test_list_exists_and_never_overlaps_windows_engine_suites() -> None:
+    spec = importlib.util.spec_from_file_location("windows_install_scope", SCOPE_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    skippable = module.SKIPPABLE_TEST_FILES
+    assert "core/tests/test_distribution_artifacts.py" in skippable
+    steps = _named_steps()
+    windows_runs = (
+        steps["Transaction engine and lifecycle tests (Python 3.12)"]["run"]
+        + "\n"
+        + steps["Transaction engine and lifecycle tests (Python 3.13)"]["run"]
+    )
+    for rel_path in skippable:
+        assert rel_path.startswith("core/tests/test_"), rel_path
+        assert (REPO_ROOT / rel_path).is_file(), rel_path
+        assert rel_path not in windows_runs, rel_path
+        assert rel_path not in {
+            "core/tests/test_windows_install_workflow.py",
+            "core/tests/test_install_windows.py",
+        }, rel_path

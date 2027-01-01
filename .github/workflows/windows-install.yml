@@ -35,7 +35,45 @@ permissions:
   contents: read
 
 jobs:
+  windows-install-scope:
+    # Only PRs can skip; pushes to main and manual dispatches skip this job and run in full.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.decide.outputs.should_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether the Windows install journey should run
+        id: decide
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -u
+          CHANGED_FILES="$RUNNER_TEMP/windows-install-changed-files.txt"
+          DECISION="should_run=true"
+          if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] && git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$CHANGED_FILES"; then
+            if OUTPUT="$(python3 scripts/windows-install-scope.py --event-name "$GITHUB_EVENT_NAME" --changed-files "$CHANGED_FILES")"; then
+              if [ "$OUTPUT" = "should_run=false" ] || [ "$OUTPUT" = "should_run=true" ]; then
+                DECISION="$OUTPUT"
+              fi
+            fi
+          fi
+          echo "$DECISION" >> "$GITHUB_OUTPUT"
+          echo "$DECISION"
+          if [ "$DECISION" = "should_run=false" ]; then
+            echo "Only proven unrelated test files changed; skipping Windows install journey."
+          fi
+
   windows-install-journey:
+    needs: [windows-install-scope]
+    # Fail open: run in full on main pushes, manual dispatches, scope failures, or any non-false decision.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.windows-install-scope.result != 'success' || needs.windows-install-scope.outputs.should_run != 'false') }}
     # Real signal: a red job means a Windows install leg failed.
     # Still a separate workflow, so this cannot cancel Dex CI.
     continue-on-error: false
