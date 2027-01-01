@@ -46,6 +46,26 @@ That's it. Your assistant can help with the git mechanics. You just describe wha
 - **Test it.** Run your change at least once to make sure it works. Mention what you tested in your description.
 - **Small is fine.** A one-line fix that helps everyone is just as valuable as a big new feature.
 
+### When you edit a skill listed in Dex Lens
+
+Before committing the skill edit, run this from the root of your Dex Core Git
+checkout. Use the catalogue IDs of the active skills you edited:
+
+```sh
+python3 scripts/preview-lens-skill-pins.py dex-improve dex-obsidian-setup
+```
+
+The command reads the current bytes of the named, Git-tracked `SKILL.md` files,
+including staged or unstaged edits. It prints a patch for just their fingerprint
+(`sha256`) and byte size in `core/lens-catalog/registry.json`. If the values
+already match, there is no output for that skill. A stale pin for a file that
+hasn't changed since `HEAD` is an error, not a suggested update.
+
+Review the patch before applying it. You can save the output to a temporary
+file and use `git apply` on that reviewed file. Commit the registry diff with
+the skill edits and any required generated skill copies. The preview does not
+write or stage anything, and CI still rejects stale pins.
+
 ### What to avoid
 
 - **Personal data.** CI enforces this on every pull request by checking newly added lines for real emails, filled-in profile or integration identity, vault content, and other personal configuration. If the PII / personal-config gate fails, remove the named data, restore the tracked placeholder template, or replace examples with an approved fake value from `scripts/pii-allowlist.txt`; the failure prints the exact file and line. You can still ask your assistant: "Can you check these files for any personal information before I share them?"
